@@ -90,6 +90,24 @@ def postgres_database(postgres_server):
         _run_admin(postgres_server, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
+@pytest.fixture
+def extra_postgres_database(postgres_server):
+    """Factory for additional empty databases (for example a restore target), dropped afterwards."""
+    created = []
+
+    def create():
+        if postgres_server is None:
+            pytest.skip('needs TIK_TEST_POSTGRES=1')
+        name = 'tik_extra_' + uuid.uuid4().hex[:12]
+        _run_admin(postgres_server, f'CREATE DATABASE "{name}"')
+        created.append(name)
+        return _admin_url(postgres_server).set(database=name).render_as_string(hide_password=False)
+
+    yield create
+    for name in created:
+        _run_admin(postgres_server, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
 @pytest.fixture(autouse=True)
 def _database_url_per_test(request, monkeypatch):
     """Point Settings at this test's PostgreSQL database. A no-op on SQLite."""
