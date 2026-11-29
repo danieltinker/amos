@@ -27,7 +27,7 @@ An annual case belongs to a tax year. A periodic bookkeeping/VAT case belongs to
 
 Each requirement identifies the case, document type, owner, expected issuer and occurrence where needed. Examples: separate 106 forms for each spouse and employer; separate bank certificates. A type-only checklist is insufficient. Office staff can add/remove or waive requirements with a reason. A client can request an exception but cannot approve it.
 
-The office requested this base catalog. Many rows are **not yet in `KINDS`** and need implementation, professional wording and year/version rules:
+The office requested this base catalog. Since 0.2.0 every row has a catalog id in `app/contracts.py` (`CATALOG`), except the children's details beside the ID card and the occupation-specific templates, which only have the generic business kinds and `other`. The labels, client hints and the analyzer's rules for them are drafts: they still need professional wording, the accountant's review and year/version rules:
 
 | Material requested by the office | Instance or clarification |
 | --- | --- |
@@ -115,7 +115,7 @@ Model tax invoice, receipt/payment, combined invoice-receipt, credit note and ot
 
 Avoid double recording an invoice and its payment, duplicates across Bizibox/other existing feeders, credit versus original, or a daily summary versus its individual source documents. These are business-identity checks beyond identical-byte hashes.
 
-Periodic approval may proceed during the year. Closed/previously submitted periods and late/correcting documents require an explicit correction path. Generate the official VAT report through the accepted ledger/vendor path, reconcile it, and save it in the CRM. Filing and payment remain separate human-controlled actions. There is no implemented VAT engine in v0.1.0.
+Periodic approval may proceed during the year. Closed/previously submitted periods and late/correcting documents require an explicit correction path. Generate the official VAT report through the accepted ledger/vendor path, reconcile it, and save it in the CRM. Filing and payment remain separate human-controlled actions. There is no implemented VAT engine (0.2.0).
 
 ## Profit-triggered missing expenses
 
@@ -142,4 +142,4 @@ Staff assess relevance, including whether a vehicle is relevant. Do not automati
 
 ## Deferred scope
 
-Gmail ingestion, a complete capital-declaration workflow, company automation, autonomous filing/payment, autonomous reminder campaigns, a general chat agent, unsupported direct vendor-table writes and unreviewed dashboard RPA are outside the initial release. Expand only with explicit requirements and dedicated acceptance evidence.
+A complete capital-declaration workflow, company automation, autonomous filing/payment, autonomous reminder campaigns, a general chat agent, unsupported direct vendor-table writes and unreviewed dashboard RPA are outside the initial release. Expand only with explicit requirements and dedicated acceptance evidence. (Email ingestion was deferred here until 29 November 2026; it is now in scope as a saved-message upload and one IMAP mailbox, see [EMAIL_INTAKE.md](EMAIL_INTAKE.md).)
