@@ -15,11 +15,14 @@ export const transportKind = transport.kind;
 export class ApiError extends Error {
   status: number;
   code: string;
+  /** Extra fields of a v0.2 error body, for example `options` of `choose_requirement`. */
+  extra: Record<string, unknown>;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, extra: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
     this.code = code;
+    this.extra = extra;
   }
 }
 
@@ -38,8 +41,8 @@ function errorFrom(status: number, body: unknown): ApiError {
   const fallback = GENERIC_MESSAGES[status] ?? 'משהו השתבש. נסו שוב בעוד רגע.';
   if (typeof detail === 'string') return new ApiError(status, '', detail || fallback);
   if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
-    const shaped = detail as { code?: string; message?: string };
-    return new ApiError(status, shaped.code ?? '', shaped.message || fallback);
+    const shaped = detail as { code?: string; message?: string } & Record<string, unknown>;
+    return new ApiError(status, shaped.code ?? '', shaped.message || fallback, shaped);
   }
   return new ApiError(status, '', fallback);
 }

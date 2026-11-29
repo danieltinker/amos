@@ -341,6 +341,8 @@ export interface Suggestion {
   reasons: string[];
   /** Two or more requirements that could take the document; empty otherwise. */
   requirement_options?: RequirementOption[];
+  /** The issuer the document names (employer, bank), when the analyzer found one. */
+  document_issuer?: string | null;
 }
 
 export interface RequirementOption {
@@ -388,6 +390,8 @@ export interface InboxItem {
   assigned_by_name: string | null;
   reviewed_by_name: string | null;
   readable_pages: number[] | null;
+  /** Staff-only reason a document was marked not relevant; `explanation` stays neutral. */
+  dismiss_reason?: string | null;
 }
 
 export type InboxTab = 'todo' | 'review' | 'done';
@@ -456,6 +460,8 @@ export interface DocumentDetail extends InboxItem {
   byte_count: number;
   supersedes: string | null;
   history: { actor: string; action: string; details: Record<string, unknown>; time: number }[];
+  /** Short Hebrew analyzer notes for staff. */
+  notes?: string[];
 }
 
 export interface AssignRequest {
@@ -468,6 +474,8 @@ export interface AssignRequest {
   requirement_id?: string;
   create_case?: boolean;
   create_requirement?: boolean;
+  /** Add a second line for another issuer instead of filling the existing one. */
+  new_line?: boolean;
 }
 
 export interface AssignResponse {
@@ -576,6 +584,8 @@ export interface Connection {
   detail: string;
   last_success_at: number | null;
   last_error: string | null;
+  /** Setup details for administrators (host names, settings to change). */
+  technical?: string | null;
   counts: Partial<Record<'today' | 'week' | 'pending' | 'failed', number>>;
 }
 

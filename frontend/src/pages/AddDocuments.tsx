@@ -10,7 +10,8 @@ import { Notice } from '../components/Notice';
 import { SampleFiles } from '../components/SampleFiles';
 import { useApp } from '../lib/app';
 import { shortName } from '../lib/copy';
-import { whatOf } from '../lib/describe';
+import { suggestionPhrase, whatOf } from '../lib/describe';
+import { DocumentPanel } from './DocumentPanel';
 import { CURRENT_TAX_YEAR, fileSize, newId, yearChoices } from '../lib/format';
 import { messageOf } from '../lib/hooks';
 import type { ClientRef, DocumentDetail, ManualChannel } from '../types';
@@ -159,6 +160,17 @@ export function AddDocuments({ initialFiles = [], presetClient = null, presetYea
     setStep('files');
   }
 
+  const [openLine, setOpenLine] = useState('');
+  const openDetail = lines.find(line => line.key === openLine && line.documentId);
+
+  async function refreshLine(key: string, documentId: string) {
+    try {
+      update(key, { detail: await documents.detail(documentId) });
+    } catch {
+      // The line keeps its last known state.
+    }
+  }
+
   const waiting = lines.filter(line => line.state === 'waiting').length;
   const canSend = waiting > 0 && (!knowOwner || client !== null);
 
@@ -196,7 +208,15 @@ export function AddDocuments({ initialFiles = [], presetClient = null, presetYea
           setYear={setYear}
         />
       )}
-      {step === 'results' && <ResultsStep lines={lines} running={running} onRetry={retry} />}
+      {step === 'results' && <ResultsStep lines={lines} running={running} onRetry={retry} onOpen={line => setOpenLine(line.key)} />}
+      {openDetail && (
+        <DocumentPanel
+          id={openDetail.documentId}
+          focus="client"
+          onClose={() => setOpenLine('')}
+          onChanged={() => void refreshLine(openDetail.key, openDetail.documentId)}
+        />
+      )}
     </Dialog>
   );
 }
@@ -331,12 +351,19 @@ function describeDone(detail: DocumentDetail): { text: string; tone: 'ok' | 'wai
     parts.push('שויך לתיק');
     return { text: parts.join(' · '), tone: 'ok' };
   }
+  const suggestion = detail.suggestion;
+  if (suggestion?.client) {
+    return { text: `נראה כמו ${suggestionPhrase(suggestion)} · מחכה לאישור שלך`, tone: 'wait' };
+  }
   if (detail.status === 'restricted') return { text: 'נשמר ✓ · מחכה לאישור שלך', tone: 'wait' };
-  const guess = detail.suggestion?.kind ? ` · נראה כמו ${whatOf(detail.suggestion)}` : '';
+  if (suggestion?.action === 'new_client' && suggestion.owner_identifier) {
+    return { text: `נשמר ✓ · ת״ז ${suggestion.owner_identifier} לא ברשימת הלקוחות · מחכה לשיוך שלך`, tone: 'wait' };
+  }
+  const guess = suggestion?.kind ? ` · נראה כמו ${whatOf(suggestion)}` : '';
   return { text: 'נשמר ✓ · מחכה לשיוך שלך' + guess, tone: 'wait' };
 }
 
-function ResultsStep({ lines, running, onRetry }: { lines: Line[]; running: boolean; onRetry: (line: Line) => void }) {
+function ResultsStep({ lines, running, onRetry, onOpen }: { lines: Line[]; running: boolean; onRetry: (line: Line) => void; onOpen: (line: Line) => void }) {
   const saved = lines.filter(line => ['saved', 'reading', 'done'].includes(line.state)).length;
   const failed = lines.filter(line => line.state === 'failed').length;
   return (
@@ -358,6 +385,9 @@ function ResultsStep({ lines, running, onRetry }: { lines: Line[]; running: bool
                 <span className="result-line__text">{result.text}</span>
                 {line.state === 'uploading' && <progress max={100} value={line.progress} aria-label={'התקדמות ' + line.name} />}
               </span>
+              {line.state === 'done' && line.detail && !line.detail.requirement_id && (
+                <Button variant="secondary" onClick={() => onOpen(line)}>פתיחה</Button>
+              )}
               {line.state === 'failed' && line.file && (
                 <Button variant="secondary" icon="refresh" onClick={() => onRetry(line)} disabled={running}>ניסיון חוזר</Button>
               )}

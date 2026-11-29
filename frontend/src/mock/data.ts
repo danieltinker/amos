@@ -131,7 +131,7 @@ export function seedDb(now: number): MockDb {
     meta: { subject: 'טופס 106 לשנה שעברה', from_name: 'מאיה', body_preview: 'שלום, מצרפת את הטופס מהעבודה. תודה!' },
     suggestion: suggestion({ action: 'assign', confidence: 'high', client: ref(maya), case_id: 'demo-maya-2025', requirement_id: 'demo-maya-2025-106', kind: '106', kind_label: LABELS['106'], year: 2025, owner_identifier: '000000001', reasons: ['ת״ז 000000001 מופיעה במסמך', 'כותרת "טופס 106"', 'שנת המס 2025 מופיעה במסמך'] }),
     proposal: { kind: '106', year: 2025, owner_identifier: '000000001', issuer: 'EMPLOYER-A', pages_covered: [1, 2], complete: true, fields: FIELDS_106, provider: 'local', warnings: [] },
-    analysis: { engine: 'local', kind: '106', year: 2025, readable_pages: [1, 2], warnings: ['other tax year also stated: 2024'] },
+    analysis: { engine: 'local', kind: '106', year: 2025, readable_pages: [1, 2], warnings: ['במסמך מופיעה גם שנת 2024.'] },
   });
   // 2. WhatsApp photo, nothing recognised.
   docs.push({
@@ -195,7 +195,7 @@ export function seedDb(now: number): MockDb {
   // 12. Dismissed.
   docs.push({
     ...emptyDocument('doc-dismissed', now - 30 * HOUR), filename: 'newsletter.pdf', channel: 'email', source: 'email', entry: 'connector',
-    sender_label: 'news.demo@example.invalid', status: 'dismissed', explanation: 'פרסומת או הודעה כללית', assigned_by: '',
+    sender_label: 'news.demo@example.invalid', status: 'dismissed', explanation: 'סומן כלא רלוונטי.', dismiss_reason: 'פרסומת או הודעה כללית', assigned_by: '',
   });
   db.documents = docs;
   db.requirements.find(r => r.id === 'demo-dana-2025-106')!.status = 'received';

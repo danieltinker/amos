@@ -84,11 +84,10 @@ function filedSentence(item: InboxItem, names: Record<string, string>): string {
   return `שויך לתיק של ${owner} על ידי ${shortName(name)}.`;
 }
 
-/** The server may already prefix the reason with "סומן כלא רלוונטי"; say it once. */
-export function dismissedSentence(explanation: string): string {
-  const text = (explanation || '').trim();
-  if (!text) return 'סומן כלא רלוונטי.';
-  return text.startsWith('סומן כלא רלוונטי') ? text : `סומן כלא רלוונטי: ${text}`;
+/** Staff see the reason (`dismiss_reason`); older servers only send a neutral `explanation`. */
+export function dismissedSentence(item: Pick<InboxItem, 'dismiss_reason' | 'explanation'>): string {
+  if (item.dismiss_reason) return `סומן כלא רלוונטי: ${item.dismiss_reason}`;
+  return item.explanation?.trim() || 'סומן כלא רלוונטי.';
 }
 
 export function describeItem(item: InboxItem, names: Record<string, string> = {}): RowDescription {
@@ -116,7 +115,7 @@ export function describeItem(item: InboxItem, names: Record<string, string> = {}
     case 'approved':
       return { ...base, sentence: `נבדק ואושר בתיק של ${whose}.`, primary: { kind: 'open', label: 'פתיחה' } };
     case 'dismissed':
-      return { ...base, sentence: dismissedSentence(item.explanation), primary: { kind: 'restore', label: 'החזרה לטיפול' } };
+      return { ...base, sentence: dismissedSentence(item), primary: { kind: 'restore', label: 'החזרה לטיפול' } };
     case 'superseded':
       return { ...base, sentence: 'הוחלף בגרסה חדשה של אותו מסמך.', primary: { kind: 'open', label: 'פתיחה' } };
   }

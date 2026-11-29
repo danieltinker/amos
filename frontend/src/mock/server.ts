@@ -133,6 +133,7 @@ function documentDetail(doc: MockDocument): T.DocumentDetail {
   return {
     ...inboxItem(doc), proposal: doc.proposal as T.Proposal, analysis: doc.analysis, sha256: doc.sha256, byte_count: doc.byte_count,
     supersedes: doc.supersedes,
+    notes: (doc.analysis?.warnings ?? []).filter(text => /[\u0590-\u05ff]/.test(text)),
     history: db.audit.filter(entry => entry.object_id === doc.id).map(({ actor, action, details, time }) => ({ actor, action, details, time })),
   };
 }
@@ -417,7 +418,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/documents\/([^/]+)\/review$/, (m, { json }) => withDoc(m[1], doc => review(doc, json))],
   ['POST', /^\/documents\/([^/]+)\/dismiss$/, (m, { json }) => withDoc(m[1], doc => {
     freeRequirement(doc);
-    Object.assign(doc, { status: 'dismissed', explanation: json.reason, version: doc.version + 1 });
+    Object.assign(doc, { status: 'dismissed', explanation: 'סומן כלא רלוונטי.', dismiss_reason: json.reason, version: doc.version + 1 });
     audit('document_dismissed', doc.id, { reason: json.reason });
     save();
     return ok(documentDetail(doc));
@@ -425,7 +426,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/documents\/([^/]+)\/restore$/, (m, { json }) => withDoc(m[1], doc => {
     if (doc.status !== 'dismissed') return fail(409, 'אפשר להחזיר רק מסמך שסומן כלא רלוונטי.', 'not_assignable');
     if (doc.version !== json.version) return fail(409, 'עובדת אחרת עדכנה את המסמך. רעננו ונסו שוב.', 'conflict');
-    Object.assign(doc, { status: doc.channel === 'whatsapp' ? 'restricted' : 'needs_matching', explanation: '', version: doc.version + 1 });
+    Object.assign(doc, { status: doc.channel === 'whatsapp' ? 'restricted' : 'needs_matching', explanation: '', dismiss_reason: null, version: doc.version + 1 });
     audit('document_restored', doc.id);
     save();
     return ok(documentDetail(doc));
@@ -565,7 +566,7 @@ function withDoc(id: string, work: (doc: MockDocument) => Reply): Reply {
 
 function connections(): T.Connection[] {
   return [
-    { id: 'email', label: 'מייל', state: 'connected', detail: 'תיבת המייל office-docs@example.invalid נבדקת כל דקה. קבצים מצורפים נכנסים לדואר הנכנס.', last_success_at: now() - 50, last_error: null, counts: { today: 4, week: 19 } },
+    { id: 'email', label: 'מייל', state: 'connected', detail: 'תיבת המייל office-docs@example.invalid נבדקת כל דקה. קבצים מצורפים נכנסים לדואר הנכנס.', last_success_at: now() - 50, last_error: null, counts: { today: 4, week: 19 }, technical: 'IMAP imap.example.invalid:993, תיקייה INBOX, בדיקה כל 60 שניות.' },
     { id: 'whatsapp', label: 'וואטסאפ', state: 'manual_only', detail: 'מספר הוואטסאפ העסקי עוד לא מחובר. מסמכים מוואטסאפ מוסיפים דרך "הוספת מסמכים".', last_success_at: null, last_error: null, counts: {} },
     { id: 'analysis', label: 'קריאת מסמכים', state: 'connected', detail: 'המסמכים נקראים בשרת של המשרד, כולל סריקות בעברית.', last_success_at: now() - 120, last_error: null, counts: { today: 6 } },
     { id: 'liram', label: 'לירם', state: 'simulator', detail: 'אין חיבור ללירם. יש רק כלי בדיקה שמדמה העברה.', last_success_at: null, last_error: null, counts: {} },
