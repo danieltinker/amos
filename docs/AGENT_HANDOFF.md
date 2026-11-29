@@ -1,6 +1,6 @@
 # Full handoff for an agent with no previous context
 
-Handoff updated 29 November 2026 for application release **0.2.0**. The 0.1.0 baseline was implemented and originally tested on 11 November 2026; 0.2.0 was built on 29 November 2026 against [plan/V0_2_SPEC.md](plan/V0_2_SPEC.md). Read this document as an engineering handoff, not a production-readiness certificate.
+Handoff updated 29 November 2026 for application release **0.2.0**, including the two fix rounds that followed the independent verification (commit `cc4fb7c`). The 0.1.0 baseline was implemented and originally tested on 11 November 2026; 0.2.0 was built on 29 November 2026 against [plan/V0_2_SPEC.md](plan/V0_2_SPEC.md). Read this document as an engineering handoff, not a production-readiness certificate.
 
 ## 1. What we are building and why
 
@@ -52,14 +52,14 @@ Evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) (tests, rehearsal, wal
 | Client portal | Baseline tests; portal walkthrough at 390 px in `test` | Real SMTP delivery (staging portal is off without it); email-only contacts cannot request a code; device and accessibility tests |
 | Upload, storage, malware hook | Tests for every channel; scan before parsing; size limits incl. chunked bodies | Real ClamAV; managed object storage; HEIC; mixed-document splitting; preview not isolated |
 | Local analysis | `test_analysis_*` (207); 23/23 synthetic Hebrew samples; e2e tests with the real engine | **No real document read**; rules and catalog wording unreviewed by the accountant |
-| Filing and suggestions | `test_intake_pipeline.py`, `test_triage_*`, `test_e2e_upload.py` | Calibration on real samples; the accountant's view of which suggestions are safe |
+| Filing and suggestions | `test_intake_pipeline.py`, `test_triage_*`, `test_e2e_upload.py`, `test_integration_fixround.py`, `test_integration_round2.py` (identity check, issuer choice, replace, reopen, duplicates) | Calibration on real samples; the accountant's view of which suggestions are safe; **the office UI at `cc4fb7c` does not yet offer replace, reopen, the identity override on assign or acknowledging problems** (API only) |
 | External reader (Claude) | Gate tests (`test_e2e_gate.py`) over every channel; adapter over a mock transport | Any real call; provider terms; accuracy |
 | Email intake | 113 email tests; simulated IMAP; `.eml` upload in the walkthrough | Any real mailbox or provider; Microsoft 365 (no OAuth) |
 | WhatsApp intake | 79 WhatsApp tests over `httpx.MockTransport` | Any Meta account: handshake, signature, Graph, media host, 7-day media window |
 | PostgreSQL and migrations | Full suite on PostgreSQL 16.2; populated 0.1.0 upgrade to `0004` | PostgreSQL 17 |
 | Backup and restore | `test_backup_postgres.py`; rehearsal steps 8–10 | A drill on the real staging host |
-| Deployment package | `docker compose config`; `sh -n`; entrypoint commands run directly in the rehearsal; `test_deploy_settings.py` | **No image built or container run**; Caddy not run |
-| Office UI | Typecheck and build; headless-Chrome walkthrough in `test` and staging | The four employees on their own machines; keyboard and screen-reader tests |
+| Deployment package | `docker compose config`; `sh -n`; entrypoint commands run directly in the rehearsal; `test_deploy_settings.py`; free-space readiness check and streamed backup (`test_integration_round2.py`) | **No image built or container run**; Caddy not run; backups not yet copied off the host |
+| Office UI | Typecheck and build; headless-Chrome walkthrough in `test` and staging; the independent verifier's walkthrough at `c8931b3` | The round-2 backend features (above) in the UI; the four employees on their own machines; keyboard and screen-reader tests |
 | Annual packet and Liram | Baseline simulator tests | Book-readiness gate, target mappings, real vendor execution and reports |
 | Income/expenses and VAT | Product requirements and boundaries only | Period models, accounting proposals, professional rules and vendor operations |
 | Production | `TIK_ENV=production` refused at startup | Every gate in [NEXT_STEPS.md](NEXT_STEPS.md) plus named client sign-off |
@@ -74,13 +74,14 @@ The 0.1.0 test report is [TEST_REPORT.md](TEST_REPORT.md) and the repository-imp
 | `app/main.py` | App factory: settings, runtime (migrates to head), seed, bootstrap admin, optional in-process worker thread, body-size limit, security headers, routers, static UI |
 | `app/api/` | Routers: `auth` (portal code, staff sign-in, password, authenticator), `staff` (user admin), `cases`, `clients`, `documents` (detail, preview, review, triage), `intake` (add documents, inbox), `email` (`.eml` upload), `whatsapp` (webhook), `health` (health, ready, config, capabilities, catalog), `connections`, `history`, `imports`, `packets`, `testing` (test only); `deps.py`, `serializers.py` |
 | `app/db.py` | SQLAlchemy models, `run_migrations`, engine and session factory, audit helper |
-| `migrations/` | Alembic: `0001_baseline` (the 0.1.0 schema), `0002_v0_2`, `0003_client_request`, `0004_totp_last_step` |
+| `migrations/` | Alembic: `0001_baseline` (the 0.1.0 schema), `0002_v0_2`, `0003_client_request`, `0004_totp_last_step`, `0005_round2` (`documents.explanation_code`, `intakes.acknowledged_at`) |
 | `app/pipeline.py` | `ingest()` (scan, inspect, store, rows) and `process_job()` (fixture, local analysis, owner, gate, external call, filing or suggestion, audit) |
 | `app/filing.py` | Scope table, owner resolution, restricted rule, issuer rule, slot finding, suggestions |
 | `app/routing.py` | The pre-extraction gate `decide_route` |
 | `app/analysis/` | Local analyzer: `engine`, `reading` (PDF text, OCR), `bidi`, `rules`, `facts`, `_child` (isolated process); `types.py` and `__init__.py` are verbatim from the spec |
 | `app/extraction.py` | `FixtureExtractor` (test only), `NullExtractor`, `ClaudeExtractor`, `external_from_settings` |
-| `app/triage.py` | Staff actions: assign, unassign, dismiss, restore, reanalyze (compare-and-set on versions) |
+| `app/triage.py` | Staff actions: assign (with replace, new line, identity check), unassign, dismiss, restore, reopen, reanalyze (compare-and-set on versions) |
+| `app/explanations.py` | Stable `explanation_code` values and one true Hebrew sentence each |
 | `app/senders.py`, `app/contacts.py` | Sender normalisation and resolution; contact grants |
 | `app/connectors/email.py`, `app/connectors/whatsapp.py` | Connectors: parse/ingest/poll/status; media fetch/status |
 | `app/worker.py` | Worker loop (jobs, email poll, WhatsApp fetch, heartbeat); `python -m app.worker` |
@@ -93,7 +94,7 @@ The 0.1.0 test report is [TEST_REPORT.md](TEST_REPORT.md) and the repository-imp
 | `frontend/` | React/TypeScript UI: `src/api.ts` (only server calls), `src/pages/`, `src/components/`, `src/lib/`, `src/styles/`; `src/mock/` is linked only by `npm run build:mock` |
 | `dist/` | Built UI, tracked for the quickstart |
 | `fixtures/` | English hash-pinned PDFs (`manifest.json`), `he/` (23 synthetic Hebrew samples, `expected.json`), `email/` (six `.eml` samples) |
-| `tests/` | 830 tests; `conftest.py` selects PostgreSQL with `TIK_TEST_POSTGRES=1`; `e2e_support.py` |
+| `tests/` | 904 tests; `conftest.py` selects PostgreSQL with `TIK_TEST_POSTGRES=1`; `e2e_support.py` |
 | `Dockerfile`, `compose.yaml`, `compose.staging.yaml`, `deploy/`, `.env.staging.example`, `.github/workflows/ci.yml` | Deployment package ([DEPLOYMENT.md](DEPLOYMENT.md)) |
 | `scripts/` | `start_test.py`, `dev.py`, `backup.py` (PostgreSQL), `backup_test.py` (SQLite), fixture generators, `build.mjs` |
 | `docs/openapi.json` | API snapshot generated from the test-environment app (includes `/api/test/*`) |
@@ -104,7 +105,13 @@ The 0.1.0 test report is [TEST_REPORT.md](TEST_REPORT.md) and the repository-imp
 
 Every channel ends in `pipeline.ingest()`: malware scan (when `TIK_CLAMAV_HOST` is set) **before** any parsing, then `storage.inspect` (type by content, size, pages, no encrypted or active PDFs), a safe file name, the immutable original saved by hash, then document, intake and job rows in one commit. A receipt exists only after that commit. File objects and SQL are separate stores: an object can be orphaned if the SQL transaction fails; there is no cleanup service.
 
-Fields: `source` is who delivered the bytes (`portal`, `office`, `whatsapp`, `email`); `channel` is how it reached the office (`portal`, `paper`, `email`, `whatsapp`); `entry` is `portal`, `manual`, `connector` or `test`. A staff upload marked "WhatsApp" has `source=office`, `channel=whatsapp`. Deduplication is by content hash within an authorised scope.
+Fields: `source` is who delivered the bytes (`portal`, `office`, `whatsapp`, `email`); `channel` is how it reached the office (`portal`, `paper`, `email`, `whatsapp`); `entry` is `portal`, `manual`, `connector` or `test`. A staff upload marked "WhatsApp" has `source=office`, `channel=whatsapp`.
+
+**Duplicates.** Deduplication is by content hash. Portal uploads deduplicate only within the client's case, so a client learns nothing about other clients' files. Every other source (staff and connectors) is deduplicated across the whole office: the same bytes stored anywhere become a `duplicate` intake of the existing document, and the staff upload answer carries `duplicate_of {document_id, status, client, year}`.
+
+**Upload hint.** `POST /api/intake/uploads` accepts `requirement_id` (the line the clerk started from). After reading, that line is used only when the document's personal IDs are empty or include the line's owner and the kind is unknown or matches; otherwise the document waits with `identity_conflict`, `not_on_list` or `slot_taken`.
+
+**Refused files** answer `422 {code, message, retriable: false}` with a per-cause code (`unsupported_type` naming the detected type, `empty`, `too_large`, `too_many_pixels`, `corrupt_pdf`, `encrypted_pdf`, `too_many_pages`, `active_content`); every 413 is JSON with `code: too_large`.
 
 The worker claims a job with a compare-and-set and a 180-second lease, at most three attempts; an exception leaves the original and puts the document in `needs_matching`.
 
@@ -113,6 +120,8 @@ The worker claims a job with a compare-and-set and a 180-second lease, at most t
 1. In `test` only, the exact-hash fixture lookup; a hit is the proposal (`provider=fixture`).
 2. Otherwise the local analyzer (inline in `test`, an isolated child process in staging) produces kind, year, identifiers, issuer, declared pages and warnings.
 3. Owner resolution, then the gate, then (only if allowed) the external reader, then filing or a suggestion, then the audit entry with `provider`, `engine`, `engine_version`, `route`, `owner_basis`, `external_called`.
+
+Every waiting document carries `explanation_code` (stable, from `app/explanations.py`) and `explanation` (one true Hebrew sentence for it, safe for the portal: none names a client or a number). A filed document keeps `filed_reasons` (for example the ID found, the form title, the tax year, the issuer; or "filed by <name>"), so the person who approves sees why.
 
 ### Scope table (`filing.scope_for`)
 
@@ -127,13 +136,25 @@ The worker claims a job with a compare-and-set and a 180-second lease, at most t
 
 The owner is the one identifier found in the document that is an `owner_identifier` of a requirement, or a client identifier, in the candidate cases (`owner_basis=identifier_in_document`). None or several means no owner. Any 9-digit token counts here, whatever its label. A `new_client` suggestion is stricter: only an identifier labelled as a personal ID (`person_id` context) with a valid check digit.
 
-### Issuer rule
+### Identity check
 
-Automatic filing, suggestions and `assign` share `filing.issuer_compatible`: a requirement without an issuer accepts any document; otherwise the issuers must be equal after Hebrew normalisation. The demo seed's 106 requirements expect `EMPLOYER-A` (the English fixtures), so a Hebrew demo 106 gets `add_requirement` until staff add the employer's requirement; the suggestion names both issuers.
+A document that names another person cannot be filed or approved under someone else without a recorded override. `triage.check_identity` compares the document's personal IDs (`person_id` context, from the stored analysis) with the line owner: when the document has personal IDs and the owner is not among them, `assign` and approval answer `409 identity_mismatch {identifiers}` unless `override_reason` is sent, which is audited as `identity_override`. A document without readable IDs is not blocked. When a document names a known client other than the one it came in for (case, chosen line, staff hint or sender contact), the suggestion is `choose_client`, low confidence, with the named client first in `candidates`, and the detail carries `identity_warning {text, identifiers}`. The portal client only sees a neutral sentence and never the other client.
+
+### Issuer rule and the choice staff get
+
+Automatic filing, suggestions and `assign` share `filing.issuer_compatible`: a requirement without an issuer accepts any document; otherwise the issuers must be equal after Hebrew normalisation, **or** the requirement's issuer text (at least 3 characters, normalised) must appear in the document's own text. When the list has the same kind only from another issuer, nothing is created silently: the suggestion carries `requirement_options` and the document's issuer, and `assign` answers `409 choose_requirement {options}` until staff pick a line (`requirement_id`; the line's issuer is recorded as a staff correction so approval sees no contradiction) or ask for `new_line: true` (a second employer). The seeded demo 106 lines expect `EMPLOYER-A`; `fixtures/he/106-maya-2025-employer-a.pdf` files automatically against them, `106-maya-2025.pdf` gets the choice.
+
+### A line that already holds a document
+
+When the slot is taken the suggestion is `slot_taken` with `existing {document_id, filename, status, created_at}`. `assign` then needs `replace: true` (an unapproved earlier document is `superseded` at once; an approved one stays approved, the new one waits in review on that line and approving it supersedes the old one; the answer carries `replaced`) or `new_line: true`. Without either, `409 slot_taken`.
+
+### Reopening an approval
+
+`POST /api/documents/{id}/reopen {version, reason}` (staff) puts an `approved` document back to `review` and its line to `received`, marks prepared packets of the case stale, and records `proposal.reopened` and an audit entry; the original approval entry stays.
 
 ### Automatic filing
 
-Requires: scope allows it; kind, year and owner known; `owner_basis` `identifier_in_document` or `fixture`; all pages readable and the declared page count consistent; exactly one candidate requirement (case year, kind, owner, compatible issuer, not `not_required`); a free slot (compare-and-set). Result: requirement `received`, document `review`, `assigned_by=auto`. Never `approved`.
+Requires: scope allows it; kind, year and owner known; the kind found locally (a kind supplied only by the external reader never files automatically: `explanation_code=model_kind`); `owner_basis` `identifier_in_document` or `fixture`; all pages readable and the declared page count consistent; exactly one candidate requirement (case year, kind, owner, compatible issuer, not `not_required`); a free slot (compare-and-set). Result: requirement `received`, document `review`, `assigned_by=auto`. Never `approved`.
 
 ### Restricted rule
 
@@ -141,20 +162,29 @@ A document with `source == 'whatsapp'` (the connector, and the test simulator) w
 
 ### Suggestions
 
-When a document is not filed it gets a `suggestion`: `assign`, `add_requirement`, `open_case`, `choose_client` or `new_client`, with `high`/`medium`/`low` confidence and Hebrew reasons. High means identifier in the document plus kind and year. A sender or a name in the text alone is `low` and never files. For portal uploads, suggestions are limited to the client of the receiving case. `suggestion`, `analysis`, `meta`, `sender` and `proposal` are never sent to a client session. Staff actions: `assign` (from `needs_matching`, `restricted`, `review`, `needs_completion`, `dismissed`; may create the case or requirement), `unassign`, `dismiss` (keeps the original), `restore`, `reanalyze`.
+When a document is not filed it gets a `suggestion`: `assign`, `add_requirement`, `open_case`, `choose_client`, `new_client` or `slot_taken`, with `high`/`medium`/`low` confidence, Hebrew reasons and `candidates` (client briefs) when there is a choice. High means identifier in the document plus kind and year. A sender or a name in the text alone is `low` and never files. A joint document (two clients' IDs) gets `choose_client`; it can be filed for one client only. `suggestion`, `analysis`, `meta`, `sender`, `proposal`, `identity_warning` and the dismissal reason are never sent to a client session. Staff actions: `assign` (from `needs_matching`, `restricted`, `review`, `needs_completion`, `dismissed`; may create the case or requirement), `unassign`, `dismiss` (keeps the original; the reason is staff-only in `meta.dismiss_reason`, the client sees a fixed neutral sentence), `restore`, `reopen`, `reanalyze`.
+
+### What a portal contact sees
+
+A contact whose grant has `can_view_documents` sees every document of the case; without it, only the documents that contact uploaded. Downloading originals and previews needs `can_view_documents`.
 
 ### The gate (`routing.decide_route`)
 
-Document bytes go to the external reader only when **all** hold: `TIK_EXTERNAL_EXTRACTOR=claude`, an API key and `TIK_CLAUDE_MODEL` set, `TIK_PROVIDER_PRIVACY_APPROVED=yes`; the channel is in `TIK_EXTERNAL_CHANNELS` (empty by default); not WhatsApp with an unknown or restricted kind; not an ID card on any channel. It reads only settings, the channel and the local classification. The decision is stored in `analysis.route` and the audit. The external result is merged conservatively: local kind and year win when present, completeness always comes from local analysis, and a model-proposed owner missing from the local text blocks automatic filing (`owner_basis=model`).
+Document bytes go to the external reader only when **all** hold: `TIK_EXTERNAL_EXTRACTOR=claude`, an API key and `TIK_CLAUDE_MODEL` set, `TIK_PROVIDER_PRIVACY_APPROVED=yes`; the channel is in `TIK_EXTERNAL_CHANNELS` (empty by default); not WhatsApp with an unknown or restricted kind; not an ID card on any channel; and not unclassified (`kind` unknown) unless `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes` (reason `unclassified_not_allowed`). It reads only settings, the channel and the local classification. The decision is stored in `analysis.route` and the audit. The external result is merged conservatively: local kind and year win when present, completeness always comes from local analysis, and a model-proposed owner missing from the local text blocks automatic filing (`owner_basis=model`).
 
 ### Forced sign-in steps
 
-For a real staff user, `security.session_for` enforces, after the CSRF check: `must_change_password` allows only `GET /api/me`, `POST /api/auth/logout` and `POST /api/auth/staff/password`; then, with `TIK_REQUIRE_MFA=1` and no authenticator, additionally the authenticator setup and enable calls. Anything else answers `403 password_change_required` or `mfa_enrollment_required`. Password first. A bootstrap admin and users created or reset by an admin must change their password; `manage create-admin` does not force it (the operator typed the password). Five failures lock an account for 15 minutes; an authenticator code is accepted once and never after a newer one. Details: [STAFF_ACCESS.md](STAFF_ACCESS.md).
+For a real staff user, `security.session_for` enforces, after the CSRF check: `must_change_password` allows only `GET /api/me`, `POST /api/auth/logout` and `POST /api/auth/staff/password`; then, with `TIK_REQUIRE_MFA=1` and no authenticator, additionally the authenticator setup and enable calls. Anything else answers `403 password_change_required` or `mfa_enrollment_required`. Password first. A bootstrap admin and users created or reset by an admin must change their password; `manage create-admin` does not force it (the operator typed the password). Lockout: five failures for one user name from one network address lock that address out of that account for 15 minutes (`423 locked`; other addresses are unaffected, so a stranger cannot lock staff out); 50 failures from all addresses lock the account itself; unknown and inactive names behave the same. An authenticator code is accepted once and never after a newer one. Details: [STAFF_ACCESS.md](STAFF_ACCESS.md).
 
 ### Connector retry rules
 
 - **Email (IMAP)**: at most 20 messages per poll; `\Seen` only after the documents are committed; a message failing three times becomes a visible problem and stays unread; an oversize message is recorded and skipped; poll back-off interval × 2ⁿ⁻¹ up to one hour. An unreachable configured scanner aborts the message without counting toward the three strikes (it stays unread and is retried); a saved `.eml` answers `503 scanner_unavailable`. An attachment the scanner rejects is skipped with reason `malware`. [EMAIL_INTAKE.md](EMAIL_INTAKE.md).
 - **WhatsApp**: the webhook stores one row per message (`awaiting_media`) and answers 200; the worker claims one row at a time with a 5-minute lease; retries after 30 s, 2 min, 10 min and 1 h, then `failed` after the fifth attempt; unsupported type, oversize, invalid file, scanner detection and media gone fail at once; a rejected token pauses all downloads for 15 minutes. Meta's media page gives a webhook media id a **7-day** download window. [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md).
+- **Problems** (failed or empty intakes of the last 14 days) carry a `reason` code and a Hebrew `reason_text`; staff clear one with `POST /api/intake/{id}/acknowledge`. The channel cards count, for email and WhatsApp alike: documents that arrived through the channel by any entry today and this week, the channel's documents still waiting (plus, for WhatsApp, files still to download), and open problems.
+
+### Previews and readiness
+
+`GET /api/documents/{id}/preview` renders the page in the same isolated child process as the analysis when `TIK_ANALYSIS_ISOLATION=process` (the staging default), with a 30 s limit (`504 preview_timeout`, `422 preview_failed`); the test environment renders inline. `/api/ready` also fails when the data directory has less than `TIK_MIN_FREE_MB` free (default 1024).
 
 ### Client and import limitations
 
@@ -188,7 +218,7 @@ After acceptance, use [the Hebrew Liram scope](LIRAM_CUSTOM_INTERFACE_SOW_HE.md)
 
 | Owner | Decision/input |
 | --- | --- |
-| Office | Which channels and documents go into staging; verified contacts and viewing grants; spouse/representative relationships; who approves; whether dismissal reasons may be visible to clients |
+| Office | Whether one joint document (a joint bank 867) should be filed for both clients; whether the site is restricted to office addresses or a trial password during the trial; which channels and documents go into staging; verified contacts and viewing grants; spouse/representative relationships; who approves; whether dismissal reasons may be visible to clients |
 | Accountant | Catalog wording and hints; the analyzer rules on authorised real samples (106 layouts, pension 106, 806 vs 857, Bituach Leumi titles, combined insurance statements); which suggestions are safe; tax-year mappings; books-readiness criteria |
 | Product/client | Definition and provenance of annual profit, license meaning, acceptance measurements, correction workflows |
 | IT | The staging host and its location; DNS and TLS; restore targets and the drill; who reads certificate mail and logs; whether `/api/ready` stays public |
