@@ -28,8 +28,8 @@ The third independent verification (`2c01d0c`) found the system fit for a protec
 
 ### 2a. Software (what is left)
 
-1. **Independent check of fix round 5** (`4dd2e0f`): the second line from one issuer, the `server_error` answer and the log rule were checked only by the builders' tests and the documentation pass's test run.
-2. **F3, a completion request on a document filed under an identity override.** It reaches the client named in the case, who is asked to complete another person's document; staff get no warning first. No change in `4dd2e0f` (a UI warning was reported for this stage but is not in that commit).
+1. **Independent check of fix round 5 and of the last UI touches** (`4dd2e0f`, `2918aff`): the second line from one issuer, the `server_error` answer and the log rule were checked by the builders' tests, the documentation pass's test run and the planner's own reproduction through the API; the UI touches by the UI builder's browser walk in the test environment. None of it was seen by the independent verifier.
+2. **F3, a completion request on a document filed under an identity override.** The request reaches the client named in the case, who is then asked to complete another person's document. Since `2918aff` the document panel warns staff and asks for a deliberate confirm before sending it. The server does not enforce this: a direct API call still sends the request without a warning. A server-side rule is the remaining work.
 
 ### 2b. Owner-only (decisions, accounts and infrastructure; no code)
 
