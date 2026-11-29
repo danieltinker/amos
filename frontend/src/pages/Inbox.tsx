@@ -81,6 +81,19 @@ export function Inbox({ tab }: { tab: InboxTab }) {
     }
   }
 
+  async function restore(item: InboxItem) {
+    setAssigning(item.id);
+    try {
+      await documents.restore(item.id, item.version);
+      notify('המסמך חזר לטיפול, בלשונית "מחכים לך".');
+      await inbox.reload();
+    } catch (problem) {
+      notify(messageOf(problem), { error: true });
+    } finally {
+      setAssigning('');
+    }
+  }
+
   return (
     <div className="page">
       <header className="page-header">
@@ -131,6 +144,7 @@ export function Inbox({ tab }: { tab: InboxTab }) {
                 busy={assigning === item.id}
                 onOpen={focus => setOpen({ id: item.id, focus })}
                 onAssign={() => assignSuggested(item)}
+                onRestore={() => restore(item)}
               />
             ))}
           </ul>
@@ -166,12 +180,13 @@ export function Inbox({ tab }: { tab: InboxTab }) {
   );
 }
 
-function InboxRow({ item, names, busy, onOpen, onAssign }: {
+function InboxRow({ item, names, busy, onOpen, onAssign, onRestore }: {
   item: InboxItem;
   names: Record<string, string>;
   busy: boolean;
   onOpen: (focus: PanelFocus) => void;
   onAssign: () => void;
+  onRestore: () => void;
 }) {
   const description = describeItem(item, names);
   const status = DOCUMENT_STATUS[item.status];
@@ -184,7 +199,7 @@ function InboxRow({ item, names, busy, onOpen, onAssign }: {
         <button type="button" className="inbox-row__title" id={titleId} onClick={() => onOpen(primary.kind === 'open' ? primary.focus ?? 'auto' : 'auto')}>
           {description.what}
         </button>
-        <span className="inbox-row__whose">{description.whose}</span>
+        {description.whose && <span className="inbox-row__whose">{description.whose}</span>}
         <span className="inbox-row__meta muted">
           <time dateTime={new Date(item.created_at * 1000).toISOString()} title={formatFull(item.created_at)}>{formatWhen(item.created_at)}</time> · <bdi>{senderOf(item)}</bdi>
         </span>
@@ -195,6 +210,7 @@ function InboxRow({ item, names, busy, onOpen, onAssign }: {
       </div>
       <div className="inbox-row__actions">
         {primary.kind === 'assign' && <Button onClick={onAssign} busy={busy}>{primary.label}</Button>}
+        {primary.kind === 'restore' && <Button variant="secondary" icon="refresh" onClick={onRestore} busy={busy}>{primary.label}</Button>}
         {primary.kind === 'open' && (
           <Button variant={item.status === 'approved' || item.status === 'dismissed' || item.status === 'superseded' ? 'quiet' : 'secondary'} onClick={() => onOpen(primary.focus ?? 'auto')}>
             {primary.label}
@@ -236,6 +252,7 @@ const CHIP_TEXT: Record<Connection['state'], string> = {
   manual_only: 'העלאה ידנית',
   error: 'יש תקלה',
   simulator: 'מצב בדיקה',
+  off: 'כבוי',
 };
 
 const CHIP_CLASS: Record<Connection['state'], string> = {
@@ -243,6 +260,7 @@ const CHIP_CLASS: Record<Connection['state'], string> = {
   manual_only: 'chip--manual',
   error: 'chip--error',
   simulator: 'chip--manual',
+  off: 'chip--manual',
 };
 
 function ConnectionChips({ connections }: { connections: Connection[] }) {

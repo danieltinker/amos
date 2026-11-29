@@ -161,7 +161,7 @@ export function NewClient() {
         <NewClientForm
           onCancel={() => navigate({ name: 'clients' })}
           onCreated={created => {
-            notify(`${shortName(created.name)} נוסף/ה, עם תיק לשנת ${created.year}.`);
+            notify(`הלקוח ${shortName(created.name)} נפתח, עם תיק לשנת ${created.year}.`);
             navigate({ name: 'client', id: created.client_id, year: created.year });
           }}
         />

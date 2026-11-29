@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { cases as casesApi, clients } from '../api';
+import { FileName } from '../components/FileName';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { Checkbox, SelectField, TextField } from '../components/Field';
@@ -21,29 +22,30 @@ import { DocumentPanel } from './DocumentPanel';
 const PROFIT_THRESHOLD_AGOROT = 7_000_000;
 
 export function ClientPage({ id, year }: { id: string; year?: number }) {
-  const loaded = useLoad(() => clients.cases(id), [id]);
+  const loaded = useLoad(() => clients.get(id), [id]);
   const [adding, setAdding] = useState(false);
   const [openDoc, setOpenDoc] = useState<string | null>(null);
-  const caseList = loaded.data ?? [];
+  const caseList = [...(loaded.data?.cases ?? [])].sort((a, b) => b.year - a.year);
   const current = caseList.find(item => item.year === year) ?? caseList[0];
-  const client = current?.client;
+  const summary = loaded.data?.client;
+  const client: ClientRecord | undefined = summary && { ...summary, license: current?.client?.license ?? '' };
 
   useEffect(() => {
     if (current && current.year !== year) navigate({ name: 'client', id, year: current.year }, true);
   }, [current, year, id]);
 
-  if (loaded.error) return <div className="page"><Notice kind="error">{loaded.error}</Notice></div>;
-  if (!loaded.data) return <div className="page"><p className="muted loading-line">פותחים את התיק…</p></div>;
-  if (!current || !client) {
+  if (loaded.error) {
     return (
       <div className="page">
         <a className="link-btn back-link" href={hrefOf({ name: 'clients' })}>חזרה ללקוחות</a>
-        <EmptyState icon="folder" title="לא מצאנו תיקים ללקוח הזה">אפשר לחזור לרשימת הלקוחות ולחפש שוב.</EmptyState>
+        <Notice kind="error">{loaded.errorStatus === 404 ? 'הלקוח לא נמצא. אפשר לחזור לרשימה ולחפש שוב.' : loaded.error}</Notice>
       </div>
     );
   }
+  if (!loaded.data || !client) return <div className="page"><p className="muted loading-line">פותחים את התיק…</p></div>;
 
   const name = shortName(client.name);
+  const reload = loaded.reload;
   return (
     <div className="page">
       <a className="link-btn back-link" href={hrefOf({ name: 'clients' })}>חזרה ללקוחות</a>
@@ -56,49 +58,55 @@ export function ClientPage({ id, year }: { id: string; year?: number }) {
           </p>
         </div>
         <div className="page-header__actions">
-          <Button icon="upload" large onClick={() => setAdding(true)} disabled={current.closed}>הוספת מסמכים</Button>
+          {current && <Button icon="upload" large onClick={() => setAdding(true)} disabled={current.closed}>הוספת מסמכים</Button>}
         </div>
       </header>
 
-      <YearBar clientId={id} cases={caseList} current={current} onOpened={async opened => { await loaded.reload(); navigate({ name: 'client', id, year: opened }); }} />
+      <YearBar clientId={id} cases={caseList} current={current} onOpened={async opened => { await reload(); navigate({ name: 'client', id, year: opened }); }} />
 
-      <div className="client-layout" {...tabPanelProps('case-year', current.year)}>
+      <div className="client-layout" {...(current ? tabPanelProps('case-year', current.year) : {})}>
         <div className="stack">
-          <RequirementLists caseData={current} onOpenDocument={setOpenDoc} onUpload={() => setAdding(true)} onChanged={loaded.reload} />
-          <OtherDocuments caseData={current} onOpen={setOpenDoc} />
+          {current ? (
+            <>
+              <RequirementLists caseData={current} onOpenDocument={setOpenDoc} onUpload={() => setAdding(true)} onChanged={reload} />
+              <OtherDocuments caseData={current} onOpen={setOpenDoc} />
+            </>
+          ) : (
+            <EmptyState icon="folder" title="עוד אין תיק ללקוח הזה">פותחים תיק עם "שנה חדשה" למעלה.</EmptyState>
+          )}
         </div>
         <aside className="stack client-aside">
-          <ProfitCard caseData={current} onChanged={loaded.reload} />
-          <DetailsCard client={client} onSaved={loaded.reload} />
-          <ContactsCard clientId={id} />
+          {current && <ProfitCard caseData={current} onChanged={reload} />}
+          <DetailsCard client={client} onSaved={reload} />
+          <ContactsCard clientId={id} contacts={loaded.data.contacts} onChanged={reload} />
         </aside>
       </div>
 
-      {adding && (
+      {adding && current && (
         <AddDocuments
           presetClient={{ id: client.id, name: client.name, identifier: client.identifier }}
           presetYear={current.year}
-          onClose={() => { setAdding(false); void loaded.reload(); }}
+          onClose={() => { setAdding(false); void reload(); }}
         />
       )}
-      {openDoc && <DocumentPanel id={openDoc} onClose={() => setOpenDoc(null)} onChanged={() => void loaded.reload()} />}
+      {openDoc && <DocumentPanel id={openDoc} onClose={() => setOpenDoc(null)} onChanged={() => void reload()} />}
     </div>
   );
 }
 
 // ---------- years ----------
 
-function YearBar({ clientId, cases, current, onOpened }: { clientId: string; cases: CaseData[]; current: CaseData; onOpened: (year: number) => Promise<void> }) {
+function YearBar({ clientId, cases, current, onOpened }: { clientId: string; cases: CaseData[]; current?: CaseData; onOpened: (year: number) => Promise<void> }) {
   const [opening, setOpening] = useState(false);
   const free = yearChoices().filter(y => !cases.some(c => c.year === y));
   const [year, setYear] = useState(free[0] ?? 0);
-  const [copy, setCopy] = useState(true);
+  const [copy, setCopy] = useState(Boolean(current));
   const { busy, error, run } = useAction();
   const notify = useToast();
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const done = await run(() => clients.openCase(clientId, { year, ...(copy ? { copy_from_year: current.year } : {}) }));
+    const done = await run(() => clients.openCase(clientId, { year, ...(copy && current ? { copy_from_year: current.year } : {}) }));
     if (done) {
       notify(`נפתח תיק לשנת ${year}.`);
       setOpening(false);
@@ -108,21 +116,21 @@ function YearBar({ clientId, cases, current, onOpened }: { clientId: string; cas
 
   return (
     <div className="year-bar">
-      <Tabs
+      {current && <Tabs
         idPrefix="case-year"
         label="שנת מס"
         variant="segmented"
         value={current.year}
         onChange={y => navigate({ name: 'client', id: clientId, year: y })}
         items={[...cases].sort((a, b) => a.year - b.year).map(c => ({ id: c.year, label: String(c.year) }))}
-      />
+      />}
       {!opening && free.length > 0 && <Button variant="quiet" icon="plus" onClick={() => setOpening(true)}>שנה חדשה</Button>}
       {opening && (
         <form className="year-bar__form" onSubmit={submit}>
           <SelectField label="פתיחת תיק לשנה" value={year} onChange={e => setYear(Number(e.target.value))}>
             {free.map(y => <option key={y} value={y}>{y}</option>)}
           </SelectField>
-          <Checkbox label={`להעתיק את רשימת המסמכים מ־${current.year}`} checked={copy} onChange={e => setCopy(e.target.checked)} />
+          {current && <Checkbox label={`להעתיק את רשימת המסמכים מ־${current.year}`} checked={copy} onChange={e => setCopy(e.target.checked)} />}
           <div className="row">
             <Button type="submit" variant="secondary" busy={busy}>פתיחת התיק</Button>
             <Button variant="quiet" onClick={() => setOpening(false)}>ביטול</Button>
@@ -216,16 +224,19 @@ function RequirementRow({ requirement, caseData, onOpenDocument, onUpload, onCha
           {OPEN_STATUSES.includes(requirement.status) && !caseData.closed && !requirement.document_id && (
             <Button variant="secondary" icon="upload" onClick={onUpload}>העלאה</Button>
           )}
-          {requirement.status === 'missing' && !waiving && (
+          {requirement.status === 'missing' && !waiving && !requirement.pending_client_request && (
             <Button variant="quiet" onClick={() => setWaiving(true)}>לא נדרש</Button>
           )}
         </span>
       </div>
+      {requirement.pending_client_request && !waiving && (
+        <ClientRequest requirement={requirement} onWaive={() => setWaiving(true)} onChanged={onChanged} />
+      )}
       {waiving && (
         <InlineReason
           label={`למה ${requirement.label} לא נדרש השנה?`}
           confirmLabel="סימון כלא נדרש"
-          quickReasons={['לא עבד/ה השנה אצל המעסיק', 'הלקוח אמר שאין', 'כלול במסמך אחר']}
+          quickReasons={['אין עבודה השנה אצל המעסיק הזה', 'הלקוח אמר שאין', 'כלול במסמך אחר']}
           onConfirm={waive}
           onCancel={() => setWaiving(false)}
           busy={busy}
@@ -233,6 +244,44 @@ function RequirementRow({ requirement, caseData, onOpenDocument, onUpload, onCha
       )}
       {error && <Notice kind="error">{error}</Notice>}
     </li>
+  );
+}
+
+/** The client wrote that they do not have this document. Staff either waive it or say it is still needed. */
+function ClientRequest({ requirement, onWaive, onChanged }: { requirement: Requirement; onWaive: () => void; onChanged: () => Promise<void> }) {
+  const [answering, setAnswering] = useState(false);
+  const [note, setNote] = useState('');
+  const { busy, error, run } = useAction();
+  const notify = useToast();
+  const request = requirement.pending_client_request!;
+
+  async function stillNeeded(event: FormEvent) {
+    event.preventDefault();
+    if (await run(() => casesApi.resolveClientRequest(requirement.id, requirement.version, note.trim() || undefined))) {
+      notify('נרשם שהמסמך עדיין נדרש.');
+      await onChanged();
+    }
+  }
+
+  return (
+    <div className="client-request">
+      <p><Icon name="question" size={18} /> <b>הלקוח כתב:</b> {request.text} <span className="muted small">({formatWhen(request.at)})</span></p>
+      {answering ? (
+        <form className="stack-sm" onSubmit={stillNeeded}>
+          <TextField label="מה לכתוב ללקוח (לא חובה)" hint="הלקוח יראה את זה ליד המסמך בפורטל" value={note} onChange={e => setNote(e.target.value)} autoFocus />
+          <div className="row">
+            <Button type="submit" variant="secondary" busy={busy}>המסמך עדיין נדרש</Button>
+            <Button variant="quiet" onClick={() => setAnswering(false)}>ביטול</Button>
+          </div>
+        </form>
+      ) : (
+        <div className="row">
+          <Button variant="secondary" onClick={onWaive}>סימון כלא נדרש</Button>
+          <Button variant="quiet" onClick={() => setAnswering(true)}>המסמך עדיין נדרש</Button>
+        </div>
+      )}
+      {error && <Notice kind="error">{error}</Notice>}
+    </div>
   );
 }
 
@@ -308,7 +357,7 @@ function OtherDocuments({ caseData, onOpen }: { caseData: CaseData; onOpen: (id:
             <li key={doc.id} className="req-row">
               <div className="req-row__main">
                 <Icon name="file" />
-                <span className="grow"><b className="file-line__name">{doc.filename}</b><span className="muted small">{formatWhen(doc.created_at)}{doc.explanation ? ` · ${doc.explanation}` : ''}</span></span>
+                <span className="grow"><b className="file-line__name"><FileName>{doc.filename}</FileName></b><span className="muted small">{formatWhen(doc.created_at)}{doc.explanation ? ` · ${doc.explanation}` : ''}</span></span>
                 <Status tone={status.tone} label={status.label} />
                 <Button variant="secondary" onClick={() => onOpen(doc.id)}>פתיחה</Button>
               </div>
@@ -426,22 +475,20 @@ function EditDetails({ client, onDone }: { client: ClientRecord; onDone: (saved:
   );
 }
 
-function ContactsCard({ clientId }: { clientId: string }) {
-  const contacts = useLoad(() => clients.contacts(clientId), [clientId]);
+function ContactsCard({ clientId, contacts: list, onChanged }: { clientId: string; contacts: Contact[]; onChanged: () => Promise<void> }) {
   const [adding, setAdding] = useState(false);
   const notify = useToast();
 
   async function toggle(contact: Contact) {
     try {
       await clients.updateContact(contact.id, { active: !contact.active });
-      notify(contact.active ? `${contact.name} כבר לא יכול/ה לשלוח מסמכים.` : `${contact.name} יכול/ה שוב לשלוח מסמכים.`);
-      await contacts.reload();
+      notify(contact.active ? `הגישה של ${shortName(contact.name)} הושבתה.` : `הגישה של ${shortName(contact.name)} הופעלה שוב.`);
+      await onChanged();
     } catch (problem) {
       notify(messageOf(problem), { error: true });
     }
   }
 
-  const list = contacts.data ?? [];
   return (
     <section className="card" aria-labelledby="contacts-title">
       <header className="card__header">
@@ -457,15 +504,15 @@ function ContactsCard({ clientId }: { clientId: string }) {
                 <span className="grow">
                   <b>{shortName(contact.name)}</b>
                   <span className="muted small ltr">{[contact.phone ? formatPhone(contact.phone) : '', contact.email].filter(Boolean).join('  ')}</span>
-                  <span className="muted small">{!contact.active ? 'מושבת' : contact.can_view_documents ? 'שולח/ת ורואה מסמכים' : 'שולח/ת מסמכים בלבד'}</span>
+                  <span className="muted small">{!contact.active ? 'גישה מושבתת' : contact.can_view_documents ? 'שליחת מסמכים וצפייה בתיק' : 'שליחת מסמכים בלבד'}</span>
                 </span>
                 <Button variant="quiet" onClick={() => toggle(contact)}>{contact.active ? 'השבתה' : 'הפעלה'}</Button>
               </li>
             ))}
           </ul>
         )}
-        {contacts.data && !list.length && !adding && <p className="muted">עוד אין אנשי קשר מורשים.</p>}
-        {adding && <AddContact clientId={clientId} onDone={async added => { setAdding(false); if (added) await contacts.reload(); }} />}
+        {!list.length && !adding && <p className="muted">עוד אין אנשי קשר מורשים.</p>}
+        {adding && <AddContact clientId={clientId} onDone={async added => { setAdding(false); if (added) await onChanged(); }} />}
       </div>
     </section>
   );
@@ -489,7 +536,7 @@ function AddContact({ clientId, onDone }: { clientId: string; onDone: (added: bo
       <TextField label="שם" value={name} onChange={e => setName(e.target.value)} required autoFocus />
       <TextField label="טלפון נייד" type="tel" dir="ltr" value={phone} onChange={e => setPhone(e.target.value)} />
       <TextField label="מייל" type="email" dir="ltr" value={email} onChange={e => setEmail(e.target.value)} />
-      <Checkbox label="יכול/ה גם לראות את המסמכים בתיק" checked={canView} onChange={e => setCanView(e.target.checked)} />
+      <Checkbox label="גם צפייה במסמכים שבתיק" checked={canView} onChange={e => setCanView(e.target.checked)} />
       {error && <Notice kind="error">{error}</Notice>}
       <div className="row">
         <Button type="submit" variant="secondary" busy={busy} disabled={name.trim().length < 2 || (!phone.trim() && !email.trim())}>הוספה</Button>

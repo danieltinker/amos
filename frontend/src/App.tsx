@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ApiError, catalog as catalogApi, session, setCsrf, staffUsers, transportKind } from './api';
+import { ApiError, catalog as catalogApi, session, setCsrf, staffUsers, transportKind, whenForcedStep } from './api';
 import { Banner } from './components/Banner';
 import { ToastProvider } from './components/Toast';
 import { AppContext, type AppState } from './lib/app';
+import { ForcedStep } from './pages/ForcedStep';
 import { Portal } from './pages/Portal';
 import { Shell } from './pages/Shell';
 import { SignIn } from './pages/SignIn';
-import type { AppConfig, Catalog, CatalogEntry, Me } from './types';
+import type { AppConfig, Catalog, CatalogEntry, ForcedStep as Step, Me } from './types';
 
 interface Loaded {
   config: AppConfig;
@@ -28,12 +29,20 @@ async function loadSession(): Promise<Loaded> {
 async function loadStaffNames(me: Me): Promise<Record<string, string>> {
   const names: Record<string, string> = {};
   if (me.display_name) names[me.actor_id] = me.display_name;
+  if (!me.is_admin) return names;
   try {
     for (const user of await staffUsers.list()) names[user.id] = user.display_name;
   } catch {
-    // The baseline server has no users list, and non-admins may not read it.
+    // Names also arrive on documents and history entries; this list is only a convenience.
   }
   return names;
+}
+
+function forcedStepOf(config: AppConfig, me: Me | null): Step | null {
+  if (!me || me.role !== 'staff') return null;
+  if (me.must_change_password) return 'password_change_required';
+  if (config.mfa_required && !me.mfa_enabled) return 'mfa_enrollment_required';
+  return null;
 }
 
 export function App() {
@@ -41,13 +50,18 @@ export function App() {
   const [failure, setFailure] = useState('');
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
   const [names, setNames] = useState<Record<string, string>>({});
+  const [forced, setForced] = useState<Step | null>(null);
+
+  useEffect(() => whenForcedStep(setForced), []);
 
   const boot = useCallback(async () => {
     try {
       setFailure('');
       const next = await loadSession();
+      const step = forcedStepOf(next.config, next.me);
+      setForced(step);
       setLoaded(next);
-      if (next.me) {
+      if (next.me && !step) {
         setCatalog(await catalogApi.details());
         if (next.me.role === 'staff') setNames(await loadStaffNames(next.me));
       }
@@ -84,7 +98,8 @@ export function App() {
     <ToastProvider>
       <Banner environment={loaded.config.environment} mock={transportKind === 'mock'} />
       {!state && <SignIn config={loaded.config} onSignedIn={boot} />}
-      {state && (
+      {state && forced && <ForcedStep step={forced} onDone={() => void boot()} onSignOut={() => void signOut()} />}
+      {state && !forced && (
         <AppContext.Provider value={state}>
           {state.me.role === 'client' ? <Portal /> : <Shell />}
         </AppContext.Provider>

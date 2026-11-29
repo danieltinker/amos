@@ -10,13 +10,12 @@ import { formatWhen } from '../../lib/format';
 import { messageOf, useAction, useLoad } from '../../lib/hooks';
 import type { StaffRole, StaffUser } from '../../types';
 
-const ROLE_LABEL: Record<StaffRole, string> = { admin: 'מנהל/ת', staff: 'צוות' };
+const ROLE_LABEL: Record<StaffRole, string> = { admin: 'ניהול', staff: 'צוות' };
 const MIN_PASSWORD = 12;
 
 export function Users() {
   const users = useLoad(() => staffUsers.list(), []);
   const [adding, setAdding] = useState(false);
-  const missing = users.errorStatus === 404 || users.errorStatus === 405;
 
   return (
     <div className="stack">
@@ -25,12 +24,14 @@ export function Users() {
           <h2 className="section-title">משתמשי המשרד</h2>
           <p className="muted">מי יכול להיכנס למערכת. רק מנהלים רואים את המסך הזה.</p>
         </div>
-        {!adding && !missing && <Button icon="userPlus" onClick={() => setAdding(true)}>משתמש חדש</Button>}
+        {!adding && <Button icon="userPlus" onClick={() => setAdding(true)}>משתמש חדש</Button>}
       </div>
-      {missing && <EmptyState icon="users" title="ניהול משתמשים עוד לא זמין בשרת הזה">בסביבת הבדיקה נכנסים עם עובדות הבדיקה.</EmptyState>}
-      {users.error && !missing && <Notice kind="error">{users.error}</Notice>}
+      {users.error && <Notice kind="error">{users.error}</Notice>}
       {adding && <AddUser onDone={async added => { setAdding(false); if (added) await users.reload(); }} />}
-      {users.data && (
+      {users.data && !users.data.length && !adding && (
+        <EmptyState icon="users" title="עוד אין משתמשים במשרד">בסביבת הבדיקה נכנסים כעובדות בדיקה. משתמש אמיתי נפתח עם "משתמש חדש".</EmptyState>
+      )}
+      {users.data && users.data.length > 0 && (
         <div className="card">
           <ul className="user-list">
             {users.data.map(user => <UserRow key={user.id} user={user} onChanged={users.reload} />)}
@@ -61,7 +62,7 @@ function UserRow({ user, onChanged }: { user: StaffUser; onChanged: () => Promis
     event.preventDefault();
     const done = await run(() => staffUsers.update(user.id, { new_password: password }));
     if (done) {
-      notify(`נקבעה סיסמה זמנית ל${user.display_name}. בכניסה הבאה יתבקשו להחליף אותה.`);
+      notify(`נקבעה סיסמה זמנית ל${user.display_name}. בכניסה הבאה תתבקש החלפה שלה.`);
       setResetting(false);
       setPassword('');
     }
@@ -73,16 +74,19 @@ function UserRow({ user, onChanged }: { user: StaffUser; onChanged: () => Promis
         <span className="avatar" aria-hidden="true">{user.display_name.slice(0, 1)}</span>
         <span className="grow">
           <b>{user.display_name}</b>
-          <span className="muted small"><span className="ltr">{user.username}</span> · {ROLE_LABEL[user.role]}{user.totp_enabled ? ' · עם אפליקציית אימות' : ''}</span>
-          <span className="muted small">{user.last_login_at ? `נכנס/ה לאחרונה ${formatWhen(user.last_login_at)}` : 'עוד לא נכנס/ה'}</span>
+          <span className="muted small"><bdi dir="ltr">{user.username}</bdi> · {ROLE_LABEL[user.role]}{user.mfa_enabled ? ' · עם אפליקציית אימות' : ''}</span>
+          <span className="muted small">{user.last_login_at ? `כניסה אחרונה: ${formatWhen(user.last_login_at)}` : 'עוד לא הייתה כניסה'}</span>
         </span>
         <Status tone={user.active ? 'approved' : 'neutral'} label={user.active ? 'פעיל' : 'מושבת'} />
       </div>
       <div className="row user-row__actions">
         <Button variant="quiet" onClick={() => change({ role: user.role === 'admin' ? 'staff' : 'admin' }, 'ההרשאה עודכנה.')}>
-          {user.role === 'admin' ? 'הפיכה לצוות' : 'הפיכה למנהל/ת'}
+          {user.role === 'admin' ? 'הסרת הרשאת ניהול' : 'מתן הרשאת ניהול'}
         </Button>
         <Button variant="quiet" onClick={() => setResetting(value => !value)}>סיסמה זמנית</Button>
+        {user.mfa_enabled && (
+          <Button variant="quiet" onClick={() => change({ reset_mfa: true }, 'אפליקציית האימות אופסה. בכניסה הבאה אפשר להגדיר אותה מחדש.')}>איפוס אפליקציית אימות</Button>
+        )}
         <Button variant={user.active ? 'danger' : 'secondary'} onClick={() => change({ active: !user.active }, user.active ? 'המשתמש הושבת. הוא לא יוכל להיכנס.' : 'המשתמש הופעל.')}>
           {user.active ? 'השבתה' : 'הפעלה'}
         </Button>
@@ -111,7 +115,7 @@ function AddUser({ onDone }: { onDone: (added: boolean) => Promise<void> }) {
     event.preventDefault();
     const created = await run(() => staffUsers.create({ ...form, username: form.username.trim().toLowerCase(), role: admin ? 'admin' : 'staff' }));
     if (created) {
-      notify(`${created.display_name} נוסף/ה. בכניסה הראשונה יתבקשו לבחור סיסמה משלהם.`);
+      notify(`המשתמש של ${created.display_name} נפתח. בכניסה הראשונה תתבקש בחירת סיסמה חדשה.`);
       await onDone(true);
     }
   }
@@ -124,7 +128,7 @@ function AddUser({ onDone }: { onDone: (added: boolean) => Promise<void> }) {
         <TextField label="שם משתמש" hint="אותיות באנגלית, בלי רווחים" dir="ltr" value={form.username} onChange={e => setForm({ ...form, username: e.target.value })} autoComplete="off" required />
       </div>
       <TextField label="סיסמה זמנית" hint={`לפחות ${MIN_PASSWORD} תווים`} dir="ltr" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} autoComplete="new-password" required />
-      <Checkbox label="מנהל/ת: יכול/ה לנהל משתמשים" checked={admin} onChange={e => setAdmin(e.target.checked)} />
+      <Checkbox label="הרשאת ניהול: אפשר לנהל את משתמשי המשרד" checked={admin} onChange={e => setAdmin(e.target.checked)} />
       {error && <Notice kind="error">{error}</Notice>}
       <div className="row">
         <Button type="submit" busy={busy} disabled={!form.username.trim() || !form.display_name.trim() || form.password.length < MIN_PASSWORD}>הוספת המשתמש</Button>

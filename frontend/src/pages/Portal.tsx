@@ -1,6 +1,7 @@
 import { useState, type ChangeEvent } from 'react';
 import { cases as casesApi } from '../api';
 import { Brand } from '../components/Brand';
+import { FileName } from '../components/FileName';
 import { Button, IconButton } from '../components/Button';
 import { Dialog } from '../components/Dialog';
 import { EmptyState } from '../components/EmptyState';
@@ -64,7 +65,6 @@ function tabLabel(item: CaseData, list: CaseData[]): string {
 function PortalCase({ list, current, onSelect, onChanged }: { list: CaseData[]; current: CaseData; onSelect: (id: string) => void; onChanged: () => Promise<void> }) {
   const { catalog } = useApp();
   const [uploading, setUploading] = useState(false);
-  const [asked, setAsked] = useState<Set<string>>(new Set());
   const open = current.requirements.filter(r => OPEN.includes(r.status));
   const arrived = current.requirements.filter(r => !OPEN.includes(r.status));
   const hints = Object.fromEntries(catalog.map(entry => [entry.id, entry.hint]));
@@ -104,9 +104,8 @@ function PortalCase({ list, current, onSelect, onChanged }: { list: CaseData[]; 
                 key={r.id}
                 requirement={r}
                 hint={hints[r.kind] || DEFAULT_HINTS[r.kind] || ''}
-                asked={asked.has(r.id)}
                 onUpload={() => setUploading(true)}
-                onAsked={() => setAsked(previous => new Set(previous).add(r.id))}
+                onAsked={onChanged}
               />
             ))}
           </ul>
@@ -136,7 +135,7 @@ function PortalCase({ list, current, onSelect, onChanged }: { list: CaseData[]; 
             {current.documents.map(doc => (
               <li key={doc.id}>
                 <Icon name="file" />
-                <span className="grow"><b className="file-line__name">{doc.filename}</b><span className="muted small">{formatWhen(doc.created_at)}</span></span>
+                <span className="grow"><b className="file-line__name"><FileName>{doc.filename}</FileName></b><span className="muted small">{formatWhen(doc.created_at)}</span></span>
                 <span className="small">{PORTAL_DOCUMENT_STATUS[doc.status]}</span>
               </li>
             ))}
@@ -149,18 +148,19 @@ function PortalCase({ list, current, onSelect, onChanged }: { list: CaseData[]; 
   );
 }
 
-function PortalRequirement({ requirement, hint, asked, onUpload, onAsked }: { requirement: Requirement; hint: string; asked: boolean; onUpload: () => void; onAsked: () => void }) {
+function PortalRequirement({ requirement, hint, onUpload, onAsked }: { requirement: Requirement; hint: string; onUpload: () => void; onAsked: () => Promise<void> }) {
   const [writing, setWriting] = useState(false);
   const { busy, error, run } = useAction();
   const notify = useToast();
   const status = PORTAL_REQUIREMENT_STATUS[requirement.status];
+  const asked = requirement.pending_client_request ?? null;
 
   async function send(reason: string) {
     const done = await run(() => casesApi.notRequired(requirement.id, requirement.version, reason));
     if (done) {
       notify('העברנו את ההודעה למשרד. הם יחזרו אליכם אם צריך.');
       setWriting(false);
-      onAsked();
+      await onAsked();
     }
   }
 
@@ -169,13 +169,19 @@ function PortalRequirement({ requirement, hint, asked, onUpload, onAsked }: { re
       <div className="row-between"><h3>{requirement.label}</h3><Status tone={status.tone} label={status.label} /></div>
       {hint && <p className="muted">{hint}</p>}
       {requirement.status === 'needs_completion' && requirement.reason && <Notice kind="warn">המשרד ביקש: {requirement.reason}</Notice>}
-      {asked && <p className="small portal-req__asked"><Icon name="check" size={16} /> שלחתם הודעה למשרד על המסמך הזה.</p>}
+      {requirement.status === 'missing' && requirement.reason && !asked && <p className="portal-req__note">הערה מהמשרד: {requirement.reason}</p>}
+      {asked && (
+        <p className="small portal-req__asked">
+          <Icon name="check" size={16} />
+          <span>ביקשתם מהמשרד לבדוק: "{asked.text}" ({formatWhen(asked.at)}). המשרד יחזור אליכם.</span>
+        </p>
+      )}
       {error && <Notice kind="error">{error}</Notice>}
       {writing ? (
         <InlineReason
           label="ספרו למשרד בקצרה"
           confirmLabel="שליחה למשרד"
-          quickReasons={['אין לי את המסמך', 'לא עבדתי השנה במקום הזה', 'לא יודע/ת איפה להשיג']}
+          quickReasons={['אין לי את המסמך', 'לא עבדתי השנה במקום הזה', 'לא ברור לי איפה להשיג אותו']}
           onConfirm={send}
           onCancel={() => setWriting(false)}
           busy={busy}
@@ -283,7 +289,7 @@ function PortalUpload({ caseData, onClose }: { caseData: CaseData; onClose: () =
               <li key={item.key} className={'result-line result-line--' + (item.state === 'stored' ? 'ok' : item.state === 'failed' ? 'fail' : item.state === 'uploading' ? 'busy' : 'neutral')}>
                 <span className="result-line__icon" aria-hidden="true">{item.state === 'uploading' ? <span className="spinner" /> : <Icon name={item.state === 'failed' ? 'alert' : item.state === 'stored' ? 'check' : 'file'} />}</span>
                 <span className="grow">
-                  <b className="file-line__name">{item.file.name}</b>
+                  <b className="file-line__name"><FileName>{item.file.name}</FileName></b>
                   <span className="result-line__text">
                     {item.state === 'selected' && fileSize(item.file.size)}
                     {item.state === 'uploading' && `שולחים… ${item.progress}%`}

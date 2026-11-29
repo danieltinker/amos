@@ -32,7 +32,17 @@ export interface StaffLoginResponse {
   display_name: string;
   csrf: string;
   is_admin: boolean;
+  must_change_password?: boolean;
+  mfa_enabled?: boolean;
 }
+
+export interface PasswordChanged {
+  ok: boolean;
+  csrf: string;
+}
+
+/** 403 codes that confine a staff session to one screen. */
+export type ForcedStep = 'password_change_required' | 'mfa_enrollment_required';
 
 export interface TestLoginResponse {
   role: 'staff';
@@ -67,7 +77,7 @@ export interface StaffUser {
   role: StaffRole;
   active: boolean;
   must_change_password: boolean;
-  totp_enabled: boolean;
+  mfa_enabled: boolean;
   last_login_at: number | null;
   created_at: number;
 }
@@ -84,6 +94,7 @@ export interface StaffUserPatch {
   role?: StaffRole;
   active?: boolean;
   new_password?: string;
+  reset_mfa?: boolean;
 }
 
 // ---------- catalog ----------
@@ -151,6 +162,8 @@ export interface Requirement {
   document_id: string | null;
   version: number;
   owner_identifier?: string;
+  /** Set when the client wrote that they do not have the document, until staff answer. */
+  pending_client_request?: { text: string; at: number } | null;
 }
 
 export interface CaseDocument {
@@ -326,6 +339,16 @@ export interface Suggestion {
   year: number | null;
   owner_identifier: string | null;
   reasons: string[];
+  /** Two or more requirements that could take the document; empty otherwise. */
+  requirement_options?: RequirementOption[];
+}
+
+export interface RequirementOption {
+  requirement_id: string;
+  label: string;
+  issuer: string;
+  status: RequirementStatus;
+  case_id: string;
 }
 
 export interface DocumentMeta {
@@ -362,6 +385,9 @@ export interface InboxItem {
   suggestion: Suggestion | null;
   explanation: string;
   meta: DocumentMeta;
+  assigned_by_name: string | null;
+  reviewed_by_name: string | null;
+  readable_pages: number[] | null;
 }
 
 export type InboxTab = 'todo' | 'review' | 'done';
@@ -429,7 +455,7 @@ export interface DocumentDetail extends InboxItem {
   sha256: string;
   byte_count: number;
   supersedes: string | null;
-  history: AuditEntry[];
+  history: { actor: string; action: string; details: Record<string, unknown>; time: number }[];
 }
 
 export interface AssignRequest {
@@ -455,7 +481,7 @@ export interface AssignResponse {
 export interface EmailFileResponse {
   message: { from: string; from_name: string; subject: string; date: string };
   documents: { document: CaseDocument; duplicate: boolean }[];
-  skipped: { filename: string; reason: string }[];
+  skipped: { filename: string; reason: string; detail?: string }[];
 }
 
 // ---------- v0.2: clients and contacts ----------
@@ -486,6 +512,13 @@ export interface ClientListItem {
 export interface ClientList {
   total: number;
   items: ClientListItem[];
+}
+
+/** `GET /api/clients/{id}`. */
+export interface ClientDetail {
+  client: ClientListItem;
+  cases: CaseData[];
+  contacts: Contact[];
 }
 
 export interface ClientPatch {
@@ -533,8 +566,8 @@ export interface ContactPatch {
 
 // ---------- v0.2: operations ----------
 
-export type ConnectionId = 'email' | 'whatsapp' | 'analysis' | 'liram' | 'storage';
-export type ConnectionState = 'connected' | 'manual_only' | 'error' | 'simulator';
+export type ConnectionId = 'email' | 'whatsapp' | 'analysis' | 'liram' | 'storage' | 'scanner';
+export type ConnectionState = 'connected' | 'manual_only' | 'error' | 'simulator' | 'off';
 
 export interface Connection {
   id: ConnectionId;
@@ -543,7 +576,26 @@ export interface Connection {
   detail: string;
   last_success_at: number | null;
   last_error: string | null;
-  counts: Record<string, number>;
+  counts: Partial<Record<'today' | 'week' | 'pending' | 'failed', number>>;
+}
+
+/** `GET /api/history`: audit entries with names resolved on the server. */
+export interface HistoryEntry {
+  id: string;
+  time: number;
+  action: string;
+  actor: string;
+  actor_name: string | null;
+  object_id: string;
+  client: { id: string; name: string } | null;
+  document: { id: string; filename: string; kind_label: string | null } | null;
+  year: number | null;
+  details: Record<string, unknown>;
+}
+
+export interface HistoryPage {
+  total: number;
+  items: HistoryEntry[];
 }
 
 /** Error body of v0.2 endpoints. v0.1 endpoints return a plain string `detail`. */

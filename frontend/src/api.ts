@@ -3,7 +3,6 @@
 import { transport } from 'tik-transport';
 import type { TransportRequest } from './transport/types';
 import type * as T from './types';
-import * as legacy from './legacy';
 
 let csrfToken = '';
 
@@ -21,10 +20,6 @@ export class ApiError extends Error {
     super(message);
     this.status = status;
     this.code = code;
-  }
-
-  get missingEndpoint(): boolean {
-    return this.status === 404 || this.status === 405;
   }
 }
 
@@ -49,10 +44,20 @@ function errorFrom(status: number, body: unknown): ApiError {
   return new ApiError(status, '', fallback);
 }
 
+const FORCED_STEPS: T.ForcedStep[] = ['password_change_required', 'mfa_enrollment_required'];
+let onForcedStep: (step: T.ForcedStep) => void = () => undefined;
+
+/** The app registers here to switch to the one allowed screen when the server confines the session. */
+export function whenForcedStep(handler: (step: T.ForcedStep) => void): void {
+  onForcedStep = handler;
+}
+
 async function call<R>(request: Omit<TransportRequest, 'csrf'>): Promise<R> {
   const response = await transport.send({ ...request, csrf: csrfToken });
   if (response.status >= 200 && response.status < 300) return response.body as R;
-  throw errorFrom(response.status, response.body);
+  const error = errorFrom(response.status, response.body);
+  if (response.status === 403 && FORCED_STEPS.includes(error.code as T.ForcedStep)) onForcedStep(error.code as T.ForcedStep);
+  throw error;
 }
 
 const get = <R>(path: string) => call<R>({ method: 'GET', path });
@@ -68,16 +73,6 @@ function query(params: Record<string, string | number | undefined | null>): stri
   return text ? '?' + text : '';
 }
 
-/** Run a v0.2 call; when the server is still the v0.1 baseline (404), use the fallback. */
-async function withFallback<R>(work: () => Promise<R>, fallback: () => Promise<R>): Promise<R> {
-  try {
-    return await work();
-  } catch (error) {
-    if (error instanceof ApiError && error.missingEndpoint && error.code === '') return fallback();
-    throw error;
-  }
-}
-
 export function assetUrl(path: string): string {
   return transport.assetUrl(path);
 }
@@ -85,7 +80,7 @@ export function assetUrl(path: string): string {
 // ---------- session ----------
 
 export const session = {
-  config: () => withFallback(() => get<T.AppConfig>('/config'), async () => legacy.BASELINE_CONFIG),
+  config: () => get<T.AppConfig>('/config'),
   me: () => get<T.Me>('/me'),
   logout: () => post<{ ok: boolean }>('/auth/logout'),
   staffLogin: (username: string, password: string, code?: string) =>
@@ -94,8 +89,11 @@ export const session = {
   requestCode: (phone: string) => post<T.CodeRequestResponse>('/auth/request-code', { phone }),
   verifyCode: (challengeId: string, code: string) =>
     post<T.VerifyResponse>('/auth/verify', { challenge_id: challengeId, code }),
-  changePassword: (current: string, next: string) =>
-    post<{ ok: boolean }>('/auth/staff/password', { current, new: next }),
+  changePassword: async (current: string, next: string) => {
+    const result = await post<T.PasswordChanged>('/auth/staff/password', { current, new: next });
+    if (result.csrf) setCsrf(result.csrf);
+    return result;
+  },
   mfaSetup: () => post<T.MfaSetup>('/auth/staff/mfa/setup'),
   mfaEnable: (code: string) => post<{ ok: boolean }>('/auth/staff/mfa/enable', { code }),
   mfaDisable: (password: string, code: string) =>
@@ -112,11 +110,7 @@ export const staffUsers = {
 
 export const catalog = {
   labels: () => get<T.Catalog>('/catalog'),
-  details: () =>
-    withFallback(
-      () => get<T.CatalogEntry[]>('/catalog/details'),
-      async () => legacy.catalogDetailsFrom(await get<T.Catalog>('/catalog')),
-    ),
+  details: () => get<T.CatalogEntry[]>('/catalog/details'),
 };
 
 // ---------- cases (v0.1) ----------
@@ -126,6 +120,8 @@ export const cases = {
   get: (caseId: string) => get<T.CaseData>('/cases/' + caseId),
   addRequirement: (caseId: string, request: T.NewRequirementRequest) =>
     post<T.CaseData>(`/cases/${caseId}/requirements`, request),
+  resolveClientRequest: (requirementId: string, version: number, note?: string) =>
+    post<T.Requirement>(`/requirements/${requirementId}/client-request/resolve`, { version, ...(note ? { note } : {}) }),
   notRequired: (requirementId: string, version: number, reason: string) =>
     post<{ ok: boolean; pending_office_review: boolean }>(`/requirements/${requirementId}/not-required`, {
       version,
@@ -143,15 +139,16 @@ export const cases = {
 
 export const documents = {
   listAll: () => get<T.CaseDocument[]>('/documents'),
-  detail: (id: string) => withFallback(() => get<T.DocumentDetail>('/documents/' + id), () => legacy.documentDetail(id)),
+  detail: (id: string) => get<T.DocumentDetail>('/documents/' + id),
   contentUrl: (id: string) => assetUrl(`/documents/${id}/content`),
   previewUrl: (id: string, page: number) => assetUrl(`/documents/${id}/preview` + query({ page })),
   review: (id: string, request: T.ReviewRequest) => post<T.CaseDocument>(`/documents/${id}/review`, request),
   assign: (id: string, request: T.AssignRequest) => post<T.AssignResponse>(`/documents/${id}/assign`, request),
-  unassign: (id: string, version: number) => post<T.CaseDocument>(`/documents/${id}/unassign`, { version }),
+  unassign: (id: string, version: number) => post<T.DocumentDetail>(`/documents/${id}/unassign`, { version }),
   dismiss: (id: string, version: number, reason: string) =>
-    post<T.CaseDocument>(`/documents/${id}/dismiss`, { version, reason }),
-  reanalyze: (id: string, version: number) => post<T.CaseDocument>(`/documents/${id}/reanalyze`, { version }),
+    post<T.DocumentDetail>(`/documents/${id}/dismiss`, { version, reason }),
+  reanalyze: (id: string, version: number) => post<T.DocumentDetail>(`/documents/${id}/reanalyze`, { version }),
+  restore: (id: string, version: number) => post<T.DocumentDetail>(`/documents/${id}/restore`, { version }),
 };
 
 // ---------- intake and inbox ----------
@@ -167,9 +164,8 @@ export interface IntakeUpload {
 }
 
 export const intake = {
-  inbox: (params: T.InboxQuery) =>
-    withFallback(() => get<T.InboxResponse>('/inbox' + query({ ...params })), () => legacy.inbox(params)),
-  upload: (upload: IntakeUpload) => withFallback(() => intakeUpload(upload), () => uploadIntoCaseFallback(upload)),
+  inbox: (params: T.InboxQuery) => get<T.InboxResponse>('/inbox' + query({ ...params })),
+  upload: (upload: IntakeUpload) => intakeUpload(upload),
   emailFile: (file: File, uploadId: string, onProgress?: (p: number) => void) => {
     const form = new FormData();
     form.append('file', file, file.name);
@@ -189,30 +185,17 @@ function intakeUpload(upload: IntakeUpload): Promise<T.UploadResponse> {
   return call<T.UploadResponse>({ method: 'POST', path: '/intake/uploads', form, onProgress: upload.onProgress });
 }
 
-/** Baseline server: no general inbox upload, but a known client and year can go straight into the case. */
-async function uploadIntoCaseFallback(upload: IntakeUpload): Promise<T.UploadResponse> {
-  const unsupported = new ApiError(404, 'baseline', 'בשרת הזה אפשר להוסיף מסמך רק כשבוחרים של מי הוא ולאיזו שנה.');
-  if (!upload.clientId || !upload.year) throw unsupported;
-  const yearCases = await get<T.CaseData[]>('/cases' + query({ year: upload.year }));
-  const target = yearCases.find(item => item.client_id === upload.clientId);
-  if (!target) throw new ApiError(404, 'baseline', `ללקוח הזה אין עדיין תיק לשנת ${upload.year}.`);
-  return cases.upload(target.id, upload.file, upload.uploadId, upload.file.name, upload.onProgress);
-}
 
 // ---------- clients and contacts ----------
 
 export const clients = {
   list: (params: { q?: string; year?: number; limit?: number; offset?: number } = {}) =>
-    withFallback(() => get<T.ClientList>('/clients' + query(params)), () => legacy.clientList(params)),
+    get<T.ClientList>('/clients' + query(params)),
+  get: (id: string) => get<T.ClientDetail>('/clients/' + encodeURIComponent(id)),
   create: (request: T.NewClientRequest) => post<T.CaseData>('/clients', request),
   update: (id: string, changes: T.ClientPatch) => patch<T.ClientRecord>('/clients/' + id, changes),
   openCase: (id: string, request: T.NewCaseRequest) => post<T.CaseData>(`/clients/${id}/cases`, request),
-  /** All cases of one client, newest year first. Built on `GET /api/cases` (there is no per-client endpoint). */
-  cases: async (id: string) => {
-    const all = await get<T.CaseData[]>('/cases');
-    return all.filter(item => item.client_id === id).sort((a, b) => b.year - a.year);
-  },
-  contacts: (id: string) => withFallback(() => get<T.Contact[]>(`/clients/${id}/contacts`), async () => []),
+  contacts: (id: string) => get<T.Contact[]>(`/clients/${id}/contacts`),
   addContact: (id: string, request: T.NewContactRequest) => post<T.Contact>(`/clients/${id}/contacts`, request),
   updateContact: (contactId: string, changes: T.ContactPatch) => patch<T.Contact>('/contacts/' + contactId, changes),
 };
@@ -220,8 +203,9 @@ export const clients = {
 // ---------- operations, history, tools ----------
 
 export const operations = {
-  connections: () => withFallback(() => get<T.Connection[]>('/connections'), async () => legacy.BASELINE_CONNECTIONS),
-  history: () => get<T.AuditEntry[]>('/audit'),
+  connections: () => get<T.Connection[]>('/connections'),
+  history: (params: { limit?: number; offset?: number; document_id?: string; client_id?: string } = {}) =>
+    get<T.HistoryPage>('/history' + query(params)),
   importPreview: (file: File, year: number) => {
     const form = new FormData();
     form.append('file', file, file.name);

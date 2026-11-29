@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { intake } from '../api';
 import { Brand } from '../components/Brand';
-import { IconButton } from '../components/Button';
 import { Icon, type IconName } from '../components/Icon';
 import { useApp } from '../lib/app';
 import { actorName, shortName } from '../lib/copy';
@@ -85,9 +84,13 @@ export function Shell() {
           <span className="avatar" aria-hidden="true">{name.slice(0, 1)}</span>
           <span className="grow">
             <b>{name}</b>
-            <a className="small" href={hrefOf({ name: 'settings', section: 'account' })}>החשבון שלי</a>
+            <span className="sidebar__links">
+              <a className="small" href={hrefOf({ name: 'settings', section: 'account' })}>החשבון שלי</a>
+              <button type="button" className="sidebar__logout small" onClick={() => void signOut()}>
+                <Icon name="logout" size={16} />יציאה
+              </button>
+            </span>
           </span>
-          <IconButton icon="logout" label="יציאה" onClick={() => void signOut()} />
         </div>
       </aside>
       <main id="main" className="main" tabIndex={-1}>

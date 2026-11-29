@@ -38,8 +38,12 @@
 .nav__count { min-width: 28px; padding: 0 8px; border-radius: 999px; background: var(--attention-bg); color: var(--attention-fg); border: 1px solid var(--attention-line); font-size: var(--text-sm); text-align: center; line-height: 24px; font-weight: 600; }
 .sidebar__user { margin-top: auto; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-2) 0; border-top: 1px solid var(--line); }
 .sidebar__user .grow { display: grid; line-height: 1.35; min-width: 0; }
-.sidebar__user b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sidebar__user b { overflow-wrap: anywhere; }
 .sidebar__user a { color: var(--ink-3); text-decoration: none; }
+.sidebar__links { display: flex; gap: var(--space-3); align-items: center; flex-wrap: wrap; }
+.sidebar__links a, .sidebar__logout { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; }
+.sidebar__logout { padding: 0; border: 0; background: none; color: var(--ink-3); cursor: pointer; }
+.sidebar__logout:hover { color: var(--primary); text-decoration: underline; }
 .sidebar__user a:hover { color: var(--primary); text-decoration: underline; }
 
 .main { padding: var(--space-6) var(--space-7) var(--space-8); min-width: 0; }
@@ -78,6 +82,8 @@
 /* ---------- sign-in ---------- */
 .signin { min-height: calc(100vh - 34px); display: grid; place-items: center; padding: var(--space-6) var(--space-4); }
 .signin__card { width: min(460px, 100%); display: grid; gap: var(--space-5); padding: var(--space-6); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-raised); }
+.signin__card--wide { width: min(560px, 100%); }
+.qr { border: 1px solid var(--line); border-radius: var(--radius); }
 .signin__card .tabs { margin-top: calc(var(--space-2) * -1); }
 .signin__title { font-size: var(--text-xl); margin-bottom: var(--space-1); }
 .signin__test { border-top: 1px solid var(--line); padding-top: var(--space-2); }

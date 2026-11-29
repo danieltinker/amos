@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiError, clients, documents } from '../api';
 import { Button, IconButton } from '../components/Button';
 import { ClientPicker } from '../components/ClientPicker';
@@ -11,9 +11,12 @@ import { Status } from '../components/Status';
 import { useToast } from '../components/Toast';
 import { groupedCatalog, useApp } from '../lib/app';
 import { actorName, CHANNEL_LABEL, channelOf, DOCUMENT_STATUS, shortName } from '../lib/copy';
-import { assignLabel, senderOf, whatOf } from '../lib/describe';
+import { assignLabel, dismissedSentence, senderOf, whatOf } from '../lib/describe';
 import { CURRENT_TAX_YEAR, formatFull, formatWhen, yearChoices } from '../lib/format';
 import { historySentence } from '../lib/history';
+import { readableWarnings } from '../lib/warnings';
+import { FileName } from '../components/FileName';
+import { operations } from '../api';
 import { messageOf, useAction, useLoad } from '../lib/hooks';
 import { hrefOf } from '../lib/router';
 import type { CaseData, ClientRef, DocumentDetail, ExtractedField, Proposal, Requirement } from '../types';
@@ -64,7 +67,7 @@ export function DocumentPanel({ id, focus = 'auto', onClose, onChanged }: PanelP
             )}
             {filed && !moving && <FiledView detail={detail} onDone={changed} onMove={() => setMoving(true)} />}
             {detail.status === 'approved' && <ApprovedView detail={detail} />}
-            {detail.status === 'dismissed' && <Notice kind="info">המסמך סומן כלא רלוונטי{detail.explanation ? `: ${detail.explanation}` : '.'} המקור נשמר.</Notice>}
+            {detail.status === 'dismissed' && <DismissedView detail={detail} onDone={changed} />}
             {detail.status === 'superseded' && <Notice kind="info">יש גרסה חדשה יותר של המסמך הזה בתיק. המקור הזה נשמר.</Notice>}
             <DocumentHistory detail={detail} />
           </section>
@@ -88,7 +91,7 @@ function OriginalViewer({ detail }: { detail: DocumentDetail }) {
   return (
     <section className="viewer" aria-label="המסמך המקורי">
       <div className="viewer__bar">
-        <span className="grow viewer__name" title={detail.filename}>{detail.filename}</span>
+        <span className="grow viewer__name" title={detail.filename}><FileName>{detail.filename}</FileName></span>
         {pages > 1 && (
           <span className="row viewer__pages" role="group" aria-label="מעבר בין עמודים">
             <IconButton icon="back" label="העמוד הקודם" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} />
@@ -134,7 +137,7 @@ function ArrivalLine({ detail }: { detail: DocumentDetail }) {
   return (
     <div className="arrival">
       <p>
-        <b>{CHANNEL_LABEL[channel]}</b> · {senderOf(detail)} · <span title={formatFull(detail.created_at)}>{formatWhen(detail.created_at)}</span>
+        <b>{CHANNEL_LABEL[channel]}</b> · <bdi>{senderOf(detail)}</bdi> · <span title={formatFull(detail.created_at)}>{formatWhen(detail.created_at)}</span>
       </p>
       {(meta.subject || meta.caption) && <p className="muted">"{meta.subject || meta.caption}"</p>}
       {meta.body_preview && (
@@ -147,6 +150,36 @@ function ArrivalLine({ detail }: { detail: DocumentDetail }) {
   );
 }
 
+function DismissedView({ detail, onDone }: { detail: DocumentDetail; onDone: () => Promise<void> }) {
+  const { busy, error, run } = useAction();
+  const notify = useToast();
+  async function restore() {
+    if (await run(() => documents.restore(detail.id, detail.version))) {
+      notify('המסמך חזר לטיפול, בלשונית "מחכים לך".');
+      await onDone();
+    }
+  }
+  return (
+    <div className="stack">
+      <Notice kind="info">{dismissedSentence(detail.explanation)} המקור נשמר.</Notice>
+      {error && <Notice kind="error">{error}</Notice>}
+      <div><Button variant="secondary" icon="refresh" onClick={restore} busy={busy}>החזרה לטיפול</Button></div>
+    </div>
+  );
+}
+
+/** Analyzer warnings, quietly, in Hebrew. */
+function AnalysisNotes({ detail }: { detail: DocumentDetail }) {
+  const { labels } = useApp();
+  const notes = readableWarnings([...(detail.analysis?.warnings ?? []), ...(proposalOf(detail).warnings ?? [])], labels);
+  if (!notes.length) return null;
+  return (
+    <ul className="analysis-notes" aria-label="הערות מהקריאה">
+      {notes.map(note => <li key={note}><Icon name="info" size={16} />{note}</li>)}
+    </ul>
+  );
+}
+
 // ---------- assigning ----------
 
 interface Target {
@@ -156,7 +189,7 @@ interface Target {
 }
 
 /** What exists for the chosen client and year: the case, and requirements of the chosen kind. */
-function useTarget(client: ClientRef | null, year: number, kind: string, owner: string): Target {
+function useTarget(client: ClientRef | null, year: number, kind: string, owner: string, issuer: string): Target {
   const [cases, setCases] = useState<CaseData[] | null>(null);
   const [loading, setLoading] = useState(false);
   useEffect(() => {
@@ -167,15 +200,17 @@ function useTarget(client: ClientRef | null, year: number, kind: string, owner: 
     let cancelled = false;
     setLoading(true);
     clients
-      .cases(client.id)
-      .then(list => !cancelled && setCases(list))
+      .get(client.id)
+      .then(found => !cancelled && setCases(found.cases))
       .catch(() => !cancelled && setCases([]))
       .finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
   }, [client]);
   const caseData = cases?.find(item => item.year === year) ?? null;
   const requirements = (caseData?.requirements ?? []).filter(
-    r => r.kind === kind && (!r.owner_identifier || !owner || r.owner_identifier === owner) && r.status !== 'not_required',
+    // Same rule as the server: a requirement that names another issuer is a different slot.
+    r => r.kind === kind && (!r.owner_identifier || !owner || r.owner_identifier === owner) && r.status !== 'not_required'
+      && (!r.issuer || !issuer.trim() || r.issuer === issuer.trim()),
   );
   return { caseData, requirements, loading };
 }
@@ -203,7 +238,7 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
   const [mode, setMode] = useState<'form' | 'dismiss' | 'new-client'>('form');
   const { busy, error, run } = useAction();
   const effectiveOwner = owner || client?.identifier || '';
-  const target = useTarget(client, year, kind, effectiveOwner);
+  const target = useTarget(client, year, kind, effectiveOwner, issuer);
   const ownerDiffers = Boolean(client && owner && owner !== client.identifier);
 
   useEffect(() => {
@@ -237,10 +272,16 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
 
   async function dismiss(reason: string) {
     const done = await run(() => documents.dismiss(detail.id, detail.version, reason));
-    if (done) {
-      notify('סומן כלא רלוונטי. המקור נשמר.');
-      await onDone();
-    }
+    if (!done) return;
+    notify('סומן כלא רלוונטי. המקור נשמר.', {
+      action: {
+        label: 'ביטול',
+        run: () => {
+          documents.restore(done.id, done.version).then(onDone, problem => notify(messageOf(problem), { error: true }));
+        },
+      },
+    });
+    await onDone();
   }
 
   if (mode === 'new-client') {
@@ -273,6 +314,7 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
         <p className="reasons"><b>למה?</b> {suggestion.reasons.join(' · ')}</p>
       )}
       {!suggestion && detail.explanation && !moving && <p className="reasons">{detail.explanation}</p>}
+      {!moving && <AnalysisNotes detail={detail} />}
 
       <ClientPicker label="של מי המסמך?" value={client} onChange={setClient} autoFocus={autoFocusClient} />
       <div className="field-grid">
@@ -322,7 +364,7 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
         />
       ) : (
         <div className="facts-actions">
-          <Button large onClick={assign} disabled={!ready} busy={busy} icon="folder">{assignLabel(action, year)}</Button>
+          <Button large onClick={assign} disabled={!ready} busy={busy} icon="folder">{client ? assignLabel(action, year) : 'שיוך לתיק'}</Button>
           <div className="row">
             {moving ? (
               <Button variant="quiet" onClick={onCancelMove}>ביטול ההעברה</Button>
@@ -404,6 +446,7 @@ function FiledView({ detail, onDone, onMove }: { detail: DocumentDetail; onDone:
         {detail.client && <a className="link-btn" href={hrefOf({ name: 'client', id: detail.client.id, year: detail.year ?? undefined })}>לתיק</a>}
       </div>
       {detail.status === 'needs_completion' && detail.explanation && <Notice kind="warn">ביקשנו השלמה: {detail.explanation}</Notice>}
+      <AnalysisNotes detail={detail} />
 
       <FieldValues fields={fields} pages={detail.pages} onChange={setFields} />
 
@@ -487,24 +530,20 @@ function ApprovedView({ detail }: { detail: DocumentDetail }) {
 }
 
 function DocumentHistory({ detail }: { detail: DocumentDetail }) {
-  const { names, labels } = useApp();
-  const index = useMemo(
-    () => ({ clientName: {}, caseInfo: {}, requirement: {}, document: { [detail.id]: { filename: detail.filename, client: detail.client ? shortName(detail.client.name) : '', year: detail.year, label: detail.kind_label } } }),
-    [detail],
-  );
-  if (!detail.history.length) return null;
+  const history = useLoad(() => operations.history({ document_id: detail.id, limit: 50 }), [detail.id, detail.version]);
+  const items = history.data?.items ?? [];
+  if (!items.length) return null;
   return (
     <details className="disclosure">
       <summary><Icon name="chevron" size={16} />מה קרה עם המסמך</summary>
       <ol className="mini-history">
-        {detail.history.map(entry => (
+        {items.map(entry => (
           <li key={entry.id}>
-            <span>{historySentence(entry, index, names, labels)}</span>
-            <span className="muted small">{formatWhen(entry.time)}</span>
+            <span>{historySentence({ ...entry, client: null })}</span>
+            <span className="muted small nowrap">{formatWhen(entry.time)}</span>
           </li>
         ))}
       </ol>
     </details>
   );
 }
-

@@ -22,7 +22,7 @@ export interface MockUser extends T.StaffUser {
 export interface MockDb {
   clients: T.ClientRecord[];
   cases: (Omit<T.CaseData, 'requirements' | 'documents' | 'missing' | 'received' | 'total' | 'approved' | 'client' | 'suggestions' | 'name'>)[];
-  requirements: (T.Requirement & { case_id: string; owner_identifier: string })[];
+  requirements: (T.Requirement & { case_id: string; owner_identifier: string; pending_client_request: { text: string; at: number } | null })[];
   documents: MockDocument[];
   contacts: MockContact[];
   grants: { contact_id: string; case_id: string }[];
@@ -73,6 +73,7 @@ function emptyDocument(id: string, at: number): MockDocument {
     entry: 'manual', sender: '', sender_label: '', created_at: at, kind: null, kind_label: null, year: null, client: null,
     case_id: null, requirement_id: null, requirement_label: null, assigned_by: '', suggestion: null, explanation: '', meta: {},
     proposal: {}, analysis: {}, sha256: id.padEnd(64, '0'), byte_count: 48_000, supersedes: null,
+    assigned_by_name: null, reviewed_by_name: null, readable_pages: [1],
   };
 }
 
@@ -112,14 +113,14 @@ export function seedDb(now: number): MockDb {
       for (const kind of kindsFor(c)) {
         db.requirements.push({
           id: `${caseId}-${kind}`, case_id: caseId, kind, label: LABELS[kind], issuer: kind === '106' ? 'EMPLOYER-A' : '',
-          status: year === 2024 ? 'approved' : 'missing', reason: '', document_id: null, version: 1, owner_identifier: c.identifier,
+          status: year === 2024 ? 'approved' : 'missing', reason: '', document_id: null, version: 1, owner_identifier: c.identifier, pending_client_request: null,
         });
       }
     }
     db.contacts.push({ id: `${c.id}-contact`, name: c.name, phone: c.phone, email: null, active: true, client_id: c.id, can_view_documents: true, created_at: now - 90 * 24 * HOUR });
     for (const caseItem of db.cases.filter(x => x.client_id === c.id)) db.grants.push({ contact_id: `${c.id}-contact`, case_id: caseItem.id });
   }
-  db.requirements.find(r => r.id === 'demo-dana-2025-provident')!.status = 'missing';
+  db.requirements.find(r => r.id === 'demo-dana-2025-provident')!.pending_client_request = { text: 'אין לי את המסמך', at: now - 6 * HOUR };
 
   const docs: MockDocument[] = [];
 
@@ -130,7 +131,7 @@ export function seedDb(now: number): MockDb {
     meta: { subject: 'טופס 106 לשנה שעברה', from_name: 'מאיה', body_preview: 'שלום, מצרפת את הטופס מהעבודה. תודה!' },
     suggestion: suggestion({ action: 'assign', confidence: 'high', client: ref(maya), case_id: 'demo-maya-2025', requirement_id: 'demo-maya-2025-106', kind: '106', kind_label: LABELS['106'], year: 2025, owner_identifier: '000000001', reasons: ['ת״ז 000000001 מופיעה במסמך', 'כותרת "טופס 106"', 'שנת המס 2025 מופיעה במסמך'] }),
     proposal: { kind: '106', year: 2025, owner_identifier: '000000001', issuer: 'EMPLOYER-A', pages_covered: [1, 2], complete: true, fields: FIELDS_106, provider: 'local', warnings: [] },
-    analysis: { engine: 'local', kind: '106', year: 2025, readable_pages: [1, 2] },
+    analysis: { engine: 'local', kind: '106', year: 2025, readable_pages: [1, 2], warnings: ['other tax year also stated: 2024'] },
   });
   // 2. WhatsApp photo, nothing recognised.
   docs.push({
@@ -174,14 +175,14 @@ export function seedDb(now: number): MockDb {
   docs.push({
     ...emptyDocument('doc-staff-maya', now - 20 * HOUR), filename: 'הפקדות_2025.pdf', channel: 'email', source: 'email', entry: 'connector',
     sender_label: 'maya.levi.demo@example.invalid', status: 'review', kind: 'provident', kind_label: LABELS.provident, year: 2025, client: ref(maya),
-    case_id: 'demo-maya-2025', requirement_id: 'demo-maya-2025-provident', requirement_label: LABELS.provident, assigned_by: 'u-michal',
+    case_id: 'demo-maya-2025', requirement_id: 'demo-maya-2025-provident', requirement_label: LABELS.provident, assigned_by: 'u-michal', assigned_by_name: 'מיכל',
     proposal: { kind: 'provident', year: 2025, owner_identifier: '000000001', issuer: null, pages_covered: [1], complete: true, fields: [], provider: 'local', warnings: [] },
   });
   // 10. Completion requested: Noam's arnona.
   docs.push({
     ...emptyDocument('doc-completion', now - 50 * HOUR), filename: 'ארנונה.jpg', mime: 'image/jpeg', channel: 'whatsapp', source: 'whatsapp', entry: 'connector',
     sender_label: 'נועם כהן (מספר מוכר)', status: 'needs_completion', kind: 'arnona', kind_label: LABELS.arnona, year: 2025, client: ref(noam),
-    case_id: 'demo-noam-2025', requirement_id: 'demo-noam-2025-arnona', requirement_label: LABELS.arnona, assigned_by: 'u-ronit', explanation: 'חסר העמוד השני של החשבון',
+    case_id: 'demo-noam-2025', requirement_id: 'demo-noam-2025-arnona', requirement_label: LABELS.arnona, assigned_by: 'u-ronit', assigned_by_name: 'רונית', explanation: 'חסר העמוד השני של החשבון',
   });
   // 11. Approved last year.
   docs.push({
@@ -189,6 +190,7 @@ export function seedDb(now: number): MockDb {
     sender_label: 'מאיה לוי (פורטל)', status: 'approved', kind: '106', kind_label: LABELS['106'], year: 2024, client: ref(maya),
     case_id: 'demo-maya-2024', requirement_id: 'demo-maya-2024-106', requirement_label: LABELS['106'], assigned_by: 'auto',
     proposal: { kind: '106', year: 2024, owner_identifier: '000000001', issuer: 'EMPLOYER-A', pages_covered: [1, 2], complete: true, fields: FIELDS_106, approved_fields: FIELDS_106, provider: 'fixture', warnings: [], reviewed_by: 'u-ronit', reviewed_at: now - 299 * 24 * HOUR },
+    reviewed_by_name: 'רונית',
   });
   // 12. Dismissed.
   docs.push({
@@ -211,10 +213,10 @@ export function seedDb(now: number): MockDb {
   ];
 
   db.users = [
-    { id: 'u-ronit', username: 'ronit', display_name: 'רונית', role: 'admin', active: true, must_change_password: false, totp_enabled: true, last_login_at: now - 0.5 * HOUR, created_at: now - 200 * 24 * HOUR, password: 'demo-password-1' },
-    { id: 'u-michal', username: 'michal', display_name: 'מיכל', role: 'staff', active: true, must_change_password: false, totp_enabled: false, last_login_at: now - 20 * HOUR, created_at: now - 200 * 24 * HOUR, password: 'demo-password-2' },
-    { id: 'u-yael', username: 'yael', display_name: 'יעל', role: 'staff', active: true, must_change_password: true, totp_enabled: false, last_login_at: null, created_at: now - 2 * 24 * HOUR, password: 'demo-password-3' },
-    { id: 'u-esti', username: 'esti', display_name: 'אסתי', role: 'staff', active: false, must_change_password: false, totp_enabled: false, last_login_at: now - 60 * 24 * HOUR, created_at: now - 400 * 24 * HOUR, password: 'demo-password-4' },
+    { id: 'u-ronit', username: 'ronit', display_name: 'רונית', role: 'admin', active: true, must_change_password: false, mfa_enabled: true, last_login_at: now - 0.5 * HOUR, created_at: now - 200 * 24 * HOUR, password: 'demo-password-1' },
+    { id: 'u-michal', username: 'michal', display_name: 'מיכל', role: 'staff', active: true, must_change_password: false, mfa_enabled: false, last_login_at: now - 20 * HOUR, created_at: now - 200 * 24 * HOUR, password: 'demo-password-2' },
+    { id: 'u-yael', username: 'yael', display_name: 'יעל', role: 'staff', active: true, must_change_password: true, mfa_enabled: false, last_login_at: null, created_at: now - 2 * 24 * HOUR, password: 'demo-password-3' },
+    { id: 'u-esti', username: 'esti', display_name: 'אסתי', role: 'staff', active: false, must_change_password: false, mfa_enabled: false, last_login_at: now - 60 * 24 * HOUR, created_at: now - 400 * 24 * HOUR, password: 'demo-password-4' },
   ];
 
   db.audit = [

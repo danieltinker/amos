@@ -50,7 +50,7 @@ function StaffSignIn({ config, onSignedIn }: { config: AppConfig; onSignedIn: ()
   const [code, setCode] = useState('');
   const [needCode, setNeedCode] = useState(false);
   const { busy, error, setError, run } = useAction();
-  const testLogin = config.test_login || config.environment === 'test';
+  const testLogin = config.test_login;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -69,11 +69,11 @@ function StaffSignIn({ config, onSignedIn }: { config: AppConfig; onSignedIn: ()
         return;
       }
       if (problem instanceof ApiError && problem.code === 'invalid') {
-        setError('שם המשתמש או הסיסמה לא נכונים.');
+        setError(needCode ? 'הקוד לא נכון, או ששם המשתמש והסיסמה לא נכונים. נסו שוב.' : 'שם המשתמש או הסיסמה לא נכונים.');
         return;
       }
-      if (problem instanceof ApiError && problem.missingEndpoint) {
-        setError('הכניסה עם סיסמה עוד לא פעילה בשרת הזה. בסביבת הבדיקה אפשר להשתמש ב"כניסת בדיקה" למטה.');
+      if (problem instanceof ApiError && problem.code === 'throttled') {
+        setError('היו יותר מדי ניסיונות כניסה מהמחשב הזה. נסו שוב בעוד רבע שעה.');
         return;
       }
       setError(messageOf(problem));

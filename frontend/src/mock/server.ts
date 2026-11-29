@@ -8,8 +8,8 @@ interface Reply {
   body: unknown;
 }
 
-const DB_KEY = 'tik-mock-db-v1';
-const ME_KEY = 'tik-mock-me-v1';
+const DB_KEY = 'tik-mock-db-v2';
+const ME_KEY = 'tik-mock-me-v2';
 
 function now(): number {
   return Date.now() / 1000;
@@ -82,7 +82,29 @@ function caseData(caseId: string, clientView = false): T.CaseData {
 
 function inboxItem(doc: MockDocument): T.InboxItem {
   const { proposal: _p, analysis: _a, sha256: _s, byte_count: _b, supersedes: _x, ...item } = doc;
-  return { ...item, meta: { ...doc.meta } };
+  const suggestion = doc.suggestion ? { ...doc.suggestion, requirement_options: doc.suggestion.requirement_options ?? [] } : null;
+  return { ...item, suggestion, meta: { ...doc.meta } };
+}
+
+function actorDisplay(actor: string): string | null {
+  if (!actor) return null;
+  if (['worker', 'auto', 'system', 'connector'].includes(actor)) return 'המערכת';
+  const contact = db.contacts.find(c => c.id === actor);
+  if (contact) return contact.name;
+  return db.users.find(u => u.id === actor)?.display_name ?? actor;
+}
+
+function historyEntry(entry: T.AuditEntry): T.HistoryEntry {
+  const doc = db.documents.find(d => d.id === entry.object_id);
+  const caseItem = db.cases.find(c => c.id === (doc?.case_id ?? entry.object_id));
+  const clientRecord = clientOf(caseItem?.client_id ?? entry.object_id);
+  return {
+    id: entry.id, time: entry.time, action: entry.action, actor: entry.actor, actor_name: actorDisplay(entry.actor),
+    object_id: entry.object_id, details: entry.details,
+    client: clientRecord ? { id: clientRecord.id, name: clientRecord.name } : null,
+    document: doc ? { id: doc.id, filename: doc.filename, kind_label: doc.kind_label } : null,
+    year: doc?.year ?? caseItem?.year ?? null,
+  };
 }
 
 const TABS: Record<T.InboxTab, T.DocumentStatus[]> = {
@@ -110,7 +132,19 @@ function inbox(params: URLSearchParams): T.InboxResponse {
 function documentDetail(doc: MockDocument): T.DocumentDetail {
   return {
     ...inboxItem(doc), proposal: doc.proposal as T.Proposal, analysis: doc.analysis, sha256: doc.sha256, byte_count: doc.byte_count,
-    supersedes: doc.supersedes, history: db.audit.filter(entry => entry.object_id === doc.id),
+    supersedes: doc.supersedes,
+    history: db.audit.filter(entry => entry.object_id === doc.id).map(({ actor, action, details, time }) => ({ actor, action, details, time })),
+  };
+}
+
+function clientSummary(c: T.ClientRecord): T.ClientListItem {
+  return {
+    id: c.id, name: c.name, identifier: c.identifier, phone: c.phone, email: c.email, occupation: c.occupation, sector: c.sector,
+    entity_type: c.entity_type, version: c.version,
+    cases: db.cases.filter(x => x.client_id === c.id).map(x => {
+      const data = caseData(x.id);
+      return { id: x.id, year: x.year, missing: data.missing, received: data.received, approved: data.approved, total: data.total, closed: x.closed };
+    }),
   };
 }
 
@@ -119,14 +153,7 @@ function clientList(params: URLSearchParams): T.ClientList {
   const digits = q.replace(/\D/g, '');
   const items = db.clients
     .filter(c => !q || c.name.toLowerCase().includes(q) || (digits.length > 2 && (c.identifier.includes(digits) || c.phone.includes(digits.replace(/^0/, '')))) || c.email.includes(q))
-    .map(c => ({
-      id: c.id, name: c.name, identifier: c.identifier, phone: c.phone, email: c.email, occupation: c.occupation, sector: c.sector,
-      entity_type: c.entity_type, version: c.version,
-      cases: db.cases.filter(x => x.client_id === c.id).map(x => {
-        const data = caseData(x.id);
-        return { id: x.id, year: x.year, missing: data.missing, received: data.received, approved: data.approved, total: data.total, closed: x.closed };
-      }),
-    }))
+    .map(clientSummary)
     .sort((a, b) => a.name.localeCompare(b.name, 'he'));
   return { total: items.length, items: items.slice(0, Number(params.get('limit') ?? 50)) };
 }
@@ -197,6 +224,7 @@ function storeUpload(form: FormData, channel: T.Channel, source: T.DocumentSourc
     sender, sender_label: sender, created_at: now(), kind: null, kind_label: null, year: null, client: null, case_id: caseId,
     requirement_id: null, requirement_label: null, assigned_by: '', suggestion: null, explanation: '', meta: {},
     proposal: {}, analysis: {}, sha256: key, byte_count: file.size, supersedes: null,
+    assigned_by_name: null, reviewed_by_name: null, readable_pages: [1],
   };
   db.documents.unshift(doc);
   audit('document_stored', id, { source });
@@ -234,7 +262,7 @@ function assign(doc: MockDocument, body: T.AssignRequest): Reply {
   const owner = body.owner_identifier || client.identifier;
   let req = db.requirements.find(r => r.id === body.requirement_id) ?? db.requirements.find(r => r.case_id === caseItem!.id && r.kind === body.kind && r.owner_identifier === owner && r.status !== 'not_required');
   if (!req) {
-    req = { id: nextId('req'), case_id: caseItem.id, kind: body.kind, label: LABELS[body.kind] ?? 'מסמך', issuer: body.issuer ?? '', status: 'missing', reason: '', document_id: null, version: 1, owner_identifier: owner };
+    req = { id: nextId('req'), case_id: caseItem.id, kind: body.kind, label: LABELS[body.kind] ?? 'מסמך', issuer: body.issuer ?? '', status: 'missing', reason: '', document_id: null, version: 1, owner_identifier: owner, pending_client_request: null };
     db.requirements.push(req);
     created.requirement = true;
   }
@@ -246,11 +274,12 @@ function assign(doc: MockDocument, body: T.AssignRequest): Reply {
   Object.assign(doc, {
     status: 'review', case_id: caseItem.id, requirement_id: req.id, requirement_label: req.label, kind: body.kind, kind_label: LABELS[body.kind],
     year: body.year, client: { id: client.id, name: client.name, identifier: client.identifier }, assigned_by: me?.actor_id ?? '',
+    assigned_by_name: me?.display_name ?? null,
     suggestion: null, version: doc.version + 1, explanation: '',
   });
   audit('document_assigned', doc.id, {});
   save();
-  return ok({ document: { id: doc.id }, case: caseData(caseItem.id), requirement: req, created });
+  return ok({ document: documentDetail(doc), case: caseData(caseItem.id), requirement: req, created });
 }
 
 function review(doc: MockDocument, body: T.ReviewRequest): Reply {
@@ -268,10 +297,11 @@ function review(doc: MockDocument, body: T.ReviewRequest): Reply {
     doc.status = 'approved';
     req.status = 'approved';
     doc.proposal = { ...doc.proposal, approved_fields: body.fields ?? doc.proposal.fields ?? [], reviewed_by: me?.actor_id, reviewed_at: now() };
+    doc.reviewed_by_name = me?.display_name ?? null;
   }
   audit('document_' + body.decision, doc.id, { requirement_id: req.id });
   save();
-  return ok({ id: doc.id });
+  return ok(documentDetail(doc));
 }
 
 // ---------- the router ----------
@@ -295,8 +325,8 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/auth\/staff-login$/, (_m, { json }) => {
     const user = db.users.find(u => u.username === String(json.username).toLowerCase() && u.active);
     if (!user || user.password !== json.password) return fail(401, 'שם המשתמש או הסיסמה לא נכונים', 'invalid');
-    if (user.totp_enabled && !json.code) return fail(401, 'נדרש קוד', 'mfa_required');
-    me = { role: 'staff', actor_id: user.id, csrf: 'mock', display_name: user.display_name, is_admin: user.role === 'admin', must_change_password: user.must_change_password, mfa_enabled: user.totp_enabled };
+    if (user.mfa_enabled && !json.code) return fail(401, 'נדרש קוד', 'mfa_required');
+    me = { role: 'staff', actor_id: user.id, csrf: 'mock', display_name: user.display_name, is_admin: user.role === 'admin', must_change_password: user.must_change_password, mfa_enabled: user.mfa_enabled };
     user.last_login_at = now();
     save();
     return ok({ role: 'staff', actor_id: user.id, display_name: user.display_name, csrf: 'mock', is_admin: user.role === 'admin' });
@@ -304,7 +334,7 @@ const routes: [string, RegExp, Handler][] = [
   ['POST', /^\/test\/staff-login$/, (_m, { params }) => {
     const n = Number(params.get('employee') ?? 1);
     const user = db.users[Math.min(n, db.users.length) - 1];
-    me = { role: 'staff', actor_id: user.id, csrf: 'mock', display_name: user.display_name, is_admin: user.role === 'admin', must_change_password: false, mfa_enabled: user.totp_enabled };
+    me = { role: 'staff', actor_id: user.id, csrf: 'mock', display_name: user.display_name, is_admin: user.role === 'admin', must_change_password: false, mfa_enabled: user.mfa_enabled };
     save();
     return ok({ role: 'staff', actor_id: user.id, csrf: 'mock', test_only: true });
   }],
@@ -315,7 +345,12 @@ const routes: [string, RegExp, Handler][] = [
     save();
     return ok({ role: 'client', csrf: 'mock' });
   }],
-  ['POST', /^\/auth\/staff\/password$/, (_m, { json }) => (String(json.new).length < 12 ? fail(422, 'הסיסמה קצרה מדי', 'weak') : ok({ ok: true }))],
+  ['POST', /^\/auth\/staff\/password$/, (_m, { json }) => {
+    if (String(json.new).length < 12) return fail(422, 'הסיסמה צריכה להיות באורך 12 תווים לפחות.', 'weak_password');
+    if (me) me.must_change_password = false;
+    save();
+    return ok({ ok: true, csrf: 'mock' });
+  }],
   ['POST', /^\/auth\/staff\/mfa\/setup$/, () => ok({ secret: 'JBSWY3DPEHPK3PXPJBSWY3DP', otpauth_uri: 'otpauth://totp/Tik:demo?secret=JBSWY3DPEHPK3PXPJBSWY3DP' })],
   ['POST', /^\/auth\/staff\/mfa\/(enable|disable)$/, () => ok({ ok: true })],
   ['GET', /^\/catalog$/, () => ok(LABELS)],
@@ -334,7 +369,7 @@ const routes: [string, RegExp, Handler][] = [
     const caseItem = db.cases.find(c => c.id === m[1]);
     if (!caseItem) return fail(409, 'התיק אינו פתוח');
     if (db.requirements.some(r => r.case_id === m[1] && r.kind === json.kind && r.owner_identifier === json.owner_identifier && r.issuer === (json.issuer ?? ''))) return fail(409, 'המסמך הזה כבר ברשימה');
-    db.requirements.push({ id: nextId('req'), case_id: m[1], kind: json.kind, label: json.label || LABELS[json.kind], issuer: json.issuer ?? '', status: 'missing', reason: '', document_id: null, version: 1, owner_identifier: json.owner_identifier });
+    db.requirements.push({ id: nextId('req'), case_id: m[1], kind: json.kind, label: json.label || LABELS[json.kind], issuer: json.issuer ?? '', status: 'missing', reason: '', document_id: null, version: 1, owner_identifier: json.owner_identifier, pending_client_request: null });
     audit('requirement_added', m[1], { kind: json.kind });
     save();
     return ok(caseData(m[1]));
@@ -343,12 +378,13 @@ const routes: [string, RegExp, Handler][] = [
     const req = db.requirements.find(r => r.id === m[1]);
     if (!req) return fail(404, 'דרישה לא נמצאה');
     if (me?.role === 'client') {
+      req.pending_client_request = { text: json.reason, at: now() };
       audit('not_required_requested', req.id, { reason: json.reason });
       save();
       return ok({ ok: true, pending_office_review: true });
     }
     if (req.version !== json.version) return fail(409, 'הדרישה השתנתה');
-    Object.assign(req, { status: 'not_required', reason: json.reason, version: req.version + 1 });
+    Object.assign(req, { status: 'not_required', reason: json.reason, version: req.version + 1, pending_client_request: null });
     audit('requirement_waived', req.id, { reason: json.reason });
     save();
     return ok({ ok: true, pending_office_review: false });
@@ -384,8 +420,37 @@ const routes: [string, RegExp, Handler][] = [
     Object.assign(doc, { status: 'dismissed', explanation: json.reason, version: doc.version + 1 });
     audit('document_dismissed', doc.id, { reason: json.reason });
     save();
-    return ok({ id: doc.id });
+    return ok(documentDetail(doc));
   })],
+  ['POST', /^\/documents\/([^/]+)\/restore$/, (m, { json }) => withDoc(m[1], doc => {
+    if (doc.status !== 'dismissed') return fail(409, 'אפשר להחזיר רק מסמך שסומן כלא רלוונטי.', 'not_assignable');
+    if (doc.version !== json.version) return fail(409, 'עובדת אחרת עדכנה את המסמך. רעננו ונסו שוב.', 'conflict');
+    Object.assign(doc, { status: doc.channel === 'whatsapp' ? 'restricted' : 'needs_matching', explanation: '', version: doc.version + 1 });
+    audit('document_restored', doc.id);
+    save();
+    return ok(documentDetail(doc));
+  })],
+  ['POST', /^\/requirements\/([^/]+)\/client-request\/resolve$/, (m, { json }) => {
+    const req = db.requirements.find(r => r.id === m[1]);
+    if (!req) return fail(404, 'לא נמצא', 'not_found');
+    if (!req.pending_client_request) return fail(409, 'אין פנייה פתוחה', 'no_request');
+    Object.assign(req, { pending_client_request: null, version: req.version + 1, ...(json.note ? { reason: String(json.note).trim() } : {}) });
+    audit('client_request_resolved', req.case_id);
+    save();
+    return ok(req);
+  }],
+  ['GET', /^\/history$/, (_m, { params }) => {
+    const docId = params.get('document_id');
+    const limit = Number(params.get('limit') ?? 50);
+    const offset = Number(params.get('offset') ?? 0);
+    const all = db.audit.filter(entry => !docId || entry.object_id === docId).map(historyEntry);
+    return ok({ total: all.length, items: all.slice(offset, offset + limit) });
+  }],
+  ['GET', /^\/clients\/([^/]+)$/, m => {
+    const c = clientOf(m[1]);
+    if (!c) return fail(404, 'הלקוח לא נמצא', 'not_found');
+    return ok({ client: clientSummary(c), cases: db.cases.filter(x => x.client_id === c.id).map(x => caseData(x.id)), contacts: db.contacts.filter(x => x.client_id === c.id) });
+  }],
   ['POST', /^\/documents\/([^/]+)\/unassign$/, (m) => withDoc(m[1], doc => {
     freeRequirement(doc);
     Object.assign(doc, { status: 'needs_matching', case_id: null, requirement_id: null, client: null, version: doc.version + 1 });
@@ -401,7 +466,7 @@ const routes: [string, RegExp, Handler][] = [
     db.clients.push({ id, name: json.name, identifier: json.identifier, entity_type: json.entity_type, sector: json.sector, occupation: json.occupation, phone: json.phone, email: json.email, license: json.license, version: 1 });
     const caseId = `${id}-${json.year}`;
     db.cases.push({ id: caseId, client_id: id, year: json.year, version: 1, closed: false, profit_agorot: null, profit_source: '' });
-    for (const kind of json.requirements as string[]) db.requirements.push({ id: nextId('req'), case_id: caseId, kind, label: LABELS[kind], issuer: '', status: 'missing', reason: '', document_id: null, version: 1, owner_identifier: json.identifier });
+    for (const kind of json.requirements as string[]) db.requirements.push({ id: nextId('req'), case_id: caseId, kind, label: LABELS[kind], issuer: '', status: 'missing', reason: '', document_id: null, version: 1, owner_identifier: json.identifier, pending_client_request: null });
     if (json.enroll_contact) db.contacts.push({ id: nextId('contact'), name: json.name, phone: json.phone || null, email: json.email || null, active: true, client_id: id, can_view_documents: true, created_at: now() });
     audit('client_created', id);
     save();
@@ -421,7 +486,7 @@ const routes: [string, RegExp, Handler][] = [
     if (db.cases.some(c => c.id === caseId)) return fail(409, 'כבר יש תיק לשנה הזו', 'exists');
     db.cases.push({ id: caseId, client_id: m[1], year: json.year, version: 1, closed: false, profit_agorot: null, profit_source: '' });
     const source = json.copy_from_year ? db.requirements.filter(r => r.case_id === `${m[1]}-${json.copy_from_year}`) : [];
-    for (const r of source) db.requirements.push({ ...r, id: nextId('req'), case_id: caseId, status: 'missing', reason: '', document_id: null, version: 1 });
+    for (const r of source) db.requirements.push({ ...r, id: nextId('req'), case_id: caseId, status: 'missing', reason: '', document_id: null, version: 1, pending_client_request: null });
     audit('case_opened', caseId);
     save();
     return ok(caseData(caseId));
@@ -446,7 +511,7 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/audit$/, () => staffOnly() ?? ok(db.audit.slice(0, 100))],
   ['GET', /^\/staff-users$/, () => ok(db.users.map(({ password: _p, ...user }) => user))],
   ['POST', /^\/staff-users$/, (_m, { json }) => {
-    const user = { id: nextId('u'), username: json.username, display_name: json.display_name, role: json.role, active: true, must_change_password: true, totp_enabled: false, last_login_at: null, created_at: now(), password: json.password };
+    const user = { id: nextId('u'), username: json.username, display_name: json.display_name, role: json.role, active: true, must_change_password: true, mfa_enabled: false, last_login_at: null, created_at: now(), password: json.password };
     db.users.push(user);
     save();
     const { password: _p, ...shown } = user;
@@ -504,7 +569,8 @@ function connections(): T.Connection[] {
     { id: 'whatsapp', label: 'וואטסאפ', state: 'manual_only', detail: 'מספר הוואטסאפ העסקי עוד לא מחובר. מסמכים מוואטסאפ מוסיפים דרך "הוספת מסמכים".', last_success_at: null, last_error: null, counts: {} },
     { id: 'analysis', label: 'קריאת מסמכים', state: 'connected', detail: 'המסמכים נקראים בשרת של המשרד, כולל סריקות בעברית.', last_success_at: now() - 120, last_error: null, counts: { today: 6 } },
     { id: 'liram', label: 'לירם', state: 'simulator', detail: 'אין חיבור ללירם. יש רק כלי בדיקה שמדמה העברה.', last_success_at: null, last_error: null, counts: {} },
-    { id: 'storage', label: 'שמירת מסמכים', state: 'connected', detail: 'המקורות נשמרים בשרת, עם גיבוי לילי.', last_success_at: now() - 3 * 3600, last_error: null, counts: { documents: db.documents.length } },
+    { id: 'storage', label: 'שמירת מסמכים', state: 'connected', detail: 'המקורות נשמרים בשרת, עם גיבוי לילי.', last_success_at: now() - 3 * 3600, last_error: null, counts: { today: 6, week: db.documents.length } },
+    { id: 'scanner', label: 'בדיקת וירוסים', state: 'off', detail: 'סריקת וירוסים לא מוגדרת', last_success_at: null, last_error: null, counts: {} },
   ];
 }
 

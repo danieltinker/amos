@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { documents, intake } from '../api';
+import { FileName } from '../components/FileName';
 import { Button, IconButton } from '../components/Button';
 import { ClientPicker } from '../components/ClientPicker';
 import { Dialog } from '../components/Dialog';
@@ -105,7 +106,7 @@ export function AddDocuments({ initialFiles = [], presetClient = null, presetYea
       documentId: document.id, duplicate, detail: null, fromEmail: subject,
     }));
     const skipped: Line[] = result.skipped.map(item => ({
-      key: newId(), file: null, name: item.filename, state: 'skipped', progress: 0, error: item.reason,
+      key: newId(), file: null, name: item.filename, state: 'skipped', progress: 0, error: item.detail || 'המערכת לא קוראת קבצים מהסוג הזה.',
       documentId: '', duplicate: false, detail: null, fromEmail: subject,
     }));
     if (!extra.length && !skipped.length) {
@@ -271,7 +272,7 @@ function FilesStep(props: FilesStepProps) {
           {lines.map(line => (
             <li key={line.key} className="file-line">
               <Icon name={line.file && isEmailFile(line.file) ? 'mail' : 'file'} />
-              <span className="grow"><b className="file-line__name">{line.name}</b> {line.file && <span className="muted small">{fileSize(line.file.size)}</span>}</span>
+              <span className="grow"><b className="file-line__name"><FileName>{line.name}</FileName></b> {line.file && <span className="muted small">{fileSize(line.file.size)}</span>}</span>
               <IconButton icon="close" label={'הסרת ' + line.name} onClick={() => onRemove(line.key)} />
             </li>
           ))}
@@ -352,7 +353,7 @@ function ResultsStep({ lines, running, onRetry }: { lines: Line[]; running: bool
                 {result.tone === 'busy' ? <span className="spinner" /> : <Icon name={result.tone === 'fail' ? 'alert' : result.tone === 'ok' ? 'folder' : 'file'} />}
               </span>
               <span className="grow">
-                <b className="file-line__name">{line.name}</b>
+                <b className="file-line__name"><FileName>{line.name}</FileName></b>
                 {line.fromEmail && <span className="muted small"> מתוך המייל "{line.fromEmail}"</span>}
                 <span className="result-line__text">{result.text}</span>
                 {line.state === 'uploading' && <progress max={100} value={line.progress} aria-label={'התקדמות ' + line.name} />}

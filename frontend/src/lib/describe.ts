@@ -5,6 +5,7 @@ import { actorName, CHANNEL_LABEL, channelOf, shortName } from './copy';
 export type RowAction =
   | { kind: 'assign'; label: string }
   | { kind: 'open'; label: string; focus?: 'client' | 'review' }
+  | { kind: 'restore'; label: string }
   | { kind: 'none' };
 
 export interface RowDescription {
@@ -77,14 +78,23 @@ function describeSuggestion(item: InboxItem, suggestion: Suggestion): Pick<RowDe
 
 function filedSentence(item: InboxItem, names: Record<string, string>): string {
   const owner = item.client ? shortName(item.client.name) : 'הלקוח';
-  if (item.assigned_by === 'auto' || !item.assigned_by) return `שויך לתיק של ${owner}.`;
-  if (item.assigned_by === 'client') return `${owner} שלח/ה את המסמך לתיק.`;
-  return `שויך לתיק של ${owner} על ידי ${shortName(actorName(item.assigned_by, names))}.`;
+  if (item.assigned_by === 'auto' || !item.assigned_by) return `שויך לתיק של ${owner} אוטומטית.`;
+  if (item.assigned_by === 'client' || item.source === 'portal') return `הגיע מהפורטל לתיק של ${owner}.`;
+  const name = item.assigned_by_name ?? actorName(item.assigned_by, names);
+  return `שויך לתיק של ${owner} על ידי ${shortName(name)}.`;
+}
+
+/** The server may already prefix the reason with "סומן כלא רלוונטי"; say it once. */
+export function dismissedSentence(explanation: string): string {
+  const text = (explanation || '').trim();
+  if (!text) return 'סומן כלא רלוונטי.';
+  return text.startsWith('סומן כלא רלוונטי') ? text : `סומן כלא רלוונטי: ${text}`;
 }
 
 export function describeItem(item: InboxItem, names: Record<string, string> = {}): RowDescription {
   const what = whatOf(item.kind ? item : { kind: item.suggestion?.kind ?? null, kind_label: item.suggestion?.kind_label ?? null, year: item.suggestion?.year ?? null });
-  const whose = item.client ? shortName(item.client.name) : 'לא שויך עדיין';
+  // Said once: the owner's name when filed, otherwise the sentence below speaks for itself.
+  const whose = item.client ? shortName(item.client.name) : '';
   const base = { what, whose, secondary: false };
   switch (item.status) {
     case 'queued':
@@ -106,7 +116,7 @@ export function describeItem(item: InboxItem, names: Record<string, string> = {}
     case 'approved':
       return { ...base, sentence: `נבדק ואושר בתיק של ${whose}.`, primary: { kind: 'open', label: 'פתיחה' } };
     case 'dismissed':
-      return { ...base, sentence: item.explanation ? `סומן כלא רלוונטי: ${item.explanation}` : 'סומן כלא רלוונטי.', primary: { kind: 'open', label: 'פתיחה' } };
+      return { ...base, sentence: dismissedSentence(item.explanation), primary: { kind: 'restore', label: 'החזרה לטיפול' } };
     case 'superseded':
       return { ...base, sentence: 'הוחלף בגרסה חדשה של אותו מסמך.', primary: { kind: 'open', label: 'פתיחה' } };
   }

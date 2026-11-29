@@ -63,7 +63,7 @@ export function ClientPicker({ label, value, onChange, hint, autoFocus }: Client
     } else if (event.key === 'Enter' && open && options[active]) {
       event.preventDefault();
       choose(options[active]);
-    } else if (event.key === 'Escape' && open) {
+    } else if (event.key === 'Escape' && open && query.length > 0) {
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);

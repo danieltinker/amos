@@ -3,6 +3,7 @@ import { session } from '../../api';
 import { Button } from '../../components/Button';
 import { TextField } from '../../components/Field';
 import { Notice } from '../../components/Notice';
+import { QrCode } from '../../components/QrCode';
 import { Status } from '../../components/Status';
 import { useToast } from '../../components/Toast';
 import { useApp } from '../../lib/app';
@@ -34,7 +35,7 @@ export function Account() {
   );
 }
 
-function ChangePassword() {
+export function ChangePassword({ onDone }: { onDone?: () => void }) {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [again, setAgain] = useState('');
@@ -50,6 +51,7 @@ function ChangePassword() {
       setCurrent('');
       setNext('');
       setAgain('');
+      onDone?.();
     }
   }
 
@@ -72,7 +74,7 @@ function grouped(secret: string): string {
   return secret.replace(/(.{4})/g, '$1 ').trim();
 }
 
-function Authenticator({ enabled }: { enabled: boolean }) {
+export function Authenticator({ enabled, onEnabled }: { enabled: boolean; onEnabled?: () => void }) {
   const [active, setActive] = useState(enabled);
   const [setup, setSetup] = useState<MfaSetup | null>(null);
   const [code, setCode] = useState('');
@@ -92,6 +94,7 @@ function Authenticator({ enabled }: { enabled: boolean }) {
       setActive(true);
       setSetup(null);
       setCode('');
+      onEnabled?.();
     }
   }
 
@@ -116,8 +119,12 @@ function Authenticator({ enabled }: { enabled: boolean }) {
       {!active && !setup && <div><Button variant="secondary" onClick={start} busy={busy}>הפעלה</Button></div>}
       {setup && (
         <form className="stack" onSubmit={enable}>
-          <p>באפליקציה בוחרים "הוספת חשבון" ו"הקלדת מפתח", ומקלידים:</p>
-          <p className="secret ltr">{grouped(setup.secret)}</p>
+          <p>סורקים את הקוד עם אפליקציית האימות בטלפון:</p>
+          <QrCode value={setup.otpauth_uri} label="קוד להוספת החשבון לאפליקציית האימות" />
+          <details className="disclosure">
+            <summary>אי אפשר לסרוק? הקלדת מפתח</summary>
+            <p className="secret ltr">{grouped(setup.secret)}</p>
+          </details>
           <TextField label="הקוד שהאפליקציה מציגה" inputMode="numeric" dir="ltr" autoComplete="one-time-code" value={code} onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} autoFocus />
           <div className="row">
             <Button type="submit" variant="secondary" busy={busy} disabled={code.length !== 6}>אישור</Button>
@@ -125,7 +132,7 @@ function Authenticator({ enabled }: { enabled: boolean }) {
           </div>
         </form>
       )}
-      {active && !disabling && <div><Button variant="quiet" onClick={() => setDisabling(true)}>כיבוי</Button></div>}
+      {active && !disabling && !onEnabled && <div><Button variant="quiet" onClick={() => setDisabling(true)}>כיבוי</Button></div>}
       {active && disabling && (
         <form className="stack" onSubmit={disable}>
           <div className="field-grid">

@@ -12,16 +12,22 @@ const STATE: Record<ConnectionState, { tone: Tone; label: string }> = {
   manual_only: { tone: 'neutral', label: 'העלאה ידנית' },
   error: { tone: 'missing', label: 'יש תקלה' },
   simulator: { tone: 'attention', label: 'מצב בדיקה' },
+  off: { tone: 'neutral', label: 'כבוי' },
 };
 
-const ICONS: Record<ConnectionId, IconName> = { email: 'mail', whatsapp: 'whatsapp', analysis: 'search', liram: 'link', storage: 'folder' };
+const ICONS: Record<ConnectionId, IconName> = { email: 'mail', whatsapp: 'whatsapp', analysis: 'search', liram: 'link', storage: 'folder', scanner: 'shield' };
 
-/** What it takes to connect, in words the office can pass on to whoever installs the system. */
+/** What it takes to connect, and who does it. Matches docs/DEPLOYMENT.md, EMAIL_INTAKE.md and WHATSAPP_INTAKE.md. */
 const TO_CONNECT: Partial<Record<ConnectionId, string>> = {
-  email: 'כדי לחבר: כתובת תיבת המייל של המשרד, שם משתמש וסיסמת אפליקציה. מי שמתקין את המערכת מגדיר אותם לפי מדריך ההתקנה. עד אז, שומרים את הקבצים מהמייל ומוסיפים אותם ב"הוספת מסמכים".',
-  whatsapp: 'כדי לחבר: חשבון וואטסאפ עסקי רשמי (WhatsApp Business Platform) ומספר בדיקה נפרד. העברת המספר של המשרד היא החלטה נפרדת. עד אז, שומרים את הקבצים מהשיחה ומוסיפים אותם ב"הוספת מסמכים".',
-  analysis: 'המסמכים נקראים בשרת של המשרד. שום מסמך לא נשלח לשירות חיצוני בלי אישור מפורש בהגדרות.',
-  liram: 'אין חיבור ללירם. לפני חיבור צריך ממשק מוסכם עם לירם ואישור נפרד של המשרד.',
+  email:
+    'מי שהתקין את המערכת מחבר תיבת מייל ייעודית למסמכים, עם סיסמת אפליקציה מספק המייל. המערכת רק קוראת ממנה, ולא מוחקת ולא מזיזה הודעות. ' +
+    'עד אז: שומרים את ההודעה (קובץ ‎.eml‎) או את הקבצים המצורפים, ומוסיפים ב"הוספת מסמכים" ← "במייל".',
+  whatsapp:
+    'מי שהתקין את המערכת מחבר מספר וואטסאפ עסקי רשמי, קודם מספר בדיקה נפרד. העברת המספר של המשרד היא החלטה נפרדת של המשרד. ' +
+    'עד אז: שומרים את הקבצים מהשיחה ומוסיפים ב"הוספת מסמכים" ← "בוואטסאפ".',
+  analysis: 'המסמכים נקראים בשרת של המשרד. שום מסמך לא נשלח לשירות חיצוני בלי החלטה מפורשת של המשרד והגדרה של מי שהתקין את המערכת.',
+  liram: 'אין חיבור ללירם. חיבור יגיע רק אחרי ממשק מוסכם עם לירם ואישור נפרד של המשרד.',
+  scanner: 'מי שהתקין את המערכת יכול להפעיל בדיקת וירוסים לכל קובץ שנכנס. כשהיא פועלת, קובץ חשוד לא נשמר.',
 };
 
 const COUNT_LABELS: Record<string, string> = {
@@ -29,8 +35,6 @@ const COUNT_LABELS: Record<string, string> = {
   week: 'השבוע',
   pending: 'ממתינים',
   failed: 'נכשלו',
-  documents: 'מסמכים',
-  messages: 'הודעות',
 };
 
 function ConnectionCard({ connection }: { connection: Connection }) {
@@ -43,13 +47,13 @@ function ConnectionCard({ connection }: { connection: Connection }) {
         <h2 className="grow">{connection.label}</h2>
         <Status tone={state.tone} label={state.label} />
       </div>
-      <p>{connection.detail}</p>
+      {connection.id !== 'liram' && <p>{connection.detail}</p>}
       {connection.last_error && <Notice kind="error">{connection.last_error}</Notice>}
       {connection.last_success_at && <p className="muted small">עבד לאחרונה: {formatWhen(connection.last_success_at)}</p>}
       {counts.length > 0 && (
-        <p className="muted small">{counts.map(([key, value]) => `${COUNT_LABELS[key] ?? key}: ${value}`).join(' · ')}</p>
+        <p className="muted small">{counts.filter(([key]) => COUNT_LABELS[key]).map(([key, value]) => `${COUNT_LABELS[key]}: ${value}`).join(' · ')}</p>
       )}
-      {connection.state !== 'connected' && TO_CONNECT[connection.id] && <p className="connection__how">{TO_CONNECT[connection.id]}</p>}
+      {(connection.state !== 'connected' || connection.id === 'analysis') && TO_CONNECT[connection.id] && <p className="connection__how">{TO_CONNECT[connection.id]}</p>}
     </article>
   );
 }
