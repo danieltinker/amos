@@ -2,6 +2,7 @@
 from dataclasses import asdict, dataclass
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -126,6 +127,8 @@ def _read_pdf(data: bytes, budget: _OcrBudget, warnings: list[str]) -> list[Page
 def _read_pdf_page(page, number: int, budget: _OcrBudget, warnings: list[str]) -> PageText:
     try:
         text, reversed_lines = reading.pdf_page_text(page)
+    except MemoryError:
+        raise
     except Exception:  # a damaged content stream must not stop the other pages
         warnings.append(f'text layer of page {number} could not be read')
         text, reversed_lines = '', 0
@@ -136,6 +139,8 @@ def _read_pdf_page(page, number: int, budget: _OcrBudget, warnings: list[str]) -
     if budget.available:
         try:
             image = reading.render_pdf_page(page, reading.RENDER_LONG_SIDE, reading.RENDER_PIXEL_CAP)
+        except MemoryError:
+            raise
         except Exception:
             warnings.append(f'page {number} could not be rendered')
             return PageText(number, text, 'pdf_text' if text.strip() else 'none')
@@ -170,7 +175,21 @@ def read_pages(data: bytes, mime: str, options: _Options, warnings: list[str]) -
 # ---------------------------------------------------------------- public functions
 
 def analyze(data: bytes, mime: str, filename: str = '', settings=None) -> LocalAnalysis:
-    """Read the document and report kind, year, identifiers, issuer, fields and page markers."""
+    """Read the document and report kind, year, identifiers, issuer, fields and page markers.
+
+    Never raises: a hostile or broken file gives a result whose warnings say why.
+    """
+    return run_analysis(data, mime, filename, settings, propagate_memory_errors=False)
+
+
+def run_analysis(data: bytes, mime: str, filename: str, settings, *,
+                 propagate_memory_errors: bool) -> LocalAnalysis:
+    """`analyze` with a choice about MemoryError.
+
+    Inline, running out of memory is reported like any other failure. In the isolated child it is
+    re-raised, so the child can exit with its memory-limit code and the parent reports one stable
+    warning instead of a result that looks like a damaged file.
+    """
     options = _options(settings)
     result = LocalAnalysis()
     warnings = result.warnings
@@ -179,15 +198,17 @@ def analyze(data: bytes, mime: str, filename: str = '', settings=None) -> LocalA
         return result
     try:
         pages, ocr_used = read_pages(data, mime, options, warnings)
+        result.pages = pages
+        result.ocr_used = ocr_used
+        _fill_facts(result, filename)
     except reading.ReadError as error:
-        warnings.append(str(error))
-        return result
+        return LocalAnalysis(warnings=[*warnings, str(error)])
+    except MemoryError:
+        if propagate_memory_errors:
+            raise
+        return LocalAnalysis(warnings=[*warnings, 'analysis failed: MemoryError'])
     except Exception as error:  # never let a hostile file raise into the pipeline
-        warnings.append(f'analysis failed: {type(error).__name__}')
-        return result
-    result.pages = pages
-    result.ocr_used = ocr_used
-    _fill_facts(result, filename)
+        return LocalAnalysis(warnings=[*warnings, f'analysis failed: {type(error).__name__}'])
     return result
 
 
@@ -264,36 +285,96 @@ def _child_environment() -> dict:
     return environment
 
 
-def _failed(message: str) -> LocalAnalysis:
-    return LocalAnalysis(warnings=[message])
+# Every way the isolated child can fail gives a result with no facts and exactly one warning,
+# f'{ISOLATION_FAILURE}: {reason}', where reason is one of ISOLATION_REASONS. app/warnings_he.py
+# maps the prefix to the "could not read the document" note for staff.
+ISOLATION_FAILURE = 'analysis process failed'
+ISOLATION_REASONS = (
+    'timeout',           # wall-clock limit reached; the child was killed
+    'cpu_limit',         # RLIMIT_CPU reached (SIGXCPU)
+    'memory_limit',      # MemoryError inside the child (RLIMIT_AS reached)
+    'file_limit',        # RLIMIT_FSIZE reached (SIGXFSZ; CPython ignores it, so a Python
+                         # child reports EFBIG as an error and ends as exit_error)
+    'killed',            # SIGKILL from outside, for example the kernel's out-of-memory killer
+    'crashed',           # any other signal: abort, segmentation fault, bus error
+    'start_failed',      # the process could not be started, or the child could not load its libraries
+    'exit_error',        # any other non-zero exit
+    'bad_output',        # exit 0 but the output is not the expected result
+    'output_too_large',  # more output than IsolationLimits.output_bytes
+)
+
+
+def isolation_failure(reason: str) -> LocalAnalysis:
+    """The result for a failed isolated run: no facts, one stable warning."""
+    if reason not in ISOLATION_REASONS:
+        reason = 'exit_error'
+    return LocalAnalysis(warnings=[f'{ISOLATION_FAILURE}: {reason}'])
+
+
+def _signal_reason(number: int) -> str:
+    if number == signal.SIGXCPU:
+        return 'cpu_limit'
+    if number == signal.SIGXFSZ:
+        return 'file_limit'
+    if number == signal.SIGKILL:
+        return 'killed'
+    return 'crashed'
+
+
+def _exit_reason(returncode: int) -> str:
+    from . import _child
+    if returncode < 0:
+        return _signal_reason(-returncode)
+    if returncode == _child.EXIT_MEMORY:
+        return 'memory_limit'
+    if returncode == _child.EXIT_STARTUP:
+        return 'start_failed'
+    return 'exit_error'
+
+
+def _child_command(request: dict) -> list[str]:
+    """The command line of the isolated child. Tests replace this to run stub children."""
+    return [sys.executable, '-I', '-c',
+            'import sys; sys.path.insert(0, sys.argv[1]); '
+            'from app.analysis._child import main; main()',
+            str(PACKAGE_ROOT), json.dumps(request)]
+
+
+def _run_child(request: dict, data: bytes, wall_seconds: float) -> tuple[str | None, bytes]:
+    """Run the child. Returns (failure reason or None, stdout)."""
+    limits = LIMITS
+    try:
+        completed = subprocess.run(_child_command(request), input=data, capture_output=True,
+                                   timeout=wall_seconds, env=_child_environment(),
+                                   cwd=str(PACKAGE_ROOT), check=False)
+    except subprocess.TimeoutExpired:
+        return 'timeout', b''
+    except OSError:
+        return 'start_failed', b''
+    if completed.returncode != 0:
+        return _exit_reason(completed.returncode), b''
+    if len(completed.stdout) > limits.output_bytes:
+        return 'output_too_large', b''
+    return None, completed.stdout
 
 
 def analyze_isolated(data: bytes, mime: str, filename: str = '', settings=None) -> LocalAnalysis:
-    """Run `analyze` in a child process with wall-clock, CPU and memory limits."""
+    """Run `analyze` in a child process with wall-clock, CPU, memory and file-size limits."""
     options = _options(settings)
     limits = LIMITS
     request = {'mime': mime or '', 'filename': (filename or '')[:200], 'ocr': options.ocr,
                'langs': options.langs, 'cpu_seconds': limits.cpu_seconds,
                'memory_bytes': limits.memory_bytes, 'file_bytes': limits.file_bytes}
-    command = [sys.executable, '-I', '-c',
-               'import sys; sys.path.insert(0, sys.argv[1]); '
-               'from app.analysis._child import main; main()',
-               str(PACKAGE_ROOT), json.dumps(request)]
+    reason, output = _run_child(request, data, limits.wall_seconds)
+    if reason:
+        return isolation_failure(reason)
     try:
-        completed = subprocess.run(command, input=data, capture_output=True, timeout=limits.wall_seconds,
-                                   env=_child_environment(), cwd=str(PACKAGE_ROOT), check=False)
-    except subprocess.TimeoutExpired:
-        return _failed(f'analysis stopped: time limit of {limits.wall_seconds:g} s exceeded')
-    except OSError as error:
-        return _failed(f'analysis could not start: {type(error).__name__}')
-    if completed.returncode != 0:
-        return _failed(f'analysis process failed (exit {completed.returncode})')
-    if len(completed.stdout) > limits.output_bytes:
-        return _failed('analysis output too large')
-    try:
-        return from_payload(json.loads(completed.stdout))
-    except (ValueError, TypeError):
-        return _failed('analysis output could not be read')
+        payload = json.loads(output)
+        if not isinstance(payload, dict):
+            raise TypeError('not an object')
+        return from_payload(payload)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return isolation_failure('bad_output')
 
 
 # ---------------------------------------------------------------- isolated page preview
@@ -312,24 +393,15 @@ class PreviewFailed(Exception):
 def render_page_isolated(data: bytes, mime: str, page: int = 1, max_px: int = 1600,
                          wall_seconds: float = RENDER_WALL_SECONDS) -> bytes:
     """`render_page` in a child process with the same CPU, memory and file limits as analysis,
-    and a wall-clock timeout. Raises PreviewFailed instead of returning a partial image."""
+    and a wall-clock timeout. Raises PreviewFailed (reason: one of ISOLATION_REASONS) instead of
+    returning a partial image."""
     limits = LIMITS
     request = {'mode': 'render', 'mime': mime or '', 'page': int(page), 'max_px': int(max_px),
                'cpu_seconds': min(limits.cpu_seconds, int(wall_seconds) + 5),
                'memory_bytes': limits.memory_bytes, 'file_bytes': limits.file_bytes}
-    command = [sys.executable, '-I', '-c',
-               'import sys; sys.path.insert(0, sys.argv[1]); '
-               'from app.analysis._child import main; main()',
-               str(PACKAGE_ROOT), json.dumps(request)]
-    try:
-        completed = subprocess.run(command, input=data, capture_output=True, timeout=wall_seconds,
-                                   env=_child_environment(), cwd=str(PACKAGE_ROOT), check=False)
-    except subprocess.TimeoutExpired:
-        raise PreviewFailed('time limit exceeded', timed_out=True)
-    except OSError as error:
-        raise PreviewFailed(f'could not start: {type(error).__name__}')
-    if completed.returncode != 0 or not completed.stdout.startswith(b'\x89PNG'):
-        raise PreviewFailed(f'renderer failed (exit {completed.returncode})')
-    if len(completed.stdout) > limits.output_bytes:
-        raise PreviewFailed('image too large')
-    return completed.stdout
+    reason, output = _run_child(request, data, wall_seconds)
+    if reason:
+        raise PreviewFailed(reason, timed_out=reason == 'timeout')
+    if not output.startswith(b'\x89PNG'):
+        raise PreviewFailed('bad_output')
+    return output

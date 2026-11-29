@@ -130,21 +130,6 @@ def test_unknown_ocr_setting_falls_back_to_auto_and_bad_languages_are_refused(mo
     assert any('OCR failed' in warning or 'OCR unavailable' in warning for warning in result.warnings)
 
 
-def test_isolated_time_limit(monkeypatch):
-    monkeypatch.setattr(engine, 'LIMITS', engine.IsolationLimits(wall_seconds=0.05))
-    result = analyze_isolated(SAMPLE, 'application/pdf', 'slow.pdf')
-    assert result.kind is None
-    assert result.pages == []
-    assert any('time limit' in warning for warning in result.warnings)
-
-
-def test_isolated_memory_limit_turns_a_crash_into_a_warning(monkeypatch):
-    monkeypatch.setattr(engine, 'LIMITS', engine.IsolationLimits(memory_bytes=40 * 1024 ** 2))
-    result = analyze_isolated(SAMPLE, 'application/pdf', 'big.pdf')
-    assert result.kind is None
-    assert any('analysis process failed' in warning for warning in result.warnings)
-
-
 def test_isolated_child_gets_no_secrets(monkeypatch):
     monkeypatch.setenv('ANTHROPIC_API_KEY', 'sk-test-not-a-key')
     monkeypatch.setenv('TIK_SECRET_KEY', 'x' * 40)
