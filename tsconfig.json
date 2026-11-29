@@ -1,1 +1,17 @@
-{"compilerOptions":{"target":"ES2022","module":"ESNext","moduleResolution":"Bundler","jsx":"react-jsx","strict":true,"noEmit":true,"lib":["ES2022","DOM","DOM.Iterable"],"skipLibCheck":true,"allowSyntheticDefaultImports":true},"include":["frontend/**/*.tsx","frontend/**/*.ts"]}
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "noUnusedLocals": true,
+    "noFallthroughCasesInSwitch": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "skipLibCheck": true,
+    "allowSyntheticDefaultImports": true,
+    "paths": { "tik-transport": ["./frontend/src/transport/http.ts"] }
+  },
+  "include": ["frontend/**/*.tsx", "frontend/**/*.ts"]
+}
