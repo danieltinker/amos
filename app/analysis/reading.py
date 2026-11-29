@@ -14,7 +14,7 @@ import warnings
 
 from PIL import Image, ImageOps
 
-from .bidi import repair_reversed_lines, visual_line_to_logical
+from .bidi import COMMON_WORDS, repair_reversed_lines, visual_line_to_logical
 
 PDF_MIME = 'application/pdf'
 IMAGE_MIMES = ('image/jpeg', 'image/png')
@@ -214,7 +214,53 @@ def tesseract_path() -> str | None:
     return shutil.which('tesseract')
 
 
+DESKEW_MAX_DEGREES = 8.0
+DESKEW_STEP = 0.5
+
+
+def _row_profile_sharpness(ink: Image.Image, angle: float) -> float:
+    """Variance of row darkness after turning the page by angle; text lines give sharp peaks."""
+    turned = ink.rotate(angle, resample=Image.BILINEAR, expand=False, fillcolor=0)
+    column = turned.resize((1, turned.height), Image.BOX)
+    rows = [column.getpixel((0, row)) for row in range(column.height)]
+    mean = sum(rows) / len(rows)
+    return sum((value - mean) ** 2 for value in rows) / len(rows)
+
+
+def estimate_skew(gray: Image.Image) -> float:
+    """Small-angle skew in degrees (counter-clockwise turn that straightens the lines).
+
+    Coarse search in 1-degree steps, then half a degree either side of the best coarse angle.
+    """
+    width, height = gray.size
+    # The middle of the page only: photo borders and dark background would dominate the profile.
+    small = gray.crop((width // 8, height // 10, width - width // 8, height - height // 10))
+    small.thumbnail((700, 700))
+    ink = ImageOps.invert(ImageOps.autocontrast(small)).point(lambda value: 255 if value > 110 else 0)
+    scores = {0.0: _row_profile_sharpness(ink, 0.0)}
+    limit = int(DESKEW_MAX_DEGREES)
+    for angle in range(-limit, limit + 1):
+        if angle:
+            scores[float(angle)] = _row_profile_sharpness(ink, float(angle))
+    coarse = max(scores, key=scores.get)
+    for angle in (coarse - DESKEW_STEP, coarse + DESKEW_STEP):
+        if abs(angle) <= DESKEW_MAX_DEGREES:
+            scores[angle] = _row_profile_sharpness(ink, angle)
+    best = max(scores, key=scores.get)
+    if scores[best] < scores[0.0] * 1.02:
+        return 0.0
+    return best
+
+
+def deskew(gray: Image.Image) -> Image.Image:
+    angle = estimate_skew(gray)
+    if abs(angle) < 0.75:
+        return gray
+    return gray.rotate(angle, resample=Image.BICUBIC, expand=True, fillcolor=255)
+
+
 def _prepare_for_ocr(image: Image.Image) -> Image.Image:
+    """Grey scale, sized for tesseract, contrast stretched. Orientation and skew are handled later."""
     gray = image.convert('L')
     long_side = max(gray.size)
     if long_side < OCR_MIN_LONG_SIDE:
@@ -245,13 +291,30 @@ def _detected_rotation(binary: str, png: bytes, timeout: float) -> int:
         return 0
     rotate = re.search(r'Rotate:\s*(\d+)', report)
     confidence = re.search(r'Orientation confidence:\s*([\d.]+)', report)
-    if not rotate or not confidence or float(confidence.group(1)) < 2.0:
+    if not rotate or not confidence or float(confidence.group(1)) < 0.5:
         return 0
     return int(rotate.group(1)) % 360
 
 
+_ENGLISH_WORDS = frozenset(
+    'the of and to for in on not tax year type page document issuer owner identifier test '
+    'synthetic source field form valid submission certificate employer provider receipt invoice '
+    'total date name number amount'.split())
+
+
+def _reading_quality(text: str) -> int:
+    """How many words read as real words. Upside-down Hebrew tends to come out as Latin gibberish,
+    so only known words count."""
+    words = re.findall(r'[\u05d0-\u05ea]{2,}|[A-Za-z]{2,}', text)
+    return sum(1 for word in words if word in COMMON_WORDS or word.lower() in _ENGLISH_WORDS)
+
+
 def ocr_image(image: Image.Image, langs: str, timeout: float) -> str:
-    """Logical-order OCR text of one image. Tries one orientation fix when little is read."""
+    """Logical-order OCR text of one image.
+
+    The page is deskewed and read. When the result reads badly, tesseract's orientation detector
+    is asked about the undeskewed page and the page is read again turned (both 90/270 guesses).
+    """
     binary = tesseract_path()
     if not binary:
         raise RuntimeError('tesseract is not installed')
@@ -259,18 +322,20 @@ def ocr_image(image: Image.Image, langs: str, timeout: float) -> str:
         raise ValueError('invalid OCR language list')
     started = time.monotonic()
     prepared = _prepare_for_ocr(image)
-    png = to_png(prepared)
-    text = _run_tesseract(binary, png, ['-l', langs, '--psm', '3'], timeout)
-    if len(_ALNUM.findall(text)) < 40:
+    arguments = ['-l', langs, '--psm', '3']
+    text = _run_tesseract(binary, to_png(deskew(prepared)), arguments, timeout)
+    if _reading_quality(text) < 3:
         remaining = timeout - (time.monotonic() - started)
-        rotation = _detected_rotation(binary, png, max(1.0, remaining / 2)) if remaining > 2 else 0
-        if rotation:
-            turned = to_png(prepared.rotate(-rotation, expand=True))
+        rotation = _detected_rotation(binary, to_png(prepared), max(1.0, remaining / 3)) if remaining > 2 else 0
+        candidates = [rotation, (rotation + 180) % 360] if rotation else []
+        for candidate in candidates:
             remaining = timeout - (time.monotonic() - started)
-            if remaining > 1:
-                second = _run_tesseract(binary, turned, ['-l', langs, '--psm', '3'], remaining)
-                if len(_ALNUM.findall(second)) > len(_ALNUM.findall(text)):
-                    text = second
+            if remaining <= 1:
+                break
+            turned = deskew(prepared.rotate(-candidate, expand=True, fillcolor=255))
+            second = _run_tesseract(binary, to_png(turned), arguments, remaining)
+            if _reading_quality(second) > _reading_quality(text):
+                text = second
     cleaned = '\n'.join(line.strip() for line in text.splitlines() if line.strip())
     repaired, _ = repair_reversed_lines(cleaned)
     return repaired
