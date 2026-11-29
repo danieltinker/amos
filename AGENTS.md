@@ -1,31 +1,38 @@
 # Start here
 
-This repository is Amos, branded **תיק / Tik** in the Hebrew UI. It is an isolated test implementation for an Israeli accounting and tax advisory office. Read these files before changing code:
+This repository is Amos, branded **תיק / Tik** in the Hebrew UI. It is a CRM and document-intake system for an Israeli accounting and tax advisory office, at release **0.2.0**: an isolated `test` environment and a protected `staging` environment. It is not an approved production service. Read these files before changing code:
 
-1. `docs/AGENT_HANDOFF.md` — context, decisions, current evidence and code map.
+1. `docs/AGENT_HANDOFF.md` — context, decisions, current evidence, code map and behaviour to understand before editing.
 2. `docs/PRODUCT_REQUIREMENTS.md` — desired behavior, including features not implemented yet.
 3. `docs/ARCHITECTURE.md` — current implementation versus intended deployment.
-4. `docs/RUNBOOK.md` and `docs/NEXT_STEPS.md` — reproduce the baseline and pick the next milestone.
+4. `docs/RUNBOOK.md`, `docs/TEST_REPORT_v0_2.md` and `docs/NEXT_STEPS.md` — reproduce the evidence and pick the next milestone.
+5. When your change touches them: `docs/DEPLOYMENT.md`, `docs/EMAIL_INTAKE.md`, `docs/WHATSAPP_INTAKE.md`, `docs/STAFF_ACCESS.md`, `docs/DOCUMENT_ANALYSIS.md`.
 
 ## Scope and invariants
 
 - Build and validate independently of the office's systems. Use synthetic data in this public repository.
 - No office DB access/copy, office WhatsApp cutover, customer-data transfer, Liram contact/purchase, financial posting, filing or payment is authorized by this repository. Those are later explicit project gates. Routine local implementation and tests may proceed without repeated permission requests.
 - The sequence is independent product proof, client acceptance, agreed Liram interface, disconnected vendor-copy verification, then a separately approved limited live pilot.
-- Do not remove the `TIK_ENV=test` guard or expose test-login/OTP-outbox endpoints publicly to make a demo easier.
-- The runtime extractor is fixture-only. Claude source code is an unconnected adapter. The Liram module is a simulator, not an existing vendor API.
-- Before connecting an external extractor, implement the pre-extraction privacy/channel gate described in `docs/NEXT_STEPS.md`. Current sensitivity checks run after the local fixture lookup.
-- Model output is untrusted data. It cannot choose permissions, destination accounts, target tax codes, tools or financial actions.
-- Preserve originals, case/year/owner/issuer identity, source evidence, corrections, approvals and operation IDs. Receipt, approval, posting, report generation and filing are separate events.
+- `TIK_ENV` accepts only `test` and `staging`; `production` is refused at startup. Do not weaken that refusal, and do not remove the `TIK_ENV=test` guard or expose test-login/OTP-outbox endpoints (`/api/test/*`) outside `test` to make a demo easier. `test` also refuses a public `https://` `TIK_PUBLIC_URL`.
+- Documents are read on our own server by the local analyzer (`app/analysis/`). The exact-hash fixture extractor runs only in `test`. The Claude adapter is an opt-in external reader, off by default. The Liram module is a simulator, not an existing vendor API.
+- No document bytes leave the server unless `app/routing.decide_route` allowed it **before** the call. The gate reads only settings, the channel and the local classification, never model output or document text. Every new external call goes through it, and a test must prove it.
+- Model and analyzer output is untrusted data. It cannot choose permissions, destination accounts, target tax codes, tools or financial actions.
+- Preserve originals, case/year/owner/issuer identity, source evidence, corrections, approvals and operation IDs. Receipt, approval, posting, report generation and filing are separate events. Automatic filing may set `received`, never `approved`.
+- A sender (phone, email address) is a hint about who is writing, not proof of whose document it is. Connectors never choose a case.
 - Never invent accounting codes or imply fixture tests establish tax correctness. Professional rules and target mappings need accountant/vendor validation.
 - Use supported Liram bulk interfaces later; no direct writes to undocumented vendor tables. RPA is not the default.
 
 ## Implementation and verification
 
-- Keep a modular monolith; avoid premature distributed services. The current application is intentionally small but still needs module separation and production controls.
-- Run relevant tests and `npm run typecheck` / `npm run build` for frontend changes. Record exact environment, results and untested paths.
-- Source tests live in `tests/`; synthetic fixture hashes are in `fixtures/manifest.json`. Do not change a fixture PDF without deliberately updating its expected hash and evidence.
-- The checked-in `dist/` directory supports the quickstart. Rebuild it from source when frontend changes; do not edit it directly.
-- `Base.metadata.create_all()` is not a migration system. Introduce migrations before evolving any shared persistent database.
-- Do not commit `.data/`, `.venv/`, credentials, actual customer exports, uploads or database backups.
-- Keep the documentation's implemented/planned distinction accurate. A failed connector must leave a visible exception and preserve the original.
+- Keep a modular monolith; avoid premature distributed services.
+- Settings are declared once, in `app/config.py`. `.env.staging.example` must list exactly the settings the app reads (`tests/test_deploy_settings.py` fails when they drift).
+- Schema changes are Alembic migrations in `migrations/versions/`, never `Base.metadata.create_all()`. Only `python -m app.manage migrate` migrates; `python -m app.worker` waits for the schema head.
+- Run both test suites before you finish, and record the exact environment, results and untested paths:
+  - `.venv/bin/python -m pytest -q` (SQLite);
+  - `TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q` (a real PostgreSQL through `pgserver`, from `requirements-dev.txt`).
+- For frontend changes also run `npm run typecheck` and `npm run build`. The checked-in `dist/` directory supports the quickstart. Rebuild it from source; do not edit it directly.
+- Do not modify `tests/test_system.py` or `tests/test_backup.py` (the 49 v0.1.0 baseline tests) unless a decision changes the behaviour they assert.
+- Synthetic fixture hashes are in `fixtures/manifest.json`. Do not change a fixture PDF without deliberately updating its expected hash and evidence. New synthetic samples go in new files (`fixtures/he/`, `fixtures/email/`).
+- Tests use synthetic data and no network. Logs carry exception types, never document text, codes or secrets.
+- Do not commit `.data/`, `.venv/`, `.env.staging`, credentials, actual customer exports, uploads or database backups.
+- Keep the documentation's implemented/simulated/unverified distinction accurate. A failed connector must leave a visible exception and preserve the original.
