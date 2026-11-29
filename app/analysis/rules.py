@@ -142,6 +142,7 @@ RULES: list[Rule] = [
     P(None, 'המוסד לביטוח לאומי', 0, 'issuer of many kinds; not evidence of one'),
 
     # ---- nii_exempt: Bituach Leumi allowances that are exempt from income tax (draft list)
+    P('nii_exempt', 'קצבת נכות כללית', 1.2, 'general disability allowance (btl certificate wording)'),
     P('nii_exempt', 'קצבת נכות', 0.8, 'disability allowance'),
     P('nii_exempt', 'נכות כללית', 0.8, 'general disability allowance (btl)'),
     P('nii_exempt', 'גמלת סיעוד', 0.8, 'long-term care allowance (btl)'),

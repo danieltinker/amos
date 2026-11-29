@@ -97,11 +97,34 @@ def visual_to_logical_ltr(line: str) -> str:
     return _HEBREW_RUN.sub(lambda match: match.group()[::-1], line)
 
 
+_STRONG = re.compile('[A-Za-z' + HEBREW_LETTER[1:-1] + ']')
+
+
+def visual_is_right_to_left(line: str) -> bool:
+    """Base direction of a visual line.
+
+    The first letter in reading order sets the direction. Read right to left that letter is the
+    rightmost one, read left to right the leftmost one. A Hebrew letter at the left edge therefore
+    means right-to-left, Latin at both edges means left-to-right, and the mixed case is decided by
+    which script has more letters.
+    """
+    letters = _STRONG.findall(line)
+    if not letters:
+        return False
+    leftmost_hebrew = bool(_HEBREW.match(letters[0]))
+    rightmost_hebrew = bool(_HEBREW.match(letters[-1]))
+    if leftmost_hebrew:
+        return True
+    if not rightmost_hebrew:
+        return False
+    return is_hebrew_dominant(line)
+
+
 def visual_line_to_logical(line: str) -> str:
     """Convert a line read from the page left to right into logical order."""
     if not _HEBREW.search(line):
         return line
-    if is_hebrew_dominant(line):
+    if visual_is_right_to_left(line):
         return visual_to_logical_rtl(line)
     return visual_to_logical_ltr(line)
 

@@ -98,24 +98,39 @@ def id_check_digit_valid(value: str) -> bool:
     return total % 10 == 0
 
 
-def _nearest_label(text: str, start: int, end: int) -> str | None:
-    """Context of the label closest before the token (same window), else just after it."""
-    window_start = max(0, start - LABEL_WINDOW)
-    before = text[window_start:start]
+def _last_label(segment: str) -> tuple[str | None, int]:
+    """Context of the label that ends last in the segment, and where it ends."""
     best_context = None
     best_position = -1
     for context, regex in _LABEL_REGEX:
-        for match in regex.finditer(before):
+        for match in regex.finditer(segment):
             if match.end() > best_position:
                 best_position = match.end()
                 best_context = context
-    if best_context:
-        return best_context
-    after = text[end:end + 15]
-    for context, regex in _LABEL_REGEX:
-        if regex.search(after):
+    return best_context, best_position
+
+
+def _nearest_label(text: str, start: int, end: int) -> str | None:
+    """Context of the closest label before the token on its line.
+
+    When the token starts its line, a label that ends the previous line counts too (a label cell
+    above its value). Failing both, a label right after the token on the same line counts.
+    """
+    line_start = text.rfind('\n', 0, start) + 1
+    before = text[max(line_start, start - LABEL_WINDOW):start]
+    context, _ = _last_label(before)
+    if context:
+        return context
+    if not before.strip() and line_start > 0:
+        previous_start = text.rfind('\n', 0, line_start - 1) + 1
+        previous_tail = text[max(previous_start, line_start - 1 - 25):line_start - 1]
+        context, position = _last_label(previous_tail)
+        if context and not previous_tail[position:].strip(' :.-'):
             return context
-    return None
+    line_end = text.find('\n', end)
+    after = text[end:min(end + 15, line_end if line_end >= 0 else len(text))]
+    context, _ = _last_label(after)
+    return context
 
 
 def _snippet(text: str, start: int, end: int) -> str:
@@ -127,7 +142,7 @@ def find_identifiers(page_texts: list[str]) -> list[IdentifierHit]:
     hits: dict[tuple[str, int], IdentifierHit] = {}
     order: dict[tuple[str, int], int] = {}
     for page_number, raw_text in enumerate(page_texts, start=1):
-        text = normalize(raw_text)
+        text = '\n'.join(normalize(line) for line in raw_text.split('\n'))
         candidates = []
         for match in _NINE.finditer(text):
             candidates.append((match.start(), match.end(), match.group(1).replace('-', ''), False))
