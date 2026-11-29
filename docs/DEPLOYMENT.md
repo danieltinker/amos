@@ -48,6 +48,10 @@ client sign-in codes.
 
 All commands run on the server, as a normal user that is allowed to use Docker.
 
+For a first trial, [GO_LIVE.md](GO_LIVE.md) does sections 3.1 to 3.6 with one script
+(`deploy/bootstrap.sh`: Docker from Docker's repository, firewall, code, settings, start, readiness).
+The steps below are what it does, for doing them by hand or understanding them.
+
 ### 3.1 Point the name at the server
 
 At your DNS provider, create an **A record** for `tik-staging.example.invalid` with the server's
@@ -69,6 +73,10 @@ git checkout <the release tag or commit you were told to deploy>
 ```
 
 ### 3.3 Write the settings file
+
+The quickest way is `python3 scripts/make_env.py` (run by `deploy/bootstrap.sh` when no file exists):
+it asks for the server name and an e-mail address, fills in fresh random secrets, refuses to
+overwrite an existing file and makes it readable only by you. By hand instead:
 
 ```bash
 cp .env.staging.example .env.staging
@@ -168,16 +176,35 @@ curl -s -o /dev/null -w '%{http_code}\n' https://tik-staging.example.invalid/ope
 
 The sign-in page is reachable from the whole internet. Lockouts are per account **and** network
 address (section 3.8), so a stranger cannot lock staff out, but while the system is on trial it is
-simpler to let only the office reach it. `deploy/Caddyfile` contains two commented blocks; uncomment
-**one** of them and restart Caddy (`tik restart caddy`):
+simpler to let only the office reach it. Caddy already supports this; you switch it on with one
+file **outside the repository**, in `/etc/tik/caddy/` on the server (Caddy reads every `*.caddy` file
+there; `deploy/bootstrap.sh` creates the folder). Use **one** of the two examples:
 
-- **(a) An address allow-list**: put the office's public IP addresses (and any home addresses staff
-  use) after `not remote_ip`. Everyone else gets 403.
-- **(b) A shared trial password** in front of the whole site, user name `office`. Create the hash
-  with `tik exec caddy caddy hash-password` and paste it in place of the placeholder.
+- **(a) Only the office's addresses** (everyone else gets 403):
 
-Both blocks leave `/api/whatsapp/webhook` open, because Meta must reach it. Neither was run in this
-build environment (Caddy was not run at all, section 14). Whether to use one, and which, is the
+  ```bash
+  sudo cp /srv/tik/deploy/caddy-examples/allow-office-ips.caddy.example /etc/tik/caddy/access.caddy
+  sudo nano /etc/tik/caddy/access.caddy      # put the office's public IP addresses after "not remote_ip"
+  tik restart caddy
+  ```
+
+- **(b) One shared trial password** in front of the whole site (user name `office`; the browser asks
+  once, then staff sign in to Tik as usual):
+
+  ```bash
+  tik exec caddy caddy hash-password          # type the password twice; copy the line starting with $2a$
+  sudo cp /srv/tik/deploy/caddy-examples/trial-password.caddy.example /etc/tik/caddy/access.caddy
+  sudo nano /etc/tik/caddy/access.caddy      # paste the hash in place of the placeholder
+  tik restart caddy
+  ```
+
+To lift the restriction: `sudo rm /etc/tik/caddy/access.caddy && tik restart caddy`.
+
+Both leave `/api/whatsapp/webhook` open, because Meta must reach it. Because the file is outside the
+checkout, updates (`git pull`, `deploy/bootstrap.sh`) are not blocked by it. An outside uptime
+monitor pointed at `/api/ready` gets 401/403 while a restriction is on; monitor from an allowed
+address, or with the trial user name and password. CI loads both examples into the real Caddy and
+checks 401, 403, the open webhook and the lifted state. Whether to use one, and which, is the
 office's decision.
 
 ### 3.8 Sign-in lockout
@@ -333,22 +360,24 @@ A backup you have never restored is a hope, not a backup. The drill restores int
 database and folder next to the live ones and checks every hash; the live system is not touched.
 
 ```bash
-B=tik-20260101T021700Z.tar            # the backup file to test
+B=tik-20260101T021700Z.tar            # the backup file to test, in /srv/tik-backups
 tik exec db sh -c 'createdb -U "$POSTGRES_USER" tik_restore_drill'
-tik cp "/srv/tik-backups/$B" "app:/backups/$B"
-tik exec app sh -c 'python /app/scripts/backup.py restore "/backups/$1" \
-    --database-url "postgresql+psycopg://$POSTGRES_USER:$POSTGRES_PASSWORD@db:5432/tik_restore_drill" \
-    --data-dir /backups/restore-drill' sh "$B"
+sudo cat "/srv/tik-backups/$B" | tik run --rm --no-deps -T app sh -c \
+    'cat > /backups/drill.tar && python /app/scripts/backup.py restore /backups/drill.tar --database-url "postgresql+psycopg://$POSTGRES_USER:$POSTGRES_PASSWORD@db:5432/tik_restore_drill" --data-dir /backups/restore-drill; status=$?; rm -f /backups/drill.tar; exit $status'
 ```
 
 (The single quotes matter: the database password is filled in inside the container, so it never
-appears on the server's command line.) It ends with `restore verified: database + N original files`.
-Compare N with the number of documents you expect. Then clean up:
+appears on the server's command line. The backup file is readable only by its owner on the server,
+so it is streamed into the container's `backups` volume for the drill and removed afterwards; the
+original in `/srv/tik-backups` is only read. For a moment the volume needs room for one more copy.) It ends with `restore verified: database + N original files`. Compare N with the number
+of documents you expect. Then clean up:
 
 ```bash
 tik exec db sh -c 'dropdb -U "$POSTGRES_USER" tik_restore_drill'
-tik exec app rm -rf /backups/restore-drill "/backups/$B"
+tik exec app rm -rf /backups/restore-drill
 ```
+
+CI runs exactly these commands against the real stack on every push (job `staging-stack`).
 
 Write down the date and result of each drill.
 
@@ -359,8 +388,8 @@ manager), then, instead of `tik up -d`:
 
 ```bash
 tik up -d db                                   # only the database: empty, freshly created
-tik run --rm --no-deps -v /srv/tik-backups:/restore:ro app \
-    backup restore /restore/tik-20260101T021700Z.tar --data-dir /data
+sudo cat /srv/tik-backups/tik-20260101T021700Z.tar | tik run --rm --no-deps -T app sh -c \
+    'cat > /backups/restore.tar && python /app/scripts/backup.py restore /backups/restore.tar --data-dir /data; status=$?; rm -f /backups/restore.tar; exit $status'
 tik up -d                                       # now the rest
 ```
 
@@ -486,11 +515,11 @@ internet access to most hosts. Be precise about what that means:
 | `/api/ready` free-space check, per-address lockout, one HSTS value | **Verified** in the tests (`test_integration_round2.py`, `test_auth_login.py`). |
 | `app/malware.py` protocol handling (clean, infected, unreachable, size limit, timeout) | **Verified** against a fake clamd in the tests. **Not verified** against a real ClamAV. |
 | `compose.staging.yaml` and `compose.yaml` syntax and variable substitution | **Verified** with `docker compose config` and a throwaway env file. |
-| `deploy/*.sh` | **Verified** with `sh -n` and `shellcheck` 0.11.0 (deployment package); the entrypoint's refusal of an unset `TIK_ENV` was run. |
-| Building the image (`docker build`), starting any container | **Not executed** (no Docker daemon). Package names (`tesseract-ocr-heb`, `tesseract-ocr-osd`, `postgresql-client-17` on Debian trixie) are from documentation, not from a build. CI builds both images. |
-| Caddy configuration, certificate issuance, headers, log filtering, the commented trial allow-list and basic-auth blocks | **Not executed**. Syntax checked against the Caddy documentation only. |
+| `deploy/*.sh` | **Verified** with `sh -n`/`bash -n` and `shellcheck` 0.11.0; the entrypoint's refusal of an unset `TIK_ENV` was run. `deploy/backup-staging.sh` and `deploy/bootstrap.sh` (except Docker install and firewall) run in CI job `staging-stack`. |
+| Building the image, starting the whole stack (PostgreSQL 17, app, worker, Caddy) | **Not executed on the build machine** (no Docker daemon). From the go-live preparation on, the CI job `staging-stack` builds the staging image and runs `deploy/bootstrap.sh`, the smoke test, the backup, the restore drill and the trial restrictions on a GitHub runner on every push. Read that job's result before trusting this row: until it has passed once, the image has never been built. |
+| Caddy configuration, headers, redirect, the trial restriction examples | **CI job `staging-stack`** (Caddy's own local certificate for `tik.localhost`). **A public Let's Encrypt certificate is only proven on the real server**, the first time it starts with a real name. Log filtering is not checked by CI. |
 | Migrations (`app.manage migrate`), `create-admin`, `list-users`, `app.worker`, `/api/ready`, `TIK_ENV=staging` behaviour, `scripts/backup.py` round trip | **Executed after integration, outside containers**: the staging rehearsal ran these commands directly on the build machine against PostgreSQL 16.2 ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4). Not executed inside the image. |
-| Read-only container filesystem, dropped capabilities, private networks in practice | **Not executed**. If a component needs to write somewhere unexpected, its log will say "Read-only file system". |
+| Read-only container filesystem, dropped capabilities, private networks in practice | **CI job `staging-stack`** runs the stack with them (OCR and analysis in the worker included). The firewall part of `deploy/bootstrap.sh` and Docker's installation are skipped on the runner (Docker is preinstalled there) and are first run on the real server. |
 | Real mailbox, real WhatsApp number, real Claude API | **Not executed**, by design. |
 | Copying backups off the server | **Not provided**: the script keeps them on the same host; copying them elsewhere, encrypted, is the operator's job (section 9.1). |
 | A managed platform or Supabase | **Not executed**; section 12 is guidance. |

@@ -18,6 +18,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history: tests/test_auth_admin_tools.py compares the baseline tests with 3fb82a2.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -29,7 +32,7 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -r requirements.txt -r requirements-dev.txt
       - name: Run tests
-        run: python -m pytest -q --junitxml=test-results/sqlite.xml
+        run: python -m pytest -q -rs --junitxml=test-results/sqlite.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -74,7 +77,7 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -r requirements.txt -r requirements-dev.txt
       - name: Run tests
-        run: python -m pytest -q --junitxml=test-results/postgres.xml
+        run: python -m pytest -q -rs --junitxml=test-results/postgres.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -103,7 +106,8 @@ jobs:
         run: |
           sh -n deploy/entrypoint.sh
           sh -n deploy/backup-staging.sh
-          shellcheck deploy/entrypoint.sh deploy/backup-staging.sh
+          bash -n deploy/bootstrap.sh
+          shellcheck deploy/entrypoint.sh deploy/backup-staging.sh deploy/bootstrap.sh
       - name: Validate compose files with placeholder values
         run: |
           cp .env.staging.example .env.staging
@@ -136,3 +140,130 @@ jobs:
           for lang in heb eng osd; do
             echo "$langs" | grep -qx "$lang" || { echo "tesseract data $lang missing" >&2; exit 1; }
           done
+
+  # The real staging stack on the runner: the staging image, PostgreSQL 17, the worker and Caddy
+  # (with its own local certificate for tik.localhost, so the TLS path is exercised too), started
+  # from compose.staging.yaml exactly as on a server, with an env file from scripts/make_env.py.
+  staging-stack:
+    name: Staging stack end to end (Docker Compose)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      # Plain `docker compose` then means the staging stack with its env file, as `tik` in
+      # docs/DEPLOYMENT.md does.
+      COMPOSE_FILE: compose.staging.yaml
+      COMPOSE_ENV_FILES: .env.staging
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write a throwaway env file with scripts/make_env.py
+        # Fresh random secrets on every run; nothing here is a real credential. TIK_SEED=1 adds the
+        # synthetic demo clients so a synthetic document can be filed automatically.
+        run: |
+          python3 scripts/make_env.py --non-interactive --domain tik.localhost \
+            --acme-email ci@example.invalid --set TIK_SEED=1
+          test "$(stat -c %a .env.staging)" = 600
+          echo "127.0.0.1 tik.localhost" | sudo tee -a /etc/hosts
+      - name: deploy/bootstrap.sh (Docker already present; firewall left alone on the runner)
+        # Builds the staging image and starts PostgreSQL, app, worker and Caddy, then waits for
+        # https://tik.localhost/api/ready, exactly as on a server.
+        run: sudo bash deploy/bootstrap.sh --skip-firewall --no-update --dir "$GITHUB_WORKSPACE"
+      - name: Trust Caddy's local certificate authority (tik.localhost gets an internal certificate)
+        run: |
+          for _ in $(seq 1 30); do
+            if docker compose exec -T caddy test -f /data/caddy/pki/authorities/local/root.crt; then break; fi
+            sleep 2
+          done
+          docker compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt > "$RUNNER_TEMP/caddy-root.crt"
+      - name: Create an admin over stdin, sign in, add synthetic Hebrew documents, wait for filing
+        run: |
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::$password"
+          printf '%s\n' "$password" | docker compose exec -T app python -m app.manage create-admin --username ci.admin --display-name "CI admin"
+          printf '%s\n' "$password" | python3 scripts/smoke_staging.py --base-url https://tik.localhost \
+            --cafile "$RUNNER_TEMP/caddy-root.crt" --username ci.admin --password-stdin --wait 240 \
+            --upload fixtures/he/provident-dana-2025.pdf:filed \
+            --upload fixtures/he/provident-dana-2025-scan.pdf:ocr
+      - name: The app itself (not only Caddy) answers 404 for test and docs routes
+        run: docker compose exec -T app python - --base-url http://127.0.0.1:8000 --wait 30 < scripts/smoke_staging.py
+      - name: Caddy redirects to https and sends the security headers
+        run: |
+          code="$(curl -s -o /dev/null -w '%{http_code}' http://tik.localhost/)"
+          test "$code" = 308 || { echo "http answered $code, expected 308" >&2; exit 1; }
+          headers="$(curl -sS -D - -o /dev/null --cacert "$RUNNER_TEMP/caddy-root.crt" https://tik.localhost/)"
+          echo "$headers"
+          echo "$headers" | grep -qi '^strict-transport-security:'
+          echo "$headers" | grep -qi '^content-security-policy:'
+          if echo "$headers" | grep -qi '^server:'; then echo "Server header present" >&2; exit 1; fi
+      - name: Trial access restrictions (deploy/caddy-examples) load and work
+        run: |
+          ca="$RUNNER_TEMP/caddy-root.crt"
+          status() { curl -s -o /dev/null -w '%{http_code}' --cacert "$ca" "$@"; }
+          restart_caddy() {
+            docker compose restart caddy
+            for _ in $(seq 1 30); do
+              [ "$(status https://tik.localhost/api/health)" != 000 ] && return 0
+              sleep 2
+            done
+            docker compose logs --tail 50 caddy
+            return 1
+          }
+          hash="$(docker compose exec -T caddy caddy hash-password --plaintext ci-trial-pass | tr -d '\r')"
+          sed "s|REPLACE-WITH-THE-HASH-FROM-caddy-hash-password|$hash|" \
+            deploy/caddy-examples/trial-password.caddy.example | sudo tee /etc/tik/caddy/access.caddy >/dev/null
+          restart_caddy
+          test "$(status https://tik.localhost/)" = 401
+          test "$(status -u office:ci-trial-pass https://tik.localhost/api/health)" = 200
+          test "$(status https://tik.localhost/api/whatsapp/webhook)" != 401
+          sudo cp deploy/caddy-examples/allow-office-ips.caddy.example /etc/tik/caddy/access.caddy
+          restart_caddy
+          test "$(status https://tik.localhost/)" = 403
+          if curl -s --cacert "$ca" https://tik.localhost/api/whatsapp/webhook | grep -q 'limited to the office'; then
+            echo "the webhook is blocked by the address list" >&2; exit 1
+          fi
+          sudo rm /etc/tik/caddy/access.caddy
+          restart_caddy
+          test "$(status https://tik.localhost/api/health)" = 200
+      - name: Backup with deploy/backup-staging.sh
+        run: |
+          deploy/backup-staging.sh "$RUNNER_TEMP/backups"
+          ls -l "$RUNNER_TEMP/backups"
+          test "$(find "$RUNNER_TEMP/backups" -name 'tik-*.tar' | wc -l)" = 1
+      - name: Restore drill (docs/DEPLOYMENT.md section 9.2) into a new database and folder
+        run: |
+          backup="$(basename "$(find "$RUNNER_TEMP/backups" -name 'tik-*.tar')")"
+          docker compose exec -T db sh -c 'createdb -U "$POSTGRES_USER" tik_restore_drill'
+          # The backup file is readable only by its owner on the host, so it is streamed into the
+          # container's /backups volume (owned by the app user) rather than bind-mounted.
+          docker compose run --rm --no-deps -T app sh -c \
+            'cat > /backups/drill.tar && python /app/scripts/backup.py restore /backups/drill.tar --database-url "postgresql+psycopg://$POSTGRES_USER:$POSTGRES_PASSWORD@db:5432/tik_restore_drill" --data-dir /backups/restore-drill; status=$?; rm -f /backups/drill.tar; exit $status' \
+            < "$RUNNER_TEMP/backups/$backup" | tee "$RUNNER_TEMP/restore.txt"
+          grep -q 'restore verified: database + 2 original files' "$RUNNER_TEMP/restore.txt"
+          docker compose exec -T db sh -c 'dropdb -U "$POSTGRES_USER" tik_restore_drill'
+          docker compose exec -T app rm -rf /backups/restore-drill
+      - name: Run bootstrap again (idempotent; backs the running stack up first)
+        run: |
+          sudo bash deploy/bootstrap.sh --skip-firewall --no-update --dir "$GITHUB_WORKSPACE"
+          sudo find /srv/tik-backups -name 'tik-*.tar' | grep -q .
+      - name: Restart app and worker; the data survives
+        run: |
+          docker compose restart app worker
+          docker compose up -d --no-build --wait --wait-timeout 180
+          python3 scripts/smoke_staging.py --base-url https://tik.localhost --cafile "$RUNNER_TEMP/caddy-root.crt" --wait 180
+      - name: No secret in the logs
+        run: |
+          docker compose logs --no-color > "$RUNNER_TEMP/stack.log" 2>&1
+          for name in TIK_SECRET_KEY POSTGRES_PASSWORD WHATSAPP_VERIFY_TOKEN; do
+            value="$(grep "^$name=" .env.staging | cut -d= -f2)"
+            if grep -qF "$value" "$RUNNER_TEMP/stack.log"; then echo "$name appears in the logs" >&2; exit 1; fi
+          done
+          if grep -q 'Traceback' "$RUNNER_TEMP/stack.log"; then echo "a traceback is in the logs" >&2; exit 1; fi
+      - name: Container state and logs (on failure)
+        if: failure()
+        run: |
+          docker compose ps -a || true
+          docker compose logs --no-color --timestamps --tail 400 || true
+      - name: Stop and remove the stack
+        if: always()
+        run: |
+          docker compose down -v --remove-orphans || true
+          rm -f .env.staging

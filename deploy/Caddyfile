@@ -34,21 +34,24 @@
 		-X-Powered-By
 	}
 
-	# Optional, for the trial period: let only the office in. Uncomment ONE of the two blocks.
-	# The WhatsApp webhook stays reachable for Meta in both.
+	# Optional, for the trial period: let only the office in. Local additions live OUTSIDE the
+	# repository, in /etc/tik/caddy on the server (mounted here as /etc/caddy/site.d), so the
+	# checkout stays clean and updates are not blocked. Copy ONE of the examples from
+	# deploy/caddy-examples/ there as a *.caddy file, edit it, then `tik restart caddy`
+	# (docs/DEPLOYMENT.md section 3.7). With no *.caddy file there, nothing is added.
+	import /etc/caddy/site.d/*.caddy
 	#
-	# (a) An address allow-list (the office's public IP addresses):
+	# For reference, the two examples are (do not uncomment here; use /etc/tik/caddy instead):
+	# (a) deploy/caddy-examples/allow-office-ips.caddy.example
 	# @not_office {
 	# 	not remote_ip 203.0.113.10 198.51.100.0/28
 	# 	not path /api/whatsapp/webhook
 	# }
-	# respond @not_office 403
-	#
-	# (b) A shared trial password in front of the site (create the hash with
-	#     `docker compose exec caddy caddy hash-password`; the user name here is "office"):
+	# respond @not_office "Access is limited to the office during the trial." 403
+	# (b) deploy/caddy-examples/trial-password.caddy.example
 	# @trial not path /api/whatsapp/webhook
 	# basic_auth @trial {
-	# 	office $2a$14$REPLACE-WITH-THE-HASH-FROM-caddy-hash-password
+	# 	office REPLACE-WITH-THE-HASH-FROM-caddy-hash-password
 	# }
 
 	# Defence in depth: in staging the app does not register these at all. If a misconfigured

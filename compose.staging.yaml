@@ -106,6 +106,9 @@ services:
       TIK_PROXY_MAX_BODY: ${TIK_PROXY_MAX_BODY:-28MB}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Server-local additions (trial access restriction, docs/DEPLOYMENT.md section 3.7). Outside
+      # the repository on purpose; Docker creates the folder empty if it does not exist.
+      - /etc/tik/caddy:/etc/caddy/site.d:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
