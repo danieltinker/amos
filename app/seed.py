@@ -24,7 +24,7 @@ def seed(db):
             for kind in kinds:
                 db.add(Requirement(id=f'{key}-{year}-{kind}',case_id=case.id,kind=kind,
                        label=KINDS[kind],owner_identifier=ident,issuer='EMPLOYER-A' if kind=='106' else ''))
-        contact = Contact(id=key+'-contact',phone=number,name=name)
+        contact = Contact(id=key+'-contact',phone=number,name=name,client_id=key)
         db.add(contact)
         db.flush()
         for year in [2025,2024]:

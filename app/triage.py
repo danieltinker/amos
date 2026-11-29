@@ -1,0 +1,272 @@
+"""Staff filing actions on one document (spec §7: assign, unassign, dismiss, reanalyze).
+
+Every action is a compare-and-set on the document version, so two employees acting on
+the same stale view get exactly one success and one `409 conflict`.
+"""
+import time
+
+from fastapi import HTTPException
+from sqlalchemy import select, update
+
+from .contacts import grant_enrolled_contacts
+from .contracts import KINDS
+from .db import Case, Client, Document, Intake, Job, Requirement, audit
+from .filing import Facts, build_suggestion, is_restricted
+from .pipeline import touch_case
+from .senders import resolve_sender
+
+FINAL_STATUSES = ('approved', 'superseded')
+ASSIGNABLE = ('needs_matching', 'restricted', 'review', 'needs_completion', 'dismissed')
+LINKED = ('review', 'needs_completion')
+
+
+def fail(status, code, message):
+    raise HTTPException(status, {'code': code, 'message': message})
+
+
+def load_document(db, document_id) -> Document:
+    doc = db.get(Document, document_id)
+    if not doc:
+        fail(404, 'not_found', 'המסמך לא נמצא')
+    return doc
+
+
+def arrival_case_id(db, doc):
+    """The case a document was uploaded into (portal or case page), if any."""
+    payloads = db.scalars(select(Intake.payload).where(Intake.document_id == doc.id, Intake.status == 'stored'))
+    for payload in payloads:
+        if payload and payload.get('case_id'):
+            return payload['case_id']
+    return None
+
+
+def _claim_version(db, doc, version):
+    """Compare-and-set on the document version; 409 when someone else changed it."""
+    changed = db.execute(update(Document).where(Document.id == doc.id, Document.version == version)
+                         .values(version=Document.version + 1))
+    if not changed.rowcount:
+        db.rollback()
+        fail(409, 'conflict', 'עובדת אחרת עדכנה את המסמך; רעננו')
+    db.refresh(doc)
+
+
+def _free_requirement(db, doc):
+    """Release the requirement this document holds, if it still holds it."""
+    if not doc.requirement_id:
+        return None
+    req = db.get(Requirement, doc.requirement_id)
+    if req and req.document_id == doc.id and req.status in ('received', 'needs_completion'):
+        req.document_id = None
+        req.status = 'missing'
+        req.version += 1
+        touch_case(db, req.case_id)
+    doc.requirement_id = None
+    return req
+
+
+def _find_case(db, client, year, create):
+    case = db.scalar(select(Case).where(Case.client_id == client.id, Case.year == year))
+    if case:
+        if case.closed:
+            fail(409, 'case_closed', 'התיק לשנה זו סגור')
+        return case, False
+    if not create:
+        fail(409, 'no_case', f'אין תיק לשנת {year}')
+    case = Case(client_id=client.id, year=year)
+    db.add(case)
+    db.flush()
+    grant_enrolled_contacts(db, case)
+    return case, True
+
+
+def _pick_requirement(db, case, payload, owner, issuer, doc_id):
+    if payload.requirement_id:
+        req = db.get(Requirement, payload.requirement_id)
+        if not req or req.case_id != case.id:
+            fail(409, 'not_assignable', 'הפריט שנבחר אינו שייך לתיק זה')
+        if req.kind != payload.kind:
+            fail(409, 'not_assignable', 'סוג המסמך אינו תואם לפריט שנבחר')
+        return req, False
+    query = select(Requirement).where(Requirement.case_id == case.id, Requirement.kind == payload.kind,
+                                      Requirement.owner_identifier == owner)
+    reqs = [r for r in db.scalars(query) if not issuer or not r.issuer or r.issuer == issuer]
+    held = [r for r in reqs if r.document_id == doc_id]
+    if held:
+        return held[0], False
+    free = [r for r in reqs if not r.document_id and r.status != 'not_required']
+    if len(free) > 1:
+        fail(409, 'not_assignable', 'יש כמה פריטים מתאימים ברשימה; בחרו פריט')
+    if free:
+        return free[0], False
+    if reqs:
+        return reqs[0], False  # taken or waived: reported by the caller
+    if not payload.create_requirement:
+        fail(409, 'not_assignable', 'המסמך אינו ברשימת החומרים של התיק')
+    req = Requirement(case_id=case.id, kind=payload.kind, label=KINDS[payload.kind],
+                      owner_identifier=owner, issuer=issuer)
+    db.add(req)
+    db.flush()
+    return req, True
+
+
+def _record_correction(doc, payload, owner, issuer, actor):
+    """Keep the observed proposal; add the staff values when they differ from it."""
+    proposal = dict(doc.proposal or {})
+    if not proposal:
+        return
+    staff_values = {'kind': payload.kind, 'year': payload.year, 'owner_identifier': owner, 'issuer': issuer or None}
+    differs = any(proposal.get(k) != v for k, v in staff_values.items() if k != 'issuer' or v)
+    if differs:
+        proposal['staff_correction'] = staff_values | {'by': actor, 'at': time.time()}
+        doc.proposal = proposal
+
+
+def assign(db, document_id, payload, actor):
+    doc = load_document(db, document_id)
+    if doc.status not in ASSIGNABLE:
+        fail(409, 'not_assignable', 'לא ניתן לשייך את המסמך במצבו הנוכחי')
+    if payload.kind not in KINDS:
+        fail(422, 'unknown_kind', 'סוג מסמך לא מוכר')
+    client = db.get(Client, payload.client_id)
+    if not client:
+        fail(404, 'not_found', 'הלקוח לא נמצא')
+    if doc.version != payload.version:
+        fail(409, 'conflict', 'עובדת אחרת עדכנה את המסמך; רעננו')
+    case, case_created = _find_case(db, client, payload.year, payload.create_case)
+    arrival = arrival_case_id(db, doc) if doc.source == 'portal' else None
+    if arrival and arrival != case.id:
+        fail(409, 'cross_case', 'המסמך הגיע מהלקוח לתיק אחר; לא ניתן להעביר אותו לתיק זה')
+    owner = payload.owner_identifier or client.identifier
+    issuer = payload.issuer or ''
+    req, req_created = _pick_requirement(db, case, payload, owner, issuer, doc.id)
+    if req.status == 'not_required':
+        fail(409, 'not_assignable', 'הפריט סומן כלא נדרש')
+    if req.document_id and req.document_id != doc.id:
+        fail(409, 'slot_taken', 'כבר התקבל מסמך לפריט זה')
+    _claim_version(db, doc, payload.version)
+    previous_case = doc.case_id
+    if doc.requirement_id and doc.requirement_id != req.id:
+        _free_requirement(db, doc)
+    taken = db.execute(update(Requirement).where(
+        Requirement.id == req.id, Requirement.version == req.version,
+        (Requirement.document_id.is_(None)) | (Requirement.document_id == doc.id))
+        .values(document_id=doc.id, status='received', version=Requirement.version + 1))
+    if not taken.rowcount:
+        db.rollback()
+        fail(409, 'conflict', 'הפריט ברשימה השתנה; רעננו')
+    _record_correction(doc, payload, owner, issuer, actor)
+    doc.case_id = case.id
+    doc.requirement_id = req.id
+    doc.status = 'review'
+    doc.assigned_by = actor
+    doc.suggestion = {}
+    doc.explanation = ''
+    touch_case(db, case.id)
+    if previous_case and previous_case != case.id:
+        touch_case(db, previous_case)
+    audit(db, actor, 'document_assigned', doc.id, case_id=case.id, requirement_id=req.id,
+          kind=payload.kind, year=payload.year, created_case=case_created, created_requirement=req_created)
+    db.commit()
+    db.refresh(req)
+    return doc, case, req, {'case': case_created, 'requirement': req_created}
+
+
+def unassign(db, document_id, version, actor):
+    doc = load_document(db, document_id)
+    if doc.status not in LINKED or not doc.requirement_id:
+        fail(409, 'not_assignable', 'המסמך אינו משויך לפריט ברשימה')
+    _claim_version(db, doc, version)
+    old_case = doc.case_id
+    _free_requirement(db, doc)
+    doc.case_id = arrival_case_id(db, doc)
+    doc.status = 'needs_matching'
+    doc.assigned_by = ''
+    doc.explanation = 'השיוך בוטל; המסמך מחכה לשיוך'
+    if old_case:
+        touch_case(db, old_case)
+    audit(db, actor, 'document_unassigned', doc.id, case_id=old_case)
+    db.commit()
+    return doc
+
+
+def dismiss(db, document_id, version, reason, actor):
+    doc = load_document(db, document_id)
+    if doc.status in FINAL_STATUSES or doc.status in ('dismissed', 'queued'):
+        fail(409, 'not_assignable', 'לא ניתן לסמן את המסמך כלא רלוונטי במצבו הנוכחי')
+    _claim_version(db, doc, version)
+    _free_requirement(db, doc)
+    doc.status = 'dismissed'
+    doc.explanation = 'סומן כלא רלוונטי: ' + reason
+    if doc.case_id:
+        touch_case(db, doc.case_id)
+    audit(db, actor, 'document_dismissed', doc.id, reason=reason)
+    db.commit()
+    return doc
+
+
+def reanalyze(db, document_id, version, actor):
+    doc = load_document(db, document_id)
+    if doc.status in FINAL_STATUSES or doc.status == 'queued':
+        fail(409, 'not_assignable', 'לא ניתן לקרוא מחדש את המסמך במצבו הנוכחי')
+    _claim_version(db, doc, version)
+    old_case = doc.case_id
+    _free_requirement(db, doc)
+    doc.case_id = arrival_case_id(db, doc)
+    doc.status = 'queued'
+    doc.proposal = {}
+    doc.analysis = {}
+    doc.suggestion = {}
+    doc.assigned_by = ''
+    doc.explanation = ''
+    job = db.scalar(select(Job).where(Job.document_id == doc.id))
+    if job is None:
+        db.add(Job(document_id=doc.id))
+    else:
+        job.status = 'pending'
+        job.attempts = 0
+        job.lease_until = 0
+        job.error = ''
+    for case_id in {old_case, doc.case_id} - {None}:
+        touch_case(db, case_id)
+    audit(db, actor, 'document_reanalysis_requested', doc.id)
+    db.commit()
+    return doc
+
+
+def _stored_facts(doc):
+    """Facts for a fresh suggestion, from the stored proposal and analysis summary (no re-reading)."""
+    proposal = doc.proposal or {}
+    summary = doc.analysis or {}
+    hits = summary.get('identifiers') or []
+    identifiers = [h['value'] for h in hits if h.get('value')]
+    valid = [h['value'] for h in hits if h.get('checksum_valid') and h.get('context') in ('person_id', 'unknown')]
+    owner = proposal.get('owner_identifier')
+    if owner and owner not in identifiers:
+        identifiers.append(owner)
+    return Facts(kind=proposal.get('kind') or summary.get('kind'), year=proposal.get('year') or summary.get('year'),
+                 issuer=proposal.get('issuer') or summary.get('issuer'), identifiers=identifiers,
+                 valid_identifiers=valid)
+
+
+def restore(db, document_id, version, actor, settings):
+    """Undo "not relevant": back to the queue with its suggestion (rebuilt when it had none)."""
+    doc = load_document(db, document_id)
+    if doc.status != 'dismissed':
+        fail(409, 'not_assignable', 'רק מסמך שסומן כלא רלוונטי אפשר להחזיר')
+    _claim_version(db, doc, version)
+    old_case = doc.case_id
+    doc.case_id = arrival_case_id(db, doc)
+    doc.requirement_id = None
+    doc.assigned_by = ''
+    kind = (doc.proposal or {}).get('kind')
+    # The WhatsApp restriction still applies to restored WhatsApp material.
+    doc.status = 'restricted' if is_restricted(doc, kind, settings) else 'needs_matching'
+    doc.explanation = 'הוחזר לטיפול; המסמך מחכה לשיוך'
+    if not doc.suggestion:
+        sender_clients = resolve_sender(db, doc.sender).client_ids if doc.sender else []
+        doc.suggestion = build_suggestion(db, doc, _stored_facts(doc), sender_clients)
+    for case_id in {old_case, doc.case_id} - {None}:
+        touch_case(db, case_id)
+    audit(db, actor, 'document_restored', doc.id)
+    db.commit()
+    return doc

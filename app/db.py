@@ -1,7 +1,13 @@
+import logging
 import time
 import uuid
-from sqlalchemy import create_engine, event, String, Integer, Float, Text, JSON, UniqueConstraint, ForeignKey
+from pathlib import Path
+from sqlalchemy import create_engine, event, inspect, text, String, Integer, Float, JSON, UniqueConstraint, ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+
+logger = logging.getLogger(__name__)
+MIGRATIONS = Path(__file__).resolve().parent.parent / 'migrations'
+BASELINE_REVISION = '0001'
 
 def uid():
     return uuid.uuid4().hex
@@ -36,10 +42,17 @@ class Case(Base):
 
 class Contact(Base):
     __tablename__ = 'contacts'
+    __table_args__ = (UniqueConstraint('email', name='uq_contacts_email'),)
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
-    phone: Mapped[str] = mapped_column(String, unique=True)
+    phone: Mapped[str | None] = mapped_column(String, unique=True, nullable=True)
     name: Mapped[str] = mapped_column(String)
     active: Mapped[bool] = mapped_column(default=True)
+    # Lower-case. A contact may be reachable by phone, by email or both.
+    email: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The client this contact was enrolled for; grants still decide access.
+    client_id: Mapped[str | None] = mapped_column(
+        ForeignKey('clients.id', name='fk_contacts_client_id'), nullable=True)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 class Grant(Base):
     __tablename__ = 'grants'
@@ -62,6 +75,9 @@ class Requirement(Base):
     reason: Mapped[str] = mapped_column(String, default='')
     document_id: Mapped[str | None] = mapped_column(String, nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
+    # v0.2 (0003): the client's pending "I don't have this" text, until staff decide.
+    client_request: Mapped[str] = mapped_column(String, default='')
+    client_request_at: Mapped[float] = mapped_column(Float, default=0)
 
 class Document(Base):
     __tablename__ = 'documents'
@@ -82,6 +98,14 @@ class Document(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     supersedes: Mapped[str | None] = mapped_column(ForeignKey('documents.id'), nullable=True)
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
+    # v0.2: how it arrived, who sent it, what local analysis found (staff only).
+    channel: Mapped[str] = mapped_column(String, default='')
+    entry: Mapped[str] = mapped_column(String, default='direct')
+    sender: Mapped[str] = mapped_column(String, default='')
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    analysis: Mapped[dict] = mapped_column(JSON, default=dict)
+    suggestion: Mapped[dict] = mapped_column(JSON, default=dict)
+    assigned_by: Mapped[str] = mapped_column(String, default='')
 
 class Intake(Base):
     __tablename__ = 'intakes'
@@ -92,6 +116,11 @@ class Intake(Base):
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String, default='received')
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
+    message_id: Mapped[str] = mapped_column(String, default='', index=True)
+    sender: Mapped[str] = mapped_column(String, default='')
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[float] = mapped_column(Float, default=0)
+    error: Mapped[str] = mapped_column(String, default='')
 
 class Job(Base):
     __tablename__ = 'jobs'
@@ -109,6 +138,7 @@ class AuthSession(Base):
     actor_id: Mapped[str] = mapped_column(String)
     csrf: Mapped[str] = mapped_column(String)
     expires_at: Mapped[float] = mapped_column(Float)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 class Challenge(Base):
     __tablename__ = 'challenges'
@@ -154,7 +184,92 @@ class ImportBatch(Base):
     diff: Mapped[dict] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String, default='preview')
 
-def database(settings):
+class StaffUser(Base):
+    __tablename__ = 'staff_users'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    username: Mapped[str] = mapped_column(String, unique=True)
+    display_name: Mapped[str] = mapped_column(String, default='')
+    password_hash: Mapped[str] = mapped_column(String, default='')
+    role: Mapped[str] = mapped_column(String, default='staff')
+    active: Mapped[bool] = mapped_column(default=True)
+    must_change_password: Mapped[bool] = mapped_column(default=False)
+    totp_secret: Mapped[str | None] = mapped_column(String, nullable=True)
+    totp_enabled: Mapped[bool] = mapped_column(default=False)
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[float] = mapped_column(Float, default=0)
+    password_changed_at: Mapped[float] = mapped_column(Float, default=0)
+    last_login_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+class AuthEvent(Base):
+    __tablename__ = 'auth_events'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    key_digest: Mapped[str] = mapped_column(String, index=True)
+    kind: Mapped[str] = mapped_column(String)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time, index=True)
+
+class ConnectorState(Base):
+    __tablename__ = 'connector_state'
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+def _alembic_config(connection=None):
+    from alembic.config import Config
+    config = Config()
+    config.set_main_option('script_location', str(MIGRATIONS))
+    config.attributes['connection'] = connection
+    return config
+
+
+def head_revision() -> str:
+    from alembic.script import ScriptDirectory
+    return ScriptDirectory.from_config(_alembic_config()).get_current_head()
+
+
+def current_revision(connection) -> str | None:
+    from alembic.runtime.migration import MigrationContext
+    return MigrationContext.configure(connection).get_current_revision()
+
+
+def run_migrations(engine, revision='head'):
+    """Bring the schema to `revision`.
+
+    An empty database is upgraded from base. A database made by the v0.1.0 `create_all`
+    (it has `clients` but no `alembic_version`) is stamped `0001` first, then upgraded.
+    """
+    from alembic import command
+    sqlite = engine.dialect.name == 'sqlite'
+    with engine.connect() as connection:
+        if sqlite:
+            # Batch mode recreates tables; foreign keys must be off while it does.
+            connection.exec_driver_sql('PRAGMA foreign_keys=OFF')
+            connection.commit()
+        try:
+            with connection.begin():
+                if engine.dialect.name == 'postgresql':
+                    # Two processes starting together must not migrate at the same time.
+                    connection.execute(text('SELECT pg_advisory_xact_lock(724163)'))
+                tables = set(inspect(connection).get_table_names())
+                config = _alembic_config(connection)
+                if 'clients' in tables and 'alembic_version' not in tables:
+                    logger.info('Legacy v0.1.0 schema found; stamping %s', BASELINE_REVISION)
+                    command.stamp(config, BASELINE_REVISION)
+                command.upgrade(config, revision)
+            if sqlite:
+                problems = connection.exec_driver_sql('PRAGMA foreign_key_check').fetchall()
+                connection.commit()
+                if problems:
+                    raise RuntimeError(f'Foreign key check failed after migration ({len(problems)} rows)')
+        finally:
+            if sqlite:
+                connection.rollback()
+                connection.exec_driver_sql('PRAGMA foreign_keys=ON')
+                connection.commit()
+
+
+def make_engine(settings):
     args = {'check_same_thread': False, 'timeout': 20} if settings.database_url.startswith('sqlite') else {}
     engine = create_engine(settings.database_url, connect_args=args, pool_pre_ping=True)
     if settings.database_url.startswith('sqlite'):
@@ -162,7 +277,13 @@ def database(settings):
         def pragma(connection, _):
             connection.execute('PRAGMA foreign_keys=ON')
             connection.execute('PRAGMA journal_mode=WAL')
-    Base.metadata.create_all(engine)
+    return engine
+
+
+def database(settings, migrate=True):
+    engine = make_engine(settings)
+    if migrate:
+        run_migrations(engine)
     return engine, sessionmaker(engine, expire_on_commit=False)
 
 def audit(db, actor, action, object_id, **details):

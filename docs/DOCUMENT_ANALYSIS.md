@@ -1,0 +1,245 @@
+# Local document analysis
+
+`app/analysis/` reads one file and reports facts about it: the form kind, the tax year, the 9-digit
+numbers it contains and what they are labelled as, the issuer, synthetic fields and the page marker.
+It is pure: bytes in, facts out. It never imports the database, opens no network connection and
+never writes or logs page text. The pipeline (spec §6) decides what the facts mean.
+
+**Status: implemented and tested on synthetic documents only.** Results on the synthetic set below
+are not accuracy on real documents. The rules are drafts and must be validated on authorised real
+samples (with the accountant) before anyone relies on them.
+
+## Interface (spec §5)
+
+```python
+from app.analysis import analyze, analyze_isolated, render_page
+result = analyze(data, mime, filename='', settings=None)          # in this process
+result = analyze_isolated(data, mime, filename='', settings=None) # child process with limits
+png = render_page(data, mime, page=1, max_px=1600)                # preview thumbnail
+```
+
+`settings` may carry `ocr` (`'auto'` or `'off'`) and `ocr_langs` (default `heb+eng`); a missing
+attribute or `None` means the default. `LocalAnalysis.summary()` is what gets stored; `pages` (the
+text) stays in memory for `LocalAnalysis.contains()` and is never persisted.
+
+| Module | Job |
+| --- | --- |
+| `types.py`, `__init__.py` | Verbatim from the spec; shared with other work packages. |
+| `engine.py` | `analyze`, `analyze_isolated`, `render_page`; page loop, OCR budget, isolation. |
+| `reading.py` | PDF text layer from glyph positions, image opening, rendering, OCR with tesseract. |
+| `bidi.py` | Visual / logical Hebrew order: detection and conversion. |
+| `rules.py` | The kind rule table and the scorer. |
+| `facts.py` | Year, identifiers, issuer, synthetic fields, page markers. |
+| `_child.py` | Entry point of the isolated process. |
+
+## How a file is read
+
+1. **Type.** Magic bytes decide (`%PDF-`, PNG, JPEG); a mismatch with the declared type is a warning.
+   Anything else is refused with a warning.
+2. **PDF text layer first.** For each page (at most 50) the engine takes every glyph pdfium reports
+   with its position, groups glyphs into lines by baseline, orders each line left to right and
+   infers spaces from gaps (a wide gap becomes three spaces, which marks a column break). That gives
+   the line as it is *seen*. The line is then turned into logical order (next section). Building
+   lines from positions makes the result the same whether a generator wrote the glyphs in reading
+   order or in visual order.
+3. **OCR.** A page whose text layer has fewer than 25 letters or digits, or whose characters are
+   mostly implausible (broken font mapping), is rendered with pypdfium2 (about 300 dpi, capped at
+   3300 px and 12 MP) and sent to tesseract. JPEG and PNG files go straight to OCR after EXIF
+   orientation is applied. Before reading, the page is converted to grey, enlarged if small,
+   contrast-stretched and deskewed (skew up to 8 degrees, estimated from the row profile of an edge
+   map). If the result contains fewer than three known words, tesseract's orientation detector is
+   asked, and the page is read again turned both ways (it often confuses 90 and 270 degrees); the
+   reading with more known words wins. Images reach tesseract on stdin; no temporary files.
+4. **Facts** are extracted from the logical text of all pages.
+
+### Hebrew order
+
+A PDF draws glyphs left to right, so text taken in drawing order is *visual*: Hebrew words come out
+reversed while numbers and Latin words still read left to right. `bidi.py`:
+
+- decides each line's base direction the way the Unicode rule does: the first letter in reading
+  order sets it. A Hebrew letter at the left edge of a visual line means right-to-left; Latin at both
+  edges means left-to-right; the mixed case goes to the script with more letters;
+- converts a right-to-left line by reversing it, mirroring brackets, and re-reversing every number
+  and Latin run (`120,000.00`, `18%`, `Intel Electronics`);
+- then checks every line for words that still look reversed: a word that starts with a final letter
+  (ך ם ן ף ץ) or ends with its plain form, or the reversed spelling of a frequent office word
+  (`סמה` for `המס`). Lines with no evidence follow the page majority. Such lines are converted back
+  and a warning says how many. This catches scanner PDFs whose invisible text layer was written in
+  the wrong order, and OCR output (which is normally logical and is left alone).
+
+## Kind rules
+
+Rules live in one table in `rules.py`, each with a weight and a comment saying what it is based on.
+Text is normalised (`types.normalize`), Hebrew phrases tolerate an attached prefix (ו ה ב ל מ ש כ),
+optional quote marks and flexible spacing, and must not continue into another Hebrew letter.
+
+Scoring:
+
+- Patterns are tried longest first and each match masks its characters, so `חשבונית מס/קבלה` is a tax
+  invoice and does not also count as a receipt, and `טופס 106 לפנסיונר` is not also a plain 106.
+- Each rule counts once per document. A match in the first eight lines of a page (where titles
+  sit) counts in full; lower down it counts 0.7.
+- Some labels mask without scoring: `מספר זהות` / `מספר תעודת זהות` (on nearly every form, so not
+  evidence of an ID card), `אישור שנתי למס הכנסה` (used by funds and by Bituach Leumi alike),
+  `המוסד לביטוח לאומי` (issues many kinds) and the synthetic banner.
+- `kind` is set when the best kind scores at least **0.9** and no other kind reaches 0.9 and 75% of
+  the best; otherwise `kind=None` with a warning (`ambiguous kind: …` or `kind not recognised`).
+  `kind_score` is the best score divided by 1.5, capped at 1.
+
+Weights: about 1.0–1.2 is a form title, enough on its own; 0.3–0.6 a typical phrase shared with
+other kinds; 0.15 a bare form number (`106`, `857`, `867`), which can never classify a document on its
+own. Bare numbers only count as separate tokens: `1,106.00`, `03-106-1234` and `0501068670` do not
+match. The English synthetic format `Document type: <id>` scores 2.0.
+
+What the rules look for, by kind (all phrases are drafts):
+
+| Kind | Strong evidence | Supporting evidence |
+| --- | --- | --- |
+| `106` | `טופס 106`; `אישור על משכורת וניכוי מס` (gov.il service name) | `ריכוז נתוני שכר`, `שם המעסיק`, `תיק ניכויים`, `הכנסה ממשכורת`, `ריכוז שנתי` |
+| `pension` | `טופס 106 לפנסיונר` / `למקבלי קצבה`; `אישור שנתי על קצבה`; `אישור על תשלום קצבה` | `מקבל הקצבה`, `פנסיונר`, `קצבה חודשית`, `קצבת פרישה`, `תלוש קצבה` |
+| `unemployment` | `אישור שנתי למס הכנסה - אבטלה` (btl.gov.il name); `דמי אבטלה` | `אבטלה` |
+| `reserve_duty` | `אישור על תשלום תגמולי מילואים` (btl.gov.il name); `תגמולי מילואים` | `שירות מילואים`, `מילואים` |
+| `maternity` | `דמי לידה` | `חופשת לידה`, `מענק לידה` |
+| `nii_exempt` | `קצבת נכות כללית` | `קצבת נכות`, `נכות כללית`, `גמלת סיעוד`, `גמלת ניידות`, `קצבת ילדים`, `גמלת שאירים` |
+| `disabled_child` | `ילד נטול יכולת`, `גמלת ילד נכה` | `נטול יכולת`, `ילד נכה` |
+| `retirement` | `טופס 161` / `161א` / `161ד` | `הודעה על פרישה`, `פרישה מעבודה`, `מענק(י) פרישה`, `פיצויי פיטורים`, `קיבוע זכויות` |
+| `857` | `טופס 857` | `ניכוי מס הכנסה מתשלומים`, `מתשלומים המחייבים ניכוי מס במקור`, `טופס 806` (same title on gov.il) |
+| `867` | `טופס 867` / `אישור 867` | `רווחי הון`, `דיבידנד`, `ריבית`, `ניירות ערך`, `שם הבנק` |
+| `rent_income` | `הכנסות משכר דירה`, `הכנסה משכירות`, `הסכם/חוזה שכירות` | `דמי שכירות`, `שכר דירה`, `המשכיר`, `השוכר` |
+| `provident` | `אישור שנתי על הפקדות`; `אישור על הפקדות` | `קופת גמל`, `קרן השתלמות`, `קרן פנסיה`, `הפקדות`, `סעיף 47`, `סעיף 45א`, `עמית`, `החברה המנהלת`, `דוח שנתי לעמית` |
+| `life_insurance` | `ביטוח חיים`, `אובדן כושר עבודה` | `ביטוח ריסק`, `פרמיה` |
+| `id` | (no single phrase is enough) | `רשות האוכלוסין`, `משרד הפנים`, `תעודת זהות`, `שם האב`, `שם האם`, `מקום הלידה`, `identity card` |
+| `vehicle_license` | `רישיון רכב` | `משרד התחבורה`, `תוקף הרישיון`, `שנת ייצור` |
+| `mandatory_insurance` | `תעודת ביטוח חובה`, `ביטוח חובה` | — |
+| `comprehensive_insurance` | `ביטוח (רכב) מקיף` | `צד ג` |
+| `arnona` | `חשבון ארנונה`, `הודעת תשלום ארנונה`, `ארנונה` | `שטח לחיוב`, `מספר נכס` |
+| `business_insurance` | `ביטוח בית עסק`, `ביטוח עסק` | `אחריות מקצועית` |
+| `tax_invoice` | `חשבונית מס/קבלה`, `חשבונית מס`, `tax invoice` | `לפני מע"מ`, `מע"מ` |
+| `receipt` | `קבלה מספר` / `קבלה מס'` | `קבלה`, `receipt`, `התקבל מאת`, `אמצעי תשלום` |
+| `pnl` | `דוח רווח והפסד` | `רווח והפסד`, `רווח גולמי` |
+| `other` | never assigned by the analyzer | |
+
+A car-insurance policy that names both `ביטוח חובה` and `ביטוח מקיף` is deliberately left
+ambiguous: staff decide.
+
+## Other facts
+
+- **Year.** First, explicit phrases: `שנת המס`, `לשנת המס`, `לשנת`, `בשנת המס`, `Tax year:` followed
+  by a year. Several different explicit years with equal counts give `None` and a warning. Otherwise
+  the most frequent plausible year (2000 to next year) if it appears at least twice as often as the
+  next; otherwise `None`. Years inside amounts or longer numbers are ignored. A year only in the file
+  name is used when the text has none, with `year_evidence` starting `file name only` and a warning.
+- **Identifiers.** Every 9-digit token, `12345678-9` written with a separated check digit, and an
+  8-digit token right after an ID label (zero-padded). Numbers inside amounts (`123456789.00`) or
+  longer numbers are not tokens. The context comes from the nearest label before the token on the
+  same line (or ending the previous line when the value starts its line, or just after it):
+  `person_id` (`ת.ז`, `תעודת זהות`, `מספר זהות`, `Owner test identifier`, `ID`), `deductions_file`
+  (`תיק ניכויים`), `company` (`ח.פ`, `עוסק מורשה`, `ע.מ`, `ע"ר`, `מספר עוסק`), else `unknown`. A
+  number starting with 0 right after a phone label (`טלפון`, `טל'`, `נייד`, `פקס`) is dropped as a
+  phone number. The Israeli check digit is computed into `checksum_valid`; a token is **never**
+  dropped for failing it (the seeded synthetic ids fail on purpose).
+- **Issuer.** Only after a label: `שם המעסיק`, `שם הקופה`, `שם הקרן`, `(שם) החברה המנהלת`,
+  `שם הבנק`, `שם המשלם`, `שם המבטח`, `חברת הביטוח`, `שם המנפיק`, `שם העוסק`, `שם הרשות`, `Issuer:`,
+  `Employer:`, and `המעסיק:` / `הבנק:` / `המשלם:` / `המבטח:` with a colon. The value runs to the end of
+  the line, a column gap, the next label or a long number. The English fixtures' placeholder
+  `TEST PROVIDER` means "no issuer" and is reported as `None`, as in their oracle.
+- **Fields.** Only the synthetic format `Source field 158: 120000.00`. No amounts are guessed from
+  real layouts; that is the external extractor's job after the gate (§6.2).
+- **Declared pages.** `עמוד 1 מתוך 3`, `דף 1 מתוך 3`, `Page 1 of 3`. Disagreeing markers give the
+  largest and a warning; a marker that differs from the file's page count adds a warning.
+
+## Bounds and limits
+
+| Bound | Value | Where |
+| --- | --- | --- |
+| Pages whose text layer is read | 50 (warning beyond) | `reading.MAX_TEXT_PAGES` |
+| Pages sent to OCR per document | 15 (warning lists the rest) | `reading.MAX_OCR_PAGES` |
+| One tesseract run | 40 s | `reading.OCR_PAGE_TIMEOUT` |
+| OCR per document | 100 s | `reading.OCR_TOTAL_SECONDS` |
+| Image size | 30 MP, refused before decoding | `reading.IMAGE_PIXEL_CAP` |
+| Render for OCR | 3300 px long side, 12 MP | `reading.RENDER_*` |
+| Isolated process | 150 s wall clock, 150 s CPU, 2 GiB address space, 64 MiB file writes, no core dumps | `engine.IsolationLimits` |
+
+`analyze_isolated` starts `python -I` with a minimal environment (no API keys or secrets), applies the
+limits in the child before reading any byte, passes the file on stdin and reads JSON from stdout. A
+timeout, crash or limit hit returns a `LocalAnalysis` whose only content is a warning. tesseract
+inherits the memory and CPU limits and runs with `OMP_THREAD_LIMIT=1`. The limits are module
+constants, not settings (the spec keeps all settings in `app/config.py`); tests replace
+`engine.LIMITS`.
+
+Hostile input never raises: corrupt or truncated PDFs, broken images, unsupported types, a PDF with
+1,200 pages, a PNG header claiming 60,000 × 60,000 pixels, a 14,000-point page and an analysis that
+exceeds the time limit are all tested.
+
+## Measured results on the synthetic set
+
+Machine: 2 vCPU Linux container, tesseract 5.3.4 with the stock `heb` model (the 0.9 MB "fast"
+model), pypdfium2 5.15.2. `fixtures/he/` holds 23 files, `expected.json` lists what each must yield.
+
+| Group | Files | Kind right | Year right | Expected IDs found | Time per file |
+| --- | --- | --- | --- | --- | --- |
+| Text PDFs (reading order, visual order, reversed scanner layer) | 18 | 18 | 18 | 18 | 0.01–0.1 s |
+| OCR: scans (JPEG, PNG, image-only PDF), phone photo, signature image | 5 | 5 | 5 | 5 | 0.2–0.9 s |
+| English fixtures `fixtures/*.pdf` (against `manifest.json`) | 9 | 9 | 9 | 9 (and issuer, pages, fields) | ≈0.01 s |
+
+"Kind right" includes the three files that must stay unclassified (flyer, e-mail signature,
+ambiguous car insurance).
+
+A wider OCR sweep, not committed as fixtures: each of the 16 single-orientation text PDFs rendered
+to a JPEG and degraded.
+
+| Degradation | Kind | Year | IDs | s / page |
+| --- | --- | --- | --- | --- |
+| 200 dpi, JPEG q85 | 16/16 | 16/16 | 16/16 | 0.5 |
+| 150 dpi, JPEG q60 | 16/16 | 16/16 | 16/16 | 0.5 |
+| 100 dpi, blur and noise | 16/16 | 16/16 | 16/16 | 0.7 |
+| 72 dpi, JPEG q50 | 16/16 | 16/16 | 16/16 | 0.4 |
+| 200 dpi, tilted 5°, noise | 16/16 | 16/16 | 16/16 | 1.8 |
+| 200 dpi, turned 90° | 16/16 | 16/16 | 16/16 | 2.2 |
+| 200 dpi, turned 180° | 16/16 | 16/16 | 16/16 | 2.1 |
+| 200 dpi, turned 270° | 15/16 | 16/16 | 16/16 | 0.6 |
+
+The isolated runner adds about 0.15 s per file (process start). With OCR off, image-only files give
+no text and a warning.
+
+**These numbers say the code paths work on clean, invented layouts set in one font. They are not
+accuracy on real documents.** Real forms have tables, small print, logos, stamps, handwriting, faint
+fax copies, multi-column layouts and wording these rules have never seen.
+
+## Known weak spots
+
+- **Real layouts are untested.** Payroll-system 106 printouts (Hilan, Malam, Michpal …) put labels
+  and values in table cells; if a label and its value fall on different lines or columns, the
+  identifier context becomes `unknown` and the issuer is not found. The owner match in the pipeline
+  only needs the number, so this mostly affects suggestions.
+- **Pension payers' 106** without the words `פנסיונר` / `קצבה` near the title is classified as `106`.
+  With `קצבה` phrases but no `טופס 106 לפנסיונר` title it can come out ambiguous.
+- **Bituach Leumi certificates** vary by benefit; titles other than the btl.gov.il names above, and
+  the exact list of tax-exempt allowances (`nii_exempt`), need the accountant's review.
+- **857 vs 806**: gov.il gives form 806 the title this code treats as 857. Whether the office files 806
+  as 857 must be confirmed.
+- **Provident vs pension vs life insurance**: combined annual statements from insurance companies
+  (savings + life cover + disability) mention all three and will often be ambiguous.
+- **Identity cards** photographed by phone: the card's small print and security pattern OCR poorly;
+  expect `kind=None` more often than not. The biometric card's layout was not modelled.
+- **Receipts and invoices** from small businesses are often photos of thermal paper; OCR quality is
+  the limit. `קבלה` alone (0.6) does not classify; it needs a number (`קבלה מספר`) or a second
+  receipt phrase such as `התקבל מאת`.
+- **9-digit numbers that are not IDs** (policy, account, licence numbers) are reported with context
+  `unknown`. Only the pipeline's intersection with the client list gives them meaning; a `new_client`
+  suggestion should require `person_id` context as well as a valid check digit.
+- **Mixed-direction lines** that start with Latin inside a Hebrew document can come out with the
+  Hebrew and Latin parts swapped when the Hebrew has fewer letters than the Latin.
+- **OCR model.** The stock `heb` model is the fast one. `tessdata_best` may read small print better
+  at a cost in speed; untested.
+
+## Regenerating the samples
+
+```
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python scripts/generate_he_fixtures.py
+```
+
+The generator uses reportlab with DejaVu Sans (Hebrew glyphs) and python-bidi for the visual order
+of the drawn lines; neither is a runtime dependency.

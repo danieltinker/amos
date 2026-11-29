@@ -1,0 +1,27 @@
+"""Client-list import: preview, then explicit apply (v0.1.0 endpoints, moved)."""
+from fastapi import APIRouter, HTTPException, Request, UploadFile, File, Form
+
+from ..db import ImportBatch
+from ..security import staff
+from .. import importer
+from .deps import auth, factory_of
+
+router = APIRouter()
+
+
+@router.post('/api/imports/preview')
+async def import_preview(request:Request,file:UploadFile=File(...),year:int=Form(2025)):
+    with factory_of(request)() as db:
+        a=auth(request,db);staff(a)
+        if not 2020<=year<=2100: raise HTTPException(422,'שנה לא תקינה')
+        batch=importer.preview(db,await file.read(5*1024*1024+1),file.filename or '',year)
+        return {'id':batch.id,'diff':batch.diff,'status':batch.status}
+
+
+@router.post('/api/imports/{batch_id}/apply')
+def import_apply(batch_id:str,request:Request):
+    with factory_of(request)() as db:
+        a=auth(request,db);staff(a);batch=db.get(ImportBatch,batch_id)
+        if not batch: raise HTTPException(404,'ייבוא לא נמצא')
+        batch=importer.apply(db,batch,a.actor_id)
+        return {'id':batch.id,'status':batch.status,'absent_clients_deleted':False}
