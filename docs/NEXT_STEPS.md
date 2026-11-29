@@ -37,6 +37,7 @@ Nothing below has been done. Each needs a named person, a date and a written res
 
 ### Priority 1 — needed for the gates above
 
+- **Approval uses the old exact issuer comparison.** Filing accepts a line whose issuer text appears in the document, but approval (`_contradicts` in `app/api/documents.py`) still compares the issuer exactly, so the seeded-case sample `106-maya-2025-employer-a.pdf` is filed automatically and then refused at approval unless a reason is given (found in the final rehearsal, [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4). Use `filing.issuer_compatible` there, with a test that approves the sample.
 - **Re-verification of the final commit.** The independent verification ran on `c8931b3`; the fix rounds have their own tests but have not been re-verified independently.
 - **The office UI for the round-2 backend features.** At `cc4fb7c` the UI does not yet use `filed_reasons`, `identity_warning` and the override on assign, `candidates`, `slot_taken` with replace/new line, `reopen`, `duplicate_of`, `explanation_code`, problem `reason_text` and acknowledge. Until it does, these exist only in the API. (A UI round is in progress.)
 - **Real-sample evaluation harness.** A way to run the analyzer over an authorised folder outside the repository and produce a per-type table (kind, year, identifiers, issuer) without storing page text or committing samples.
