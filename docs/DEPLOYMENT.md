@@ -416,7 +416,11 @@ one in a log, treat it as a security incident (rotate the secret, tell the offic
 What the stack does about it: the app's own access log is off; Caddy's log removes the WhatsApp
 verify token and challenge from addresses and drops the signature header, and Caddy redacts cookies
 and authorization headers by default; the application is written not to log secrets or document
-text. Do not turn on debug logging on a system with real documents. When sharing a log excerpt,
+text. An unexpected error reaches the user as a Hebrew message with a short request id, and the log
+gets one line, `Request <id> failed (<ExceptionType>)`, without a traceback or values; database
+errors are created without bound values (`hide_parameters`). PostgreSQL's own error text can quote a
+row, so outside the test environment tracebacks are not written at all. Do not turn on debug logging
+on a system with real documents. When sharing a log excerpt,
 read it first.
 
 ## 12. Managed platforms instead of your own server

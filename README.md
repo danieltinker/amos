@@ -44,7 +44,7 @@ These were not run, or were run only against simulations:
 - **No container was built or started**, and Caddy was not run: the build environment had no Docker daemon. The staging rehearsal ran the same commands directly on the machine with PostgreSQL 16.2 (the stack uses 17).
 - **No real mailbox, WhatsApp account, SMTP server, ClamAV or Anthropic API** was used. Each was tested against a simulated server or a mock transport.
 - **No real client document** was read. The analyzer's results on the synthetic set say the code paths work; they are not accuracy on real forms. The rules and the catalog wording are drafts for the accountant to review.
-- **Independent verification is still in progress.** Two passes (`c8931b3`, `a0670c5`) found issues that were fixed in four rounds with tests; the third pass on the release candidate `2c01d0c` is pending ([test report](docs/TEST_REPORT_v0_2.md) §8).
+- **Independent verification.** Three passes (`c8931b3`, `a0670c5`, `2c01d0c`) found issues that were fixed in five rounds with tests. The third pass judged the system fit for a protected staging trial with test documents and not yet for real client documents; the last round (`4dd2e0f`) was checked by tests only, not by the verifier ([test report](docs/TEST_REPORT_v0_2.md) §8).
 - **No device testing** with the four employees or with clients on their phones; the UI was walked through in headless Chrome only.
 - Microsoft 365 mailboxes cannot be connected (no OAuth). HEIC photos, multi-document PDFs and joining several photos into one document are not supported.
 - No income/expense posting, tax calculation, official 1301/DAT/VAT output, submission or payment. The Liram part is a simulator.

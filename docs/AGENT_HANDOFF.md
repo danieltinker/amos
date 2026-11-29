@@ -1,6 +1,6 @@
 # Full handoff for an agent with no previous context
 
-Handoff updated 29 November 2026 for application release **0.2.0**, including the four fix rounds that followed two independent verifications (release candidate `2c01d0c`). The 0.1.0 baseline was implemented and originally tested on 11 November 2026; 0.2.0 was built on 29 November 2026 against [plan/V0_2_SPEC.md](plan/V0_2_SPEC.md). Read this document as an engineering handoff, not a production-readiness certificate.
+Handoff updated 29 November 2026 for application release **0.2.0**, including the five fix rounds that followed three independent verifications (final commit `4dd2e0f`). The 0.1.0 baseline was implemented and originally tested on 11 November 2026; 0.2.0 was built on 29 November 2026 against [plan/V0_2_SPEC.md](plan/V0_2_SPEC.md). Read this document as an engineering handoff, not a production-readiness certificate.
 
 ## 1. What we are building and why
 
@@ -52,7 +52,7 @@ Evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) (tests, rehearsal, wal
 | Client portal | Baseline tests; portal walkthrough at 390 px in `test` | Real SMTP delivery (staging portal is off without it); email-only contacts cannot request a code; device and accessibility tests |
 | Upload, storage, malware hook | Tests for every channel; scan before parsing; size limits incl. chunked bodies | Real ClamAV; managed object storage; HEIC; mixed-document splitting; preview not isolated |
 | Local analysis | `test_analysis_*` (207); 23/23 synthetic Hebrew samples; e2e tests with the real engine | **No real document read**; rules and catalog wording unreviewed by the accountant |
-| Filing and suggestions | `test_intake_pipeline.py`, `test_triage_*`, `test_e2e_upload.py`, `test_integration_fixround.py`, `test_integration_round2.py`, `test_integration_round3.py`, `test_integration_round4.py` (identity evidence and overrides, issuer rule, replace, reopen, copies, moves, client visibility); UI walked through these flows against the real backend (UI report, final check) | Calibration on real samples; the accountant's view of which suggestions are safe; the third independent verification |
+| Filing and suggestions | `test_intake_pipeline.py`, `test_triage_*`, `test_e2e_upload.py`, `test_integration_fixround.py`, `test_integration_round2.py`, `test_integration_round3.py`, `test_integration_round4.py` (identity evidence and overrides, issuer rule, replace, reopen, copies, moves, client visibility); UI walked through these flows against the real backend (UI report, final check) | Calibration on real samples; the accountant's view of which suggestions are safe; fix round 5 has not been independently verified |
 | External reader (Claude) | Gate tests (`test_e2e_gate.py`) over every channel; adapter over a mock transport | Any real call; provider terms; accuracy |
 | Email intake | 113 email tests; simulated IMAP; `.eml` upload in the walkthrough | Any real mailbox or provider; Microsoft 365 (no OAuth) |
 | WhatsApp intake | 79 WhatsApp tests over `httpx.MockTransport` | Any Meta account: handshake, signature, Graph, media host, 7-day media window |
@@ -74,7 +74,7 @@ The 0.1.0 test report is [TEST_REPORT.md](TEST_REPORT.md) and the repository-imp
 | `app/main.py` | App factory: settings, runtime (migrates to head), seed, bootstrap admin, optional in-process worker thread, body-size limit, security headers, routers, static UI |
 | `app/api/` | Routers: `auth` (portal code, staff sign-in, password, authenticator), `staff` (user admin), `cases`, `clients`, `documents` (detail, preview, review, triage), `intake` (add documents, inbox), `email` (`.eml` upload), `whatsapp` (webhook), `health` (health, ready, config, capabilities, catalog), `connections`, `history`, `imports`, `packets`, `testing` (test only); `deps.py`, `serializers.py` |
 | `app/db.py` | SQLAlchemy models, `run_migrations`, engine and session factory, audit helper |
-| `migrations/` | Alembic: `0001_baseline` (the 0.1.0 schema), `0002_v0_2`, `0003_client_request`, `0004_totp_last_step`, `0005_round2` (`documents.explanation_code`, `intakes.acknowledged_at`) |
+| `migrations/` | Alembic: `0001_baseline` (the 0.1.0 schema), `0002_v0_2`, `0003_client_request`, `0004_totp_last_step`, `0005_round2` (`documents.explanation_code`, `intakes.acknowledged_at`), `0006_requirement_occurrence` (`requirements.occurrence`; the line key becomes `case_id, kind, owner_identifier, issuer, occurrence`) |
 | `app/pipeline.py` | `ingest()` (scan, inspect, store, rows) and `process_job()` (fixture, local analysis, owner, gate, external call, filing or suggestion, audit) |
 | `app/filing.py` | Scope table, owner resolution, restricted rule, issuer rule, slot finding, suggestions |
 | `app/routing.py` | The pre-extraction gate `decide_route` |
@@ -95,7 +95,7 @@ The 0.1.0 test report is [TEST_REPORT.md](TEST_REPORT.md) and the repository-imp
 | `frontend/` | React/TypeScript UI: `src/api.ts` (only server calls), `src/pages/`, `src/components/`, `src/lib/`, `src/styles/`; `src/mock/` is linked only by `npm run build:mock` |
 | `dist/` | Built UI, tracked for the quickstart |
 | `fixtures/` | English hash-pinned PDFs (`manifest.json`), `he/` (23 synthetic Hebrew samples, `expected.json`), `email/` (six `.eml` samples) |
-| `tests/` | 936 tests; `conftest.py` selects PostgreSQL with `TIK_TEST_POSTGRES=1`; `e2e_support.py` |
+| `tests/` | 946 tests; `conftest.py` selects PostgreSQL with `TIK_TEST_POSTGRES=1`; `e2e_support.py` |
 | `Dockerfile`, `compose.yaml`, `compose.staging.yaml`, `deploy/`, `.env.staging.example`, `.github/workflows/ci.yml` | Deployment package ([DEPLOYMENT.md](DEPLOYMENT.md)) |
 | `scripts/` | `start_test.py`, `dev.py`, `backup.py` (PostgreSQL), `backup_test.py` (SQLite), fixture generators, `build.mjs` |
 | `docs/openapi.json` | API snapshot generated from the test-environment app (includes `/api/test/*`) |
@@ -194,6 +194,14 @@ For a real staff user, `security.session_for` enforces, after the CSRF check: `m
 - **WhatsApp**: the webhook stores one row per message (`awaiting_media`) and answers 200; the worker claims one row at a time with a 5-minute lease; retries after 30 s, 2 min, 10 min and 1 h, then `failed` after the fifth attempt; unsupported type, oversize, invalid file, scanner detection and media gone fail at once; a rejected token pauses all downloads for 15 minutes. Meta's media page gives a webhook media id a **7-day** download window. [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md).
 - **Problems** (failed or empty intakes of the last 14 days) carry a `reason` code and a Hebrew `reason_text`; staff clear one with `POST /api/intake/{id}/acknowledge`. The channel cards count, for email and WhatsApp alike: documents that arrived through the channel by any entry today and this week, the channel's documents still waiting (plus, for WhatsApp, files still to download), and open problems.
 
+### Errors and logs
+
+An outermost middleware (`main.ServerErrors`) turns any unexpected exception into `500 {"detail": {"code": "server_error", "message": <Hebrew>, "request_id": <8 hex>}}` and logs only `Request <id> failed (<ExceptionType>)`; nothing reaches uvicorn's traceback printer. The database engine is created with `hide_parameters=True`, so SQLAlchemy error messages carry no bound values. PostgreSQL's own error text (its DETAIL line) still quotes the failing row, which `hide_parameters` cannot remove, so tracebacks are written at DEBUG only in the test environment (`config.debug_tracebacks()`); the application never logs those messages elsewhere.
+
+### Several lines of one kind from one issuer
+
+A line is identified by `(case_id, kind, owner_identifier, issuer, occurrence)`. `assign` with `new_line: true` takes the next `occurrence`, and the label shows it from 2 on (`אישור בנק 867 (2)`): two accounts at one bank, or two employers with one name. Copying a case to a new year keeps every line and its occurrence.
+
 ### Previews and readiness
 
 `GET /api/documents/{id}/preview` renders the page in the same isolated child process as the analysis when `TIK_ANALYSIS_ISOLATION=process` (the staging default), with a 30 s limit (`504 preview_timeout`, `422 preview_failed`); the test environment renders inline. `/api/ready` also fails when the data directory has less than `TIK_MIN_FREE_MB` free (default 1024), and below that limit uploads are refused with `507 storage_full`. Nothing alerts by itself.
@@ -230,7 +238,7 @@ After acceptance, use [the Hebrew Liram scope](LIRAM_CUSTOM_INTERFACE_SOW_HE.md)
 
 | Owner | Decision/input |
 | --- | --- |
-| Office | Whether one joint document (a joint bank 867) should be filed for both clients; whether the site is restricted to office addresses or a trial password during the trial; where backups are copied off the server and for how long they are kept; whether and how the office asks clients for missing documents beyond copying a message; who may write identity overrides and how they are reviewed; which channels and documents go into staging; verified contacts and viewing grants; spouse/representative relationships; who approves; whether dismissal reasons may be visible to clients |
+| Office | Whether one joint document (a joint bank 867) should be filed for both clients; whether the site is restricted to office addresses or a trial password during the trial; where backups are copied off the server and for how long they are kept; whether and how the office asks clients for missing documents beyond copying a message; who may write identity overrides and how they are reviewed; the portal visibility policy (who may see what, and whether an identity override should change it); which channels and documents go into staging; verified contacts and viewing grants; spouse/representative relationships; who approves; whether dismissal reasons may be visible to clients |
 | Accountant | Catalog wording and hints; the analyzer rules on authorised real samples (106 layouts, pension 106, 806 vs 857, Bituach Leumi titles, combined insurance statements); which suggestions are safe; tax-year mappings; books-readiness criteria |
 | Product/client | Definition and provenance of annual profit, license meaning, acceptance measurements, correction workflows |
 | IT | The staging host and its location; DNS and TLS; restore targets and the drill; who reads certificate mail and logs; whether `/api/ready` stays public |

@@ -48,8 +48,8 @@ Successful reading of these samples proves the code paths, not accuracy on real 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
-.venv/bin/python -m pytest -q                       # SQLite: 929 passed, 7 skipped (at 2c01d0c)
-TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: 934 passed, 2 skipped (at 2c01d0c)
+.venv/bin/python -m pytest -q                       # SQLite: 939 passed, 7 skipped (at 4dd2e0f)
+TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: 944 passed, 2 skipped (at 4dd2e0f)
 npm ci
 npm run typecheck
 npm run build
@@ -81,7 +81,7 @@ This runs what the container entrypoint runs, directly on a machine, against a l
 3. Schema and first admin:
 
    ```bash
-   .venv/bin/python -m app.manage migrate          # Database schema at revision 0005 (head 0005).
+   .venv/bin/python -m app.manage migrate          # Database schema at revision 0006 (head 0006).
    printf '%s\n' "$ADMIN_PASSWORD" | .venv/bin/python -m app.manage create-admin --username admin.one --display-name "Admin One"
    .venv/bin/python -m app.manage list-users
    ```
@@ -181,7 +181,7 @@ Size limits: a request body may be at most `max(TIK_MAX_UPLOAD_MB, TIK_EMAIL_MAX
 
 | Command | What it does |
 | --- | --- |
-| `python -m app.manage migrate` | Applies migrations to the head (`0005`), stamping a 0.1.0 database first; creates the bootstrap admin when configured. Idempotent. The web app also migrates at startup; the worker never does |
+| `python -m app.manage migrate` | Applies migrations to the head (`0006`), stamping a 0.1.0 database first; creates the bootstrap admin when configured. Idempotent. The web app also migrates at startup; the worker never does |
 | `python -m app.manage seed-demo` | Adds the synthetic demo clients to an empty database |
 | `python -m app.manage create-admin --username NAME [--display-name TEXT]` | Creates an admin; the password is prompted twice on a terminal or read from the first line of stdin. There is no `--password` option. Does not force a password change |
 | `python -m app.manage reset-password --username NAME [--reset-mfa]` | Sets a new password (the user must change it at sign-in), ends sessions, clears lockout; optionally removes the authenticator |
@@ -247,6 +247,7 @@ Backup refuses an existing output; restore refuses an existing directory; both c
 | Packet preparation returns 409 | Resolve missing/unapproved requirements or extra documents; do not bypass the gate |
 | Approval returns 409 | State/version changed or identity/completeness conflicts; reload and review |
 | Simulator shows unknown outcome | Reconcile the same operation by read-back; do not create another packet merely to retry |
+| `500` with `code: server_error` and a `request_id` | An unexpected error. The log line `Request <id> failed (<ExceptionType>)` with the same id names the exception type; the log never holds values. Report the id and the type |
 | Upload refused 503 with a scanner message | `TIK_CLAMAV_HOST` is set but ClamAV is unreachable; uploads fail closed outside `test` |
 
 No public deployment, real office connection or automatic supplier contact is part of this runbook.
