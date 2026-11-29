@@ -1,6 +1,6 @@
 # Test evidence — release 0.2.0
 
-29 November 2026, final state `cc4fb7c` (the release plus two fix rounds after an independent verification, section 8). Scope: the independent application with synthetic clients and documents, in the `test` environment and in a `staging` rehearsal without containers. No office database, customer mailbox, WhatsApp number, SMS or SMTP service, Claude account, ClamAV daemon or Liram installation was connected. The 0.1.0 record is [TEST_REPORT.md](TEST_REPORT.md); it is kept unchanged as history.
+29 November 2026, release candidate `2c01d0c` (the release plus four fix rounds and three UI rounds after two independent verifications, section 8). Scope: the independent application with synthetic clients and documents, in the `test` environment and in a `staging` rehearsal without containers. No office database, customer mailbox, WhatsApp number, SMS or SMTP service, Claude account, ClamAV daemon or Liram installation was connected. The 0.1.0 record is [TEST_REPORT.md](TEST_REPORT.md); it is kept unchanged as history.
 
 Every claim below names the test, the rehearsal step or the report it comes from. "Not run" means not run.
 
@@ -36,11 +36,17 @@ npm ci && npm run typecheck && npm run build
 | PostgreSQL 16.2, by the integrator after fix round 1 | `8dc6f80` | 852 passed, 2 skipped |
 | SQLite, by the integrator after fix round 2 | `cc4fb7c` | 897 passed, 7 skipped |
 | PostgreSQL 16.2, by the integrator after fix round 2 | `cc4fb7c` | 902 passed, 2 skipped |
-| **SQLite, documentation pass, final** | `cc4fb7c` | **897 passed, 7 skipped**, 3 warnings, 179 s |
-| **PostgreSQL 16.2, documentation pass, final** | `cc4fb7c` | **902 passed, 2 skipped**, 4 warnings, 326 s |
+| SQLite, documentation pass | `cc4fb7c` | 897 passed, 7 skipped, 3 warnings, 179 s |
+| PostgreSQL 16.2, documentation pass | `cc4fb7c` | 902 passed, 2 skipped, 4 warnings, 326 s |
+| SQLite, by the integrator after fix round 3 | after `a0670c5` | 905 passed, 7 skipped |
+| PostgreSQL 16.2, by the integrator after fix round 3 | after `a0670c5` | 910 passed, 2 skipped |
+| SQLite, by the integrator after fix round 4 and its follow-up | `2c01d0c` | 929 passed, 7 skipped |
+| PostgreSQL 16.2, by the integrator after fix round 4 and its follow-up | `2c01d0c` | 934 passed, 2 skipped |
+| **SQLite, documentation pass, final** | `2c01d0c` | **929 passed, 7 skipped**, 3 warnings, 187 s |
+| **PostgreSQL 16.2, documentation pass, final** | `2c01d0c` | PG_FINAL_ROW |
 | `npm run typecheck`, `npm run build`, by the documentation pass | `c8931b3` | passed; the rebuilt `dist/` was byte-identical to the committed one (`git status` clean) |
 
-The rows for `c8931b3` are the release as first integrated; the final rows are the state to rely on. The UI merge `c8931b3` changed only `frontend/`, `dist/`, `package*.json`, `scripts/build.mjs`, `tsconfig.json`, `.gitignore` and `docs/USER_GUIDE_HE.md`, so the backend results above apply to it.
+The rows for `c8931b3` are the release as first integrated; the two bold rows are the state to rely on. The UI merge `c8931b3` changed only `frontend/`, `dist/`, `package*.json`, `scripts/build.mjs`, `tsconfig.json`, `.gitignore` and `docs/USER_GUIDE_HE.md`, so the backend results above apply to it.
 
 **Skips.** On SQLite, the six PostgreSQL-only tests in `tests/test_backup_postgres.py` and, since fix round 2, the PostgreSQL-only streamed-restore test in `tests/test_integration_round2.py`. On PostgreSQL, the two SQLite file-copy tests in `tests/test_backup.py`. OCR tests skip with a reason when tesseract is missing; here they ran.
 
@@ -48,7 +54,7 @@ The rows for `c8931b3` are the release as first integrated; the final rows are t
 
 **Baseline.** The 49 tests of 0.1.0 (`tests/test_system.py` 47, `tests/test_backup.py` 2) are unmodified: `git diff 3fb82a2 -- tests/test_system.py tests/test_backup.py` is empty, and `tests/test_auth_admin_tools.py::test_baseline_tests_are_untouched` checks it.
 
-### What the 904 tests cover (at `cc4fb7c`)
+### What the 936 tests cover (at `2c01d0c`)
 
 | Area | Files (tests) | What they exercise |
 | --- | --- | --- |
@@ -64,7 +70,7 @@ The rows for `c8931b3` are the release as first integrated; the final rows are t
 | Malware and backup | `test_malware.py` (9), `test_backup_postgres.py` (6) | clamd protocol against a fake daemon; PostgreSQL backup and restore, refusal to overwrite, tamper detection |
 | End to end | `test_e2e_upload.py` (24), `test_e2e_channels.py` (7), `test_e2e_gate.py` (11), `test_e2e_staging.py` (3) | Section 3 below |
 | Security fixes | `test_integration_security.py` (16) | Section 6 below |
-| Fix rounds | `test_integration_fixround.py` (16), `test_integration_round2.py` (47) | Section 8 below |
+| Fix rounds | `test_integration_fixround.py` (16), `test_integration_round2.py` (47), `test_integration_round3.py` (8), `test_integration_round4.py` (24) | Section 8 below |
 
 ## 3. What the end-to-end tests prove, against spec §13
 
@@ -103,9 +109,9 @@ Also checked by the integrator, without Docker: `sh -n deploy/entrypoint.sh`; `d
 
 The documentation pass repeated steps 1–9 with three uploads (see [RUNBOOK.md](RUNBOOK.md) §3 for the results), and separately ran the test-environment quick start (`python3 scripts/start_test.py --port 8181` from a fresh checkout): it installed the pinned packages, `/api/ready` reported revision `0004` and a live worker, and four `fixtures/he/` files uploaded as email gave a filed provident scan (OCR), `new_client`, `add_requirement` (the Hebrew 106 against the seeded `EMPLOYER-A` requirement) and an unrecognised flyer.
 
-**Rehearsal on the final commit `cc4fb7c`** (documentation pass, port 8184, pgserver PostgreSQL 16.2, synthetic data, everything stopped afterwards): `manage migrate` printed revision `0005 (head 0005)`; `/api/ready` 503 without the worker, then 200 with `checks.disk = {ok: true, free_mb, min_mb: 1024}`; one HSTS value, `max-age=31536000`; 404 for the test routes and API docs. Uploads as paper: `106-maya-2025-employer-a.pdf` was filed automatically to Maya's seeded line with `filed_reasons` (ID, form, tax year, issuer); `106-maya-2025.pdf` waited with `explanation_code: other_issuer`, and a plain `assign` answered `409 choose_requirement` listing the seeded line; the unknown ID waited with `owner_unknown` / `new_client`; the same `employer-a` file sent again was a duplicate with `duplicate_of`. A streamed backup (`backup.py backup - --work-dir …`) printed `backup verified: database + 3 original files (revision 0005)` and restored with `restore verified`. Logs had no traceback, password or secret.
+**Rehearsal on `cc4fb7c`** (documentation pass, port 8184, pgserver PostgreSQL 16.2, synthetic data, everything stopped afterwards): `manage migrate` printed revision `0005 (head 0005)`; `/api/ready` 503 without the worker, then 200 with `checks.disk = {ok: true, free_mb, min_mb: 1024}`; one HSTS value, `max-age=31536000`; 404 for the test routes and API docs. Uploads as paper: `106-maya-2025-employer-a.pdf` was filed automatically to Maya's seeded line with `filed_reasons` (ID, form, tax year, issuer); `106-maya-2025.pdf` waited with `explanation_code: other_issuer`, and a plain `assign` answered `409 choose_requirement` listing the seeded line; the unknown ID waited with `owner_unknown` / `new_client`; the same `employer-a` file sent again was a duplicate with `duplicate_of`. A streamed backup (`backup.py backup - --work-dir …`) printed `backup verified: database + 3 original files (revision 0005)` and restored with `restore verified`. Logs had no traceback, password or secret.
 
-**Defect found in that rehearsal (code, not fixed here):** approving the automatically filed `106-maya-2025-employer-a.pdf` answered `409 השיוך סותר את המסמך` until an `override_reason` was sent. Filing uses the issuer-in-text rule (`filing.issuer_compatible`), but the approval contradiction check (`_contradicts` in `app/api/documents.py`) still compares the issuer exactly (`EMPLOYER-A סניף ירושלים` against `EMPLOYER-A`). With an override the approval succeeded, and `POST /reopen` then returned the document to `review` with `explanation_code: reopened`. `test_seeded_demo_files_the_employer_a_106_automatically` checks filing only, not approval.
+**Defect found in that rehearsal, fixed in fix round 3:** approving the automatically filed `106-maya-2025-employer-a.pdf` was refused (`409 השיוך סותר את המסמך`) until an `override_reason` was sent, because approval compared the issuer exactly while filing used the issuer-in-text rule. Round 3 made approval use the same rule (`tests/test_integration_round3.py`). Checked again by the documentation pass on `2c01d0c` in the test environment (port 8185, fresh data): the sample was filed automatically to `demo-maya-2025-106` and approved with no reason (200). No full staging rehearsal was repeated on `2c01d0c`.
 
 ## 5. Browser walkthrough
 
@@ -115,7 +121,9 @@ From the UI package's report; headless Chrome against the real backend, screensh
 
 **Staging** (port 8122, SQLite with `TIK_ALLOW_SQLITE=1`, admin from `create-admin`): the slim **סביבת ניסיון** strip; no client tab, no test sign-in, no test tools; `/api/test/staff-login` 404; a wrong password gave the generic message; real sign-in; a client and two documents created, one filed automatically; a user created; the authenticator set up by scanning the QR, with the code computed by the walk script, and sign-in with the code; the new user was sent to the forced password screen, changed it, and then saw settings without the users screen; portal off at 390 px.
 
-Not covered: real phones, keyboard-only and screen-reader use, a real authenticator app. This walkthrough was on `c8931b3`. The UI fix round after it (`6e06b26`) reads the server's `notes`, names the client in upload results and offers the issuer choice; it was not walked through again by this pass. At `cc4fb7c` the UI does not yet use the fix-round-2 features (`filed_reasons`, `identity_warning`, replace, reopen, acknowledge, `duplicate_of`); they are tested in the API only.
+After each later round the UI package walked both environments again in headless Chrome against the real backend (UI report: fix rounds 2 and 4, and a final check on the round-4 backend). The final check covered, among others: a portal upload naming another client (warning, move with a reason, the uploader's neutral "התקבל במשרד"); an unlabelled-ID scan of another client's 867 (warning, reason asked); filing in another person's name (reason asked); undoing a filing that created a line (line removed); hint-only documents; upload from a line; an office copy of a dismissed portal upload accepted; and a client not seeing, and getting 403 for, an office-filed document that was not yet approved. Two backend notes from that check were fixed in the round-4 follow-up (a line's `document_id` hidden from clients who may not open it; `storage_full` not retriable). This documentation pass did not run the browser.
+
+Not covered: real phones, keyboard-only and screen-reader use, a real authenticator app.
 
 ## 6. Security read-through
 
@@ -150,33 +158,46 @@ Later fixed: the page preview now renders in the isolated child in staging, and 
 
 ## 8. Independent verification
 
-An independent verifier checked `c8931b3` on 29 November 2026 (report kept outside the repository): the full SQLite suite (824 passed, 6 skipped), the app in `test` and in a local staging rehearsal (SQLite), headless Chrome and curl, and a reading of the riskiest code. PostgreSQL, Docker, real connectors and anything after `c8931b3` were not part of it.
+Independent verifiers re-ran the suite, drove the screens in headless Chrome and the API with curl, in `test` and in a local staging rehearsal (SQLite), and read the riskiest code. Their reports are kept outside the repository. Neither pass covered Docker, Caddy, PostgreSQL in the rehearsal, backup and restore, real connectors, keyboard or screen-reader use, or real phones.
 
-**Verdict on `c8931b3`:** yes for a protected staging trial with synthetic or test documents only; no for real client documents until V1–V3 were fixed. It confirmed the staging guard rails, staff sign-in, CSRF and access control, the webhook signature check, upload limits and local Hebrew reading (including a reversed-text PDF and an OCR'd scan filed for the right client). It found 19 issues: 8 major (V1–V8), 9 minor (V9–V17), 2 polish (V18–V19).
+**First pass (`c8931b3`).** Verdict: fit for a protected staging trial with synthetic or test documents; not for real client documents. 19 findings: 8 major (V1–V8), 9 minor, 2 polish. The three to fix first: a client's upload of another person's document could be suggested, filed and approved under the uploader (V1); the employer had to match exactly and one click added a second line (V2, V4: no way to undo an approval); a received document led to a button that always failed, and a resent filed file became a new item (V3, V5). Fix rounds 1 and 2 answered them:
 
 | Finding | Fixed in | Proof |
 | --- | --- | --- |
-| V1 a portal upload naming another client was suggested and approvable for the uploader | round 2: identity check on assign and approval (`409 identity_mismatch`, audited override), `identity_warning`, `choose_client` naming the other client | `test_integration_round2.py::test_v1_*` (4) |
-| V2 issuer had to match exactly; one click added a second 106 line | round 1: issuer choice (`requirement_options`, `choose_requirement`, `new_line`); round 2: issuer-in-text rule and the seeded-case sample | `test_integration_fixround.py`; `::test_seeded_demo_files_the_employer_a_106_automatically`. Approval of that sample still trips the exact-issuer contradiction check (section 4) |
-| V3 a taken line offered an assign that always failed | round 2: `slot_taken` suggestion, `assign` `replace` / `new_line` | `::test_v3_*` (5) |
-| V4 an approval could not be undone | round 2: `POST /api/documents/{id}/reopen` | `::test_v4_*` (2); rehearsal above |
-| V5 the same file sent again became a new inbox item | round 2: office-wide duplicates for non-portal sources, `duplicate_of` | `::test_v5_*` (2); rehearsal above |
-| V6 reasons disappeared once filed | round 2: `filed_reasons` | `::test_v6_*` (2); rehearsal above |
-| V7 previews rendered in the web process | round 1: `render_page_isolated` in staging | `test_integration_fixround.py` |
-| V8 documentation described 0.1.0; two false sentences in DEPLOYMENT.md | documentation pass (`be09229`) and this delta: README and guides describe 0.2.0; `.gitignore` covers `.env.staging`; `create-admin` does not force a password change, the bootstrap admin does | [DEPLOYMENT.md](DEPLOYMENT.md) §3.3, §3.5 |
-| V9 unknown kinds could go to the external reader; a model-only kind could file | round 1: gate rule 5; round 2: `model_kind` blocks automatic filing | `test_e2e_gate.py` (2 tests), `::test_v9_*` |
-| V10 problems showed raw codes and could not be cleared | round 2: `reason_text`, `POST /api/intake/{id}/acknowledge` | `::test_v10_*` |
-| V11 untrue or vague sentences | round 2: `explanation_code` with true sentences; portal heading and sender for portal uploads; a contact without viewing rights sees only its own uploads | `::test_v11_*` (4 test functions) |
-| V12 joint-document candidates not named | round 2: `suggestion.candidates`. Filing one document for two clients remains a product decision | `::test_v12_*` |
-| V13 upload errors did not name the cause | round 2: per-cause codes with `retriable`, JSON 413 | `::test_v13_*` (3) |
-| V14 "upload" on a line did not prefer that line | round 2: `requirement_id` hint after the identity check. A "request from the client" flow is not built | `::test_v14_*` (2) |
-| V15 staff dismissal reason reached the client API | round 1: `meta.dismiss_reason`, neutral sentence for clients | `test_integration_fixround.py` |
-| V16 card counts meant different things | round 2: one meaning for both channel cards | `::test_v16_*` |
-| V17 disk, backup size, trial exposure, lockout of guessable names | round 2: free-space readiness, streamed backups, commented Caddy allow-list and basic auth, lockout per account and address. Off-host backups and OAuth for mailboxes remain open | `::test_v17_*` (4), `test_auth_login.py::test_a_locked_out_address_cannot_lock_the_user_out_elsewhere`, `::test_many_failures_from_many_addresses_lock_the_account` |
-| V18 Hebrew and RTL polish | UI work; not part of the backend rounds | — |
-| V19 two HSTS values | round 2: one value in app and Caddy | `::test_v19_one_hsts_value`; rehearsal above |
+| V1 another person's document | round 2 (then round 4, below) | `test_integration_round2.py::test_v1_*` |
+| V2 issuer had to match exactly | rounds 1, 2 and 3 | `test_integration_fixround.py`; `::test_seeded_demo_files_the_employer_a_106_automatically`; `test_integration_round3.py` (approval uses the same rule) |
+| V3 taken line | round 2 | `::test_v3_*` (5) |
+| V4 no way back from an approval | round 2 (`reopen`) | `::test_v4_*` (2) |
+| V5 resent file became a new item | round 2 (then round 4) | `::test_v5_*` (2) |
+| V6 reasons gone after filing | round 2 (`filed_reasons`) | `::test_v6_*` (2) |
+| V7 previews in the web process | round 1 (isolated child) | `test_integration_fixround.py` |
+| V8 documentation described 0.1.0 | documentation passes | this document and the guides |
+| V9 unknown kinds could go out; model-only kind could file | rounds 1 and 2 | `test_e2e_gate.py` (2), `::test_v9_*` |
+| V10–V17, V19 | round 2 | `::test_v10_*` … `::test_v19_one_hsts_value` |
+| V18 Hebrew and RTL polish | UI rounds | UI report |
 
-The integrator ran the round-2 tests against a clean `be09229` first: 45 of 46 failed and one was skipped, so the tests fail without the fixes.
+**Second pass (`a0670c5`).** Verdict: staging trial with test documents, yes; real client documents, no. Of V1–V19: **11 fixed** (V2, V3, V4, V6, V7, V9, V10, V12, V15, V16, V19), **7 partly or mostly fixed** (V1, V8, V11, V13, V14, V17, V18), V5 fixed but causing a new problem, none made worse. Three major findings about identity and visibility stood in the way:
 
-**Still to run:** an independent re-verification of the final commit `cc4fb7c`. Its result will be added here.
+1. **V1 / N3:** the identity check counted only IDs with a label, so a scan whose label OCR could not read (the repository's own `867-maya-2025-scan.png`) was filed and approved under another client with no reason asked; typing the document's own ID as "on the name of" also passed with nothing recorded.
+2. **N2:** choosing the wrong client under "I know whose it is" stored the upload straight in that client's case, and that client could download it before anyone filed it.
+3. **N1:** a client's upload of another person's document blocked every later office copy as "already in that client's case", and the portal copy could not be moved.
 
+Minor: N4 (a line created by a mistaken filing stayed), N5 (line owners of any kind made a client a candidate), N6 (no next step for a portal upload of another client), N7 (two-character reasons accepted). Fix rounds 3 and 4 answered them:
+
+| Finding | Fixed in | Proof |
+| --- | --- | --- |
+| Approval of the `employer-a` sample refused (known since the `cc4fb7c` rehearsal) | round 3: one issuer rule for filing and approval, `analysis.issuer_match` | `test_integration_round3.py`; re-checked on `2c01d0c` (section 4) |
+| Stale suggestions; `choose_requirement` wording | round 3: `live_suggestion`, `line_free`, singular/plural wording | `test_integration_round3.py` |
+| V1a / N3 unlabelled IDs | round 4: identity evidence (`app/identity.py`), override kept visible after filing and approval, `identity_note` | `test_integration_round4.py::test_a_scan_whose_id_has_no_label_is_still_checked` (real OCR), `::test_an_unlabelled_known_number_counts_as_evidence`, `::test_no_evidence_is_not_blocked_and_says_so` |
+| V1b / N5 another person's name; line owners as candidates | round 4: `other_owner_reason`, same kind and year only | `::test_a_new_line_for_another_owner_needs_a_reason`, `::test_an_existing_line_for_another_owner_needs_no_reason`, `::test_an_existing_line_with_that_owner_files_without_questions`, `::test_a_line_of_another_kind_does_not_make_its_case_a_candidate`, `::test_a_line_of_the_same_kind_and_year_is_a_hint_not_a_candidate` |
+| N2 what a client can see | round 4: `client_may_open`, hints held out of the case; follow-up: a line's `document_id` hidden | `::test_a_staff_hint_is_not_visible_to_the_client_until_filed_and_approved`, `::test_the_portal_lists_only_own_uploads_and_approved_filed_documents`, `::test_a_lines_document_id_is_hidden_unless_the_client_may_open_it` |
+| N1 / N6 copies and moving | round 4: `_office_copy`, `move_reason` | `::test_a_clients_wrong_upload_does_not_block_the_offices_copy`, `::test_a_dismissed_copy_does_not_block`, `::test_an_unfiled_office_copy_still_counts`, `::test_staff_move_a_portal_upload_with_a_reason` |
+| N4 created line | round 4: `created_line`, `remove_created_line` | `::test_a_line_created_by_filing_can_be_removed_on_unassign` |
+| N7 short reasons | round 4: at least 5 characters | `::test_recorded_reasons_need_five_characters` |
+| V11 sentences, V13, V14, V17 storage, V18 | round 4 (and UI rounds) | `::test_one_named_client_with_a_staff_hint_is_not_several`, `::test_page_note_agrees_with_the_explanation`, `::test_gif_wording_and_email_without_attachment_is_not_retriable`, `::test_an_upload_from_a_line_answers_with_its_case`, `::test_uploads_refuse_when_storage_is_full`, `::test_storage_full_is_not_retriable_and_says_who_frees_space`, `::test_not_on_list_sentence_and_neutral_sectors` |
+
+Against the commit before each round, the new tests failed first: round 2, 45 of 46; round 3, 5 of 8; round 4, 19 of 22 (the rest are guard rails that must keep passing).
+
+Still open after round 4, by design or by decision: the account-wide lockout backstop at 50 failures (the verifier estimated about 4,800 guesses a day from many addresses; see the trial restriction in [DEPLOYMENT.md](DEPLOYMENT.md) §3.7); no alert on low disk (readiness and the 507 refusal only); after a staff filing, "why" names only who filed; a joint document is filed for one client only. These are in [NEXT_STEPS.md](NEXT_STEPS.md).
+
+**Third pass (`2c01d0c`): result pending.**

@@ -34,7 +34,7 @@ The test environment shows the client's sign-in code on screen. No SMS or email 
 1. Sign in as a test employee. The home screen is **דואר נכנס** (inbox) with three tabs: **מחכים לך**, **לבדיקה ואישור**, **טופלו**.
 2. **הוספת מסמכים** → **במייל** → choose `fixtures/he/provident-dana-2025.pdf` and `fixtures/he/106-unknown-person-2025.pdf`. Each line goes from saved to "reading" to its result: the provident certificate is filed to Dana's 2025 case (**לבדיקה ואישור**); the unknown ID gets a "new client" suggestion in **מחכים לך**.
 3. Add `fixtures/he/106-maya-2025-employer-a.pdf`: it is filed automatically to Maya's 2025 106 line, which expects employer `EMPLOYER-A`. Then add `fixtures/he/106-maya-2025.pdf` (another employer): it waits in **מחכים לך**, because the list has a 106 from another issuer; staff choose the existing line or add a line for the second employer ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6, issuer rule).
-4. Open a filed document: the original beside "מה זיהינו" with the reasons. Tick the completeness box and approve. Received and approved are counted separately. Known defect at `cc4fb7c`: approving the `employer-a` sample is refused as contradicting the line (the approval check compares the issuer exactly, filing does not) until a reason is given ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4).
+4. Open a filed document: the original beside "מה זיהינו" with the reasons. Tick the completeness box and approve. Received and approved are counted separately.
 5. Mark the flyer `fixtures/he/irrelevant-flyer.pdf` as not relevant (**לא רלוונטי**), then undo it from the message, or restore it from **טופלו**.
 6. **הוספת מסמכים** → **במייל** → `fixtures/email/several-with-unsupported.eml`: two attachments are stored, the Word file is skipped with a Hebrew reason.
 7. **הגדרות וכלים** → test tools: send a WhatsApp test message. A 106 or an unrecognised file arrives **restricted** and is never filed automatically.
@@ -48,8 +48,8 @@ Successful reading of these samples proves the code paths, not accuracy on real 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
-.venv/bin/python -m pytest -q                       # SQLite: 897 passed, 7 skipped (at cc4fb7c)
-TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: 902 passed, 2 skipped (at cc4fb7c)
+.venv/bin/python -m pytest -q                       # SQLite: SQLITE_FINAL (at 2c01d0c)
+TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: PG_FINAL (at 2c01d0c)
 npm ci
 npm run typecheck
 npm run build
@@ -63,7 +63,7 @@ Fixtures: `fixtures/*.pdf` are hash-pinned in `fixtures/manifest.json` (do not r
 
 ## 3. Staging rehearsal without containers
 
-This runs what the container entrypoint runs, directly on a machine, against a local PostgreSQL. It is how 0.2.0 was rehearsed ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4); the documentation pass repeated it on the final commit `cc4fb7c` (port 8184; results in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4, including a streamed backup), and before that on `c8931b3` (pgserver PostgreSQL 16.2, port 8183) with these results: revision `0004`, 503 then 200 from `/api/ready`, `Secure` cookie and HSTS, 404 for the test routes, a Hebrew 106 → `add_requirement`, an unknown ID → `new_client`, the flyer unrecognised, `backup verified` with 3 files, `restore verified`, a second restore refused, and clean logs. Use synthetic data only.
+This runs what the container entrypoint runs, directly on a machine, against a local PostgreSQL. It is how 0.2.0 was rehearsed ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4); the documentation pass repeated it on `cc4fb7c` (port 8184; results in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4, including a streamed backup), and before that on `c8931b3` (pgserver PostgreSQL 16.2, port 8183) with these results: revision `0004`, 503 then 200 from `/api/ready`, `Secure` cookie and HSTS, 404 for the test routes, a Hebrew 106 → `add_requirement`, an unknown ID → `new_client`, the flyer unrecognised, `backup verified` with 3 files, `restore verified`, a second restore refused, and clean logs. Use synthetic data only.
 
 1. A PostgreSQL with two empty databases, `tik` and `tik_restore` (for example from `pgserver`, or any local server).
 2. Settings (a throwaway secret; never reuse it):
@@ -128,7 +128,7 @@ All application settings are read in `app/config.py`; blank values count as unse
 | `TIK_SEED` | test `1`, staging `0` | Synthetic demo clients |
 | `TIK_SESSION_SECONDS` | `3600` | Session lifetime |
 | `TIK_MAX_UPLOAD_MB` | `20` | Largest single file (MiB). PDFs are limited to 50 pages (not a setting) |
-| `TIK_MIN_FREE_MB` | `1024` | `/api/ready` answers 503 when the data directory has less free space (MiB) |
+| `TIK_MIN_FREE_MB` | `1024` | Below this free space (MiB) in the data directory, `/api/ready` answers 503 and uploads are refused with `507 storage_full` |
 | `TIK_PORTAL_ENABLED` | test `1`; staging `1` only with SMTP | Explicit `1` in staging without SMTP refuses to start |
 | `TIK_REQUIRE_MFA` | `0` | `1` forces every staff user to enrol an authenticator |
 | `TIK_BOOTSTRAP_ADMIN_USERNAME`, `TIK_BOOTSTRAP_ADMIN_PASSWORD` | empty | Create one admin when no staff user exists; that admin must change the password |
@@ -228,9 +228,12 @@ Backup refuses an existing output; restore refuses an existing directory; both c
 | Startup error naming settings | Staging needs `TIK_SECRET_KEY` (≥ 32), `DATABASE_URL` (PostgreSQL) and `TIK_PUBLIC_URL`; `test` refuses a public `https://` address; the message names the variable |
 | `/api/ready` answers 503 | The JSON names the failing check: database, schema not at head (run `manage migrate`), storage not writable, `disk` (free space below `TIK_MIN_FREE_MB`: free space or move old backups off the server), or no worker heartbeat (start `python -m app.worker`, or `TIK_WORKERS=1`) |
 | A document stays in **מחכים לך** | Open it and read the sentence (`explanation_code` and `explanation`, from `app/explanations.py`) and the reasons. Common causes: the list has this kind from another issuer (choose the line or add a line); the line already holds a document (`slot_taken`: replace it, or add a new line); not on the list; no case for that year; two clients' IDs in one document; no ID found; the document names another client than the one it came in for (identity warning); a page missing or extra; a kind found only by the external reader; a connector document from a sender who is not an authorised contact (suggestion only); a WhatsApp 106/867/ID (restricted). "Reading…" for long means the worker is not running |
-| `409 identity_mismatch` when filing or approving | The document contains a personal ID that is not the line owner's. Check the document; to continue anyway, send `override_reason` (it is audited as `identity_override`) |
+| `409 identity_mismatch` when filing or approving | The document's identity evidence (known clients' or line owners' numbers, labelled or not, and labelled valid IDs) does not include the line owner. Check the document; to continue anyway, send `override_reason` (at least 5 characters; audited as `identity_override` and shown after filing and approval) |
 | An approval was wrong | `POST /api/documents/{id}/reopen {version, reason}` puts it back to review and the line to received; both events stay in the history |
-| The same file sent again | Office and connector uploads are recognised as duplicates wherever the earlier copy was filed; staff see `duplicate_of` (client and year). Portal uploads deduplicate only within the client's case |
+| The same file sent again | A staff or connector upload is "already received" when the same bytes are in the same case, or filed to a line (a client's portal copy only once approved), or still unfiled from the office or a connector; staff see `duplicate_of` (client and year). A dismissed copy or a client's unapproved portal upload never blocks. Portal uploads deduplicate only within the client's case |
+| `409 other_owner` | A new line in another person's name (for example a spouse) needs `other_owner_reason`; an existing line with that owner does not |
+| `409 move_needs_reason` | Moving a client's portal upload to another client's case needs `move_reason`; the identity check still applies |
+| `507 storage_full` | Free space is below `TIK_MIN_FREE_MB`; nothing was stored. Free space on the server; retrying does not help |
 | Scanned file not read | tesseract or its `heb` data is missing, or `TIK_OCR=off`; the document says so. Install tesseract, then re-run the reading with `POST /api/documents/{id}/reanalyze {version}` (the office UI has no button for it yet) |
 | A mail brought nothing | Look at the inbox problems list (each has a `reason` code and a Hebrew `reason_text`; acknowledge it once handled): the attachments were unsupported (Word, HEIC, archive…), too large, damaged, rejected by the scanner, or the message had no attachment. For IMAP also check the "מייל" card for a connection error, the folder, and that the worker runs. An unreachable scanner keeps the mail unread and retries; a saved `.eml` answers 503 `scanner_unavailable`. [EMAIL_INTAKE.md](EMAIL_INTAKE.md) §6 |
 | A WhatsApp download failed | The problems list gives the reason. After 5 attempts (30 s, 2 min, 10 min, 1 h) the row is `failed`: ask the sender to send again (Meta keeps media for 7 days). A red card "token rejected" pauses downloads for 15 minutes: replace the token. A host outside `WHATSAPP_MEDIA_HOSTS` is shown by name. [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md) §7 |

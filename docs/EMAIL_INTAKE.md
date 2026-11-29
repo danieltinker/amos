@@ -65,8 +65,8 @@ anything written in a message.
 - Each problem carries a `reason` code (`email_no_attachments`, `email_nothing_usable`,
   `email_too_large`, `email_not_stored`, `attachment_refused`, `attachment_unsupported`) and a Hebrew
   `reason_text`. Once handled, staff acknowledge it (`POST /api/intake/{id}/acknowledge`) and it
-  leaves the list and the counts. (At `cc4fb7c` the office UI does not yet show an acknowledge
-  button.)
+  leaves the list and the counts; the office UI shows this as **טופל**. Problems also carry
+  `retriable`: only `email_not_stored` is worth retrying.
 
 Skip reasons (`skipped[].reason` in the upload response, and the problem detail):
 
