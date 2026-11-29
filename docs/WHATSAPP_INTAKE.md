@@ -40,9 +40,15 @@ The connector **never**:
 | The access token stopped working | Settings → connections, WhatsApp card in red | "אסימון הגישה של וואטסאפ נדחה (the access token was rejected)…" |
 
 The connections card shows: state (`manual_only` — not connected; `connected`; `error`), the time
-of the last event from Meta, the last error in plain words, and counts: messages `today` and this
-`week`, files still `pending` download, and downloads that `failed` this week. Staff uploads marked
-"WhatsApp" are not counted. No token or secret is ever shown.
+of the last event from Meta, the last error in plain Hebrew (the connector's technical wording only
+for administrators, under `technical`), and counts with the same meaning as on the email card:
+`today` and `week` (documents that arrived by WhatsApp through any entry, staff uploads marked
+"WhatsApp" included, since Israel midnight and in the last 7 days), `pending` (WhatsApp documents
+still waiting for staff, plus files still to download), and `failed` (open, unacknowledged WhatsApp
+problems of the last 14 days). Problems carry a `reason` (`whatsapp_not_a_file` for a message without a
+file, `whatsapp_download_failed` for a file that could not be downloaded or stored) and a Hebrew
+`reason_text`, and staff can
+acknowledge them. No token or secret is ever shown.
 
 A sender's phone number is a hint, not proof. A file from an authorised contact can be filed only
 when the document itself names the client (ID number, year, form) — see spec §6.4.
