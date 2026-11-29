@@ -14,12 +14,11 @@ import { actorName, CHANNEL_LABEL, channelOf, DOCUMENT_STATUS, shortName } from 
 import { assignLabel, dismissedSentence, senderOf, whatOf } from '../lib/describe';
 import { CURRENT_TAX_YEAR, formatFull, formatWhen, yearChoices } from '../lib/format';
 import { historySentence } from '../lib/history';
-import { readableWarnings } from '../lib/warnings';
 import { FileName } from '../components/FileName';
 import { operations } from '../api';
 import { messageOf, useAction, useLoad } from '../lib/hooks';
 import { hrefOf } from '../lib/router';
-import type { CaseData, ClientRef, DocumentDetail, ExtractedField, Proposal, Requirement } from '../types';
+import type { CaseData, ClientRef, DocumentDetail, ExtractedField, Proposal, Requirement, RequirementOption } from '../types';
 import { NewClientForm } from './NewClient';
 
 export type PanelFocus = 'auto' | 'client' | 'review';
@@ -161,7 +160,7 @@ function DismissedView({ detail, onDone }: { detail: DocumentDetail; onDone: () 
   }
   return (
     <div className="stack">
-      <Notice kind="info">{dismissedSentence(detail.explanation)} המקור נשמר.</Notice>
+      <Notice kind="info">{dismissedSentence(detail)} המקור נשמר.</Notice>
       {error && <Notice kind="error">{error}</Notice>}
       <div><Button variant="secondary" icon="refresh" onClick={restore} busy={busy}>החזרה לטיפול</Button></div>
     </div>
@@ -170,8 +169,7 @@ function DismissedView({ detail, onDone }: { detail: DocumentDetail; onDone: () 
 
 /** Analyzer warnings, quietly, in Hebrew. */
 function AnalysisNotes({ detail }: { detail: DocumentDetail }) {
-  const { labels } = useApp();
-  const notes = readableWarnings([...(detail.analysis?.warnings ?? []), ...(proposalOf(detail).warnings ?? [])], labels);
+  const notes = detail.notes ?? [];
   if (!notes.length) return null;
   return (
     <ul className="analysis-notes" aria-label="הערות מהקריאה">
@@ -184,7 +182,10 @@ function AnalysisNotes({ detail }: { detail: DocumentDetail }) {
 
 interface Target {
   caseData: CaseData | null;
+  /** Requirements this document can fill: same kind, owner and a compatible issuer. */
   requirements: Requirement[];
+  /** Every line of this kind and owner, whatever its issuer. */
+  sameKind: Requirement[];
   loading: boolean;
 }
 
@@ -207,12 +208,12 @@ function useTarget(client: ClientRef | null, year: number, kind: string, owner: 
     return () => { cancelled = true; };
   }, [client]);
   const caseData = cases?.find(item => item.year === year) ?? null;
-  const requirements = (caseData?.requirements ?? []).filter(
-    // Same rule as the server: a requirement that names another issuer is a different slot.
-    r => r.kind === kind && (!r.owner_identifier || !owner || r.owner_identifier === owner) && r.status !== 'not_required'
-      && (!r.issuer || !issuer.trim() || r.issuer === issuer.trim()),
+  const sameKind = (caseData?.requirements ?? []).filter(
+    r => r.kind === kind && (!r.owner_identifier || !owner || r.owner_identifier === owner) && r.status !== 'not_required',
   );
-  return { caseData, requirements, loading };
+  // Same rule as the server: a requirement that names another issuer is a different slot.
+  const requirements = sameKind.filter(r => !r.issuer || !issuer.trim() || r.issuer === issuer.trim());
+  return { caseData, requirements, sameKind, loading };
 }
 
 interface AssignFormProps {
@@ -233,10 +234,13 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
   const [year, setYear] = useState(suggestion?.year ?? detail.year ?? proposal.year ?? CURRENT_TAX_YEAR);
   const suggestedOwner = suggestion?.owner_identifier ?? proposal.owner_identifier ?? '';
   const [owner, setOwner] = useState(suggestedOwner);
-  const [issuer, setIssuer] = useState(proposal.issuer ?? '');
+  const [issuer, setIssuer] = useState(suggestion?.document_issuer ?? proposal.issuer ?? '');
+  const [lineChoice, setLineChoice] = useState('');
+  const [conflictOptions, setConflictOptions] = useState<RequirementOption[] | null>(null);
+  const [assigning, setAssigning] = useState(false);
   const [requirementId, setRequirementId] = useState('');
   const [mode, setMode] = useState<'form' | 'dismiss' | 'new-client'>('form');
-  const { busy, error, run } = useAction();
+  const { busy, error, setError, run } = useAction();
   const effectiveOwner = owner || client?.identifier || '';
   const target = useTarget(client, year, kind, effectiveOwner, issuer);
   const ownerDiffers = Boolean(client && owner && owner !== client.identifier);
@@ -245,28 +249,56 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
     setRequirementId(target.requirements.length === 1 ? target.requirements[0].id : '');
   }, [target.requirements.length, target.caseData?.id]);
 
-  const action = !target.caseData ? 'open_case' : target.requirements.length ? 'assign' : 'add_requirement';
-  const needsChoice = target.requirements.length > 1 && !requirementId;
+  // Another employer or bank already has a line of this kind: ask "same one, or an additional one?".
+  const otherIssuerLines: RequirementOption[] =
+    conflictOptions ??
+    (target.requirements.length === 0 && issuer.trim()
+      ? target.sameKind.filter(r => r.issuer && r.issuer !== issuer.trim()).map(r => ({
+          requirement_id: r.id, label: r.label, issuer: r.issuer, status: r.status, case_id: target.caseData?.id ?? '',
+        }))
+      : []);
+  const askLine = otherIssuerLines.length > 0;
+  const action = !target.caseData ? 'open_case' : askLine ? (lineChoice === 'new' ? 'add_requirement' : 'assign') : target.requirements.length ? 'assign' : 'add_requirement';
+  const needsChoice = askLine ? !lineChoice : target.requirements.length > 1 && !requirementId;
   const ready = Boolean(client && kind && year && !target.loading && !needsChoice && !target.caseData?.closed);
+
+  useEffect(() => {
+    setLineChoice('');
+    setConflictOptions(null);
+  }, [client?.id, year, kind]);
+
+  function lineFields() {
+    if (lineChoice === 'new') return { new_line: true, issuer: issuer.trim() || undefined };
+    if (lineChoice) return { requirement_id: lineChoice, issuer: issuer.trim() || undefined };
+    return { requirement_id: requirementId || undefined, issuer: issuer.trim() || undefined };
+  }
 
   async function assign() {
     if (!client) return;
-    const done = await run(() =>
-      documents.assign(detail.id, {
+    setAssigning(true);
+    setError('');
+    try {
+      await documents.assign(detail.id, {
         version: detail.version,
         client_id: client.id,
         year,
         kind,
         owner_identifier: effectiveOwner || undefined,
-        issuer: issuer || undefined,
-        requirement_id: requirementId || undefined,
         create_case: !target.caseData,
         create_requirement: true,
-      }),
-    );
-    if (done) {
+        ...lineFields(),
+      });
       notify(`שויך לתיק של ${shortName(client.name)} לשנת ${year}. עכשיו הוא מחכה לבדיקה.`);
       await onDone();
+    } catch (problem) {
+      if (problem instanceof ApiError && problem.code === 'choose_requirement' && Array.isArray(problem.extra.options)) {
+        setConflictOptions(problem.extra.options as RequirementOption[]);
+        setLineChoice('');
+        return;
+      }
+      setError(messageOf(problem));
+    } finally {
+      setAssigning(false);
     }
   }
 
@@ -283,6 +315,8 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
     });
     await onDone();
   }
+
+  const offerNewClient = suggestion?.action === 'new_client' && !client && !moving && Boolean(suggestedOwner);
 
   if (mode === 'new-client') {
     return (
@@ -307,6 +341,9 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
     <div className="stack">
       <h3 className="facts-title">{moving ? 'העברה ללקוח אחר' : 'מה זיהינו'}</h3>
       {detail.status === 'queued' && <Notice kind="info">קוראים את המסמך… אפשר כבר לשייך בעצמכם.</Notice>}
+      {detail.status !== 'restricted' && detail.channel === 'whatsapp' && ['106', '867', 'id'].includes(kind) && (
+        <Notice kind="info">הגיע בוואטסאפ. לפני השיוך כדאי לוודא במקור שהמסמך באמת של הלקוח.</Notice>
+      )}
       {detail.status === 'restricted' && (
         <Notice kind="warn">המסמך הגיע בוואטסאפ. מסמכים כאלה לא משויכים אוטומטית — בדקו במקור שהוא באמת של הלקוח, ורק אז שייכו.</Notice>
       )}
@@ -339,7 +376,10 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
         </div>
       </details>
 
-      {target.requirements.length > 1 && (
+      {askLine && (
+        <LineChoice kind={kind} issuer={issuer.trim()} options={otherIssuerLines} value={lineChoice} onChange={setLineChoice} />
+      )}
+      {!askLine && target.requirements.length > 1 && (
         <fieldset className="stack-sm">
           <legend>לאיזה מסמך ברשימה?</legend>
           {target.requirements.map(r => (
@@ -350,7 +390,7 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
           ))}
         </fieldset>
       )}
-      {client && !target.loading && <TargetHint target={target} year={year} client={client} />}
+      {client && !target.loading && !askLine && <TargetHint target={target} year={year} client={client} />}
       {error && <Notice kind="error">{error}</Notice>}
 
       {mode === 'dismiss' ? (
@@ -364,7 +404,11 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
         />
       ) : (
         <div className="facts-actions">
-          <Button large onClick={assign} disabled={!ready} busy={busy} icon="folder">{client ? assignLabel(action, year) : 'שיוך לתיק'}</Button>
+          {offerNewClient ? (
+            <Button large icon="userPlus" onClick={() => setMode('new-client')}>לקוח חדש עם ת״ז {suggestedOwner}</Button>
+          ) : (
+            <Button large onClick={assign} disabled={!ready} busy={assigning} icon="folder">{client ? assignLabel(action, year) : 'שיוך לתיק'}</Button>
+          )}
           <div className="row">
             {moving ? (
               <Button variant="quiet" onClick={onCancelMove}>ביטול ההעברה</Button>
@@ -376,6 +420,25 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
         </div>
       )}
     </div>
+  );
+}
+
+function LineChoice({ kind, issuer, options, value, onChange }: { kind: string; issuer: string; options: RequirementOption[]; value: string; onChange: (value: string) => void }) {
+  const who = kind === '106' ? 'מעסיק' : 'מנפיק';
+  return (
+    <fieldset className="stack-sm">
+      <legend>בתיק כבר יש שורה כזו מ{who} אחר. מה זה?</legend>
+      {options.map(option => (
+        <label key={option.requirement_id} className="check check--boxed">
+          <input type="radio" name="line" checked={value === option.requirement_id} onChange={() => onChange(option.requirement_id)} />
+          <span>זה אותו {who} — לעדכן את השורה הקיימת (<bdi>{option.issuer || option.label}</bdi>)</span>
+        </label>
+      ))}
+      <label className="check check--boxed">
+        <input type="radio" name="line" checked={value === 'new'} onChange={() => onChange('new')} />
+        <span>{who} נוסף — להוסיף שורה חדשה{issuer ? <> (<bdi>{issuer}</bdi>)</> : ''}</span>
+      </label>
+    </fieldset>
   );
 }
 

@@ -5,6 +5,7 @@ import { Status } from '../../components/Status';
 import type { Tone } from '../../lib/copy';
 import { formatWhen } from '../../lib/format';
 import { useLoad } from '../../lib/hooks';
+import { useApp } from '../../lib/app';
 import type { Connection, ConnectionId, ConnectionState } from '../../types';
 
 const STATE: Record<ConnectionState, { tone: Tone; label: string }> = {
@@ -37,7 +38,7 @@ const COUNT_LABELS: Record<string, string> = {
   failed: 'נכשלו',
 };
 
-function ConnectionCard({ connection }: { connection: Connection }) {
+function ConnectionCard({ connection, isAdmin }: { connection: Connection; isAdmin: boolean }) {
   const state = STATE[connection.state];
   const counts = Object.entries(connection.counts ?? {});
   return (
@@ -47,19 +48,26 @@ function ConnectionCard({ connection }: { connection: Connection }) {
         <h2 className="grow">{connection.label}</h2>
         <Status tone={state.tone} label={state.label} />
       </div>
-      {connection.id !== 'liram' && <p>{connection.detail}</p>}
+      <p>{connection.detail}</p>
       {connection.last_error && <Notice kind="error">{connection.last_error}</Notice>}
       {connection.last_success_at && <p className="muted small">עבד לאחרונה: {formatWhen(connection.last_success_at)}</p>}
       {counts.length > 0 && (
         <p className="muted small">{counts.filter(([key]) => COUNT_LABELS[key]).map(([key, value]) => `${COUNT_LABELS[key]}: ${value}`).join(' · ')}</p>
       )}
       {(connection.state !== 'connected' || connection.id === 'analysis') && TO_CONNECT[connection.id] && <p className="connection__how">{TO_CONNECT[connection.id]}</p>}
+      {isAdmin && connection.technical && (
+        <details className="disclosure connection__technical">
+          <summary><Icon name="chevron" size={16} />פרטים טכניים</summary>
+          <p className="ltr-block">{connection.technical}</p>
+        </details>
+      )}
     </article>
   );
 }
 
 export function Connections() {
   const list = useLoad(() => operations.connections(), []);
+  const { isAdmin } = useApp();
   return (
     <div className="stack">
       <div>
@@ -68,7 +76,7 @@ export function Connections() {
       </div>
       {list.error && <Notice kind="error">{list.error}</Notice>}
       <div className="connection-grid">
-        {(list.data ?? []).map(connection => <ConnectionCard key={connection.id} connection={connection} />)}
+        {(list.data ?? []).map(connection => <ConnectionCard key={connection.id} connection={connection} isAdmin={isAdmin} />)}
       </div>
     </div>
   );
