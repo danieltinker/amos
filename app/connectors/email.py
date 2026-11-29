@@ -980,7 +980,6 @@ def poll(factory, settings) -> bool:
                      next_attempt_at=time.time() + wait)
         _save_state(factory, key, state)
         logger.warning('Email poll failed (%s); next attempt in %d s', type(exc).__name__, wait)
-        logger.debug('Email poll failure detail: %s', type(exc).__name__)
         return False
     state.update(failures=0, last_error=None, next_attempt_at=0, last_success_at=time.time())
     _save_state(factory, key, state)
