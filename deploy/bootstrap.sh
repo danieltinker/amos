@@ -23,6 +23,8 @@
 #   5. creates .env.staging with scripts/make_env.py if there is none (asks for the server name);
 #   6. backs up the running stack (only when one is running), then builds and starts it;
 #   7. waits until https://<TIK_DOMAIN>/api/ready answers, and prints the next steps.
+#   It also creates /etc/tik/caddy (for the optional trial restriction) and /etc/profile.d/tik.sh
+#   (the `tik` shortcut).
 #
 # It never deletes data, volumes, files or users, never prints a secret, and never overwrites
 # .env.staging.
@@ -146,6 +148,14 @@ echo "code at $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
 compose=(docker compose --env-file "$dir/.env.staging" -f "$dir/compose.staging.yaml")
 
+# Server-local Caddy additions (the trial access restriction) live outside the checkout.
+install -d -m 0755 /etc/tik/caddy
+# A `tik` shortcut for every login shell: `tik ps`, `tik logs app`, `tik exec app ...`.
+cat > /etc/profile.d/tik.sh <<ALIAS
+# Written by $dir/deploy/bootstrap.sh
+alias tik='sudo docker compose --env-file $dir/.env.staging -f $dir/compose.staging.yaml'
+ALIAS
+
 # ------------------------------------------------------------------------------ 5. settings
 if [ -f .env.staging ]; then
     say "Using the existing .env.staging (not changed)"
@@ -187,16 +197,26 @@ curl_tls=()
 case "$domain" in
     localhost|*.localhost) curl_tls=(--insecure) ;;
 esac
+# With a trial restriction in /etc/tik/caddy, Caddy answers 401/403 to this server itself; that
+# still proves the certificate and the proxy work.
+accepted='^200$'
+if compgen -G '/etc/tik/caddy/*.caddy' >/dev/null; then
+    accepted='^(200|401|403)$'
+fi
 ready=0
+code=000
 for _ in $(seq 1 60); do
-    if curl -fsS "${curl_tls[@]}" --max-time 10 "https://$domain/api/ready" >/dev/null 2>&1; then
+    code="$(curl -s -o /dev/null -w '%{http_code}' "${curl_tls[@]}" --max-time 10 "https://$domain/api/ready" || true)"
+    if [[ "$code" =~ $accepted ]]; then
         ready=1
         break
     fi
     sleep 5
 done
 if [ "$ready" -eq 1 ]; then
-    echo "ready: https://$domain/api/ready answers 200"
+    echo "ready: https://$domain/api/ready answers $code"
+    "${compose[@]}" exec -T app python -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:8000/api/ready", timeout=10)' \
+        || die "the app itself is not ready (database, migrations, disk or worker); see: tik logs app worker"
 else
     warn "https://$domain/api/ready did not answer within 5 minutes."
     echo "Inside the server the app says:"
@@ -214,11 +234,10 @@ cat <<EOF
 
 Done. The stack runs at https://$domain
 
-Next steps (docs/GO_LIVE.md):
-  cd $dir
-  alias tik='docker compose --env-file $dir/.env.staging -f $dir/compose.staging.yaml'
+Next steps (docs/GO_LIVE.md). Log out and in again once, so the "tik" shortcut exists
+(it means: sudo docker compose --env-file $dir/.env.staging -f $dir/compose.staging.yaml).
   1. First admin:      tik exec app python -m app.manage create-admin --username YOUR.NAME --display-name "Your name"
-  2. API key:          nano .env.staging   (ANTHROPIC_API_KEY=...), then:  tik up -d
+  2. API key:          sudo nano $dir/.env.staging   (ANTHROPIC_API_KEY=...), then:  tik up -d
   3. Reader self-test: tik exec app python -m app.manage check-reader
   4. Sign in:          https://$domain
   5. Nightly backups:  see docs/DEPLOYMENT.md section 9.1

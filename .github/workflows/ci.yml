@@ -194,6 +194,35 @@ jobs:
           echo "$headers" | grep -qi '^strict-transport-security:'
           echo "$headers" | grep -qi '^content-security-policy:'
           if echo "$headers" | grep -qi '^server:'; then echo "Server header present" >&2; exit 1; fi
+      - name: Trial access restrictions (deploy/caddy-examples) load and work
+        run: |
+          ca="$RUNNER_TEMP/caddy-root.crt"
+          status() { curl -s -o /dev/null -w '%{http_code}' --cacert "$ca" "$@"; }
+          restart_caddy() {
+            docker compose restart caddy
+            for _ in $(seq 1 30); do
+              [ "$(status https://tik.localhost/api/health)" != 000 ] && return 0
+              sleep 2
+            done
+            docker compose logs --tail 50 caddy
+            return 1
+          }
+          hash="$(docker compose exec -T caddy caddy hash-password --plaintext ci-trial-pass | tr -d '\r')"
+          sed "s|REPLACE-WITH-THE-HASH-FROM-caddy-hash-password|$hash|" \
+            deploy/caddy-examples/trial-password.caddy.example | sudo tee /etc/tik/caddy/access.caddy >/dev/null
+          restart_caddy
+          test "$(status https://tik.localhost/)" = 401
+          test "$(status -u office:ci-trial-pass https://tik.localhost/api/health)" = 200
+          test "$(status https://tik.localhost/api/whatsapp/webhook)" != 401
+          sudo cp deploy/caddy-examples/allow-office-ips.caddy.example /etc/tik/caddy/access.caddy
+          restart_caddy
+          test "$(status https://tik.localhost/)" = 403
+          if curl -s --cacert "$ca" https://tik.localhost/api/whatsapp/webhook | grep -q 'limited to the office'; then
+            echo "the webhook is blocked by the address list" >&2; exit 1
+          fi
+          sudo rm /etc/tik/caddy/access.caddy
+          restart_caddy
+          test "$(status https://tik.localhost/api/health)" = 200
       - name: Backup with deploy/backup-staging.sh
         run: |
           deploy/backup-staging.sh "$RUNNER_TEMP/backups"

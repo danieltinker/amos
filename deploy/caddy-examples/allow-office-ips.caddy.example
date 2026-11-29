@@ -1,0 +1,9 @@
+# Trial restriction (a): only these addresses reach Tik; everyone else gets 403.
+# Copy to /etc/tik/caddy/access.caddy, replace the example addresses with the office's public IP
+# addresses (and staff home addresses if needed), then: tik restart caddy
+# The WhatsApp webhook stays open because Meta must reach it.
+@not_office {
+	not remote_ip 203.0.113.10 198.51.100.0/28
+	not path /api/whatsapp/webhook
+}
+respond @not_office "Access is limited to the office during the trial." 403
