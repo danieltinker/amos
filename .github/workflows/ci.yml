@@ -24,9 +24,10 @@ jobs:
           cache: pip
       # Local OCR (Hebrew + English), as in the image, so analysis tests run the real path.
       - name: Install OCR
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-heb tesseract-ocr-eng
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-heb tesseract-ocr-eng tesseract-ocr-osd
+      # requirements-dev.txt: reportlab (a hostile-PDF analysis test) and pgserver.
       - name: Install Python dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt
       - name: Run tests
         run: python -m pytest -q --junitxml=test-results/sqlite.xml
       - uses: actions/upload-artifact@v4
@@ -68,9 +69,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-common
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y --no-install-recommends postgresql-client-17 tesseract-ocr tesseract-ocr-heb tesseract-ocr-eng
+          sudo apt-get install -y --no-install-recommends postgresql-client-17 tesseract-ocr tesseract-ocr-heb tesseract-ocr-eng tesseract-ocr-osd
+      # requirements-dev.txt: reportlab (a hostile-PDF analysis test) and pgserver.
       - name: Install Python dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt
       - name: Run tests
         run: python -m pytest -q --junitxml=test-results/postgres.xml
       - uses: actions/upload-artifact@v4
@@ -127,4 +129,10 @@ jobs:
             exit 1
           fi
       - name: Image tools are present
-        run: docker run --rm --entrypoint sh tik:staging -c 'tesseract --list-langs && pg_dump --version'
+        run: |
+          docker run --rm --entrypoint sh tik:staging -c 'pg_dump --version && python -c "import app.manage, app.worker"'
+          langs="$(docker run --rm --entrypoint tesseract tik:staging --list-langs 2>&1)"
+          echo "$langs"
+          for lang in heb eng osd; do
+            echo "$langs" | grep -qx "$lang" || { echo "tesseract data $lang missing" >&2; exit 1; }
+          done
