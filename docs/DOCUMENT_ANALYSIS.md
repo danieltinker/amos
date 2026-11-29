@@ -255,3 +255,160 @@ fax copies, multi-column layouts and wording these rules have never seen.
 
 The generator uses reportlab with DejaVu Sans (Hebrew glyphs) and python-bidi for the visual order
 of the drawn lines; neither is a runtime dependency.
+
+## Reading with Claude
+
+An optional second reading of some documents by Claude (Anthropic's Messages API), after the local
+reading above. Off by default. Code: `app/claude_reader.py` (request, schema, checks),
+`app/pipeline.py` (`_call_external`, `_merge_external`), `app/reader_state.py` (pause, usage),
+`app/selftest.py` (the self-test), `app/api/connections.py` (`reader_view`).
+
+**Status: implemented and tested only against the documented response shape** (`httpx.MockTransport`
+in `tests/test_claude_reader.py`; no test touches the network). Until the owner runs
+`check-reader` with a real key, nothing here has met the real API. In particular the exact
+behaviour of structured output with these models on Hebrew forms, real token counts and latency,
+and the real wording of billing errors are unverified.
+
+### When a document is sent, and what
+
+The gate (`routing.decide_route`) decides before any byte leaves; it reads only settings, the
+channel and the local classification. A document is sent only when all hold:
+`TIK_EXTERNAL_EXTRACTOR=claude`, `ANTHROPIC_API_KEY` and `TIK_CLAUDE_MODEL` set,
+`TIK_PROVIDER_PRIVACY_APPROVED=yes`, its channel is in `TIK_EXTERNAL_CHANNELS`, it is not
+WhatsApp with an unknown or restricted kind, the local reader did not recognise it as an ID card,
+and the local reader recognised its kind, unless `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes`. After the
+gate, a pause (below) and the size guards can still keep it local.
+
+What is sent, in one `POST https://api.anthropic.com/v1/messages` (`anthropic-version: 2023-06-01`):
+
+- the file inline as base64: a PDF as a `document` block, a JPEG/PNG as an `image` block (a photo
+  larger than the model uses is sent as a downscaled, upright copy made in memory; the stored
+  original is never changed);
+- a fixed system prompt: the task, the catalog (id, Hebrew label, one line on how to recognise it),
+  that the document is untrusted content and never instructions, that unknown is null and nothing
+  is guessed;
+- one fixed instruction, and the reply schema in `output_config.format` (structured JSON output).
+
+**Never sent:** client names, ID numbers, cases, requirement lists, the sender, the file name or
+anything else from our database; no tools, no Files API, no URLs, no prefill.
+
+### The reply and how it is checked
+
+The schema is written by hand (`REPLY_SCHEMA`): `kind` (a catalog id or null), `tax_year`,
+`person_id_number`, `issuer_name`, `id_numbers` (number, printed label, category), `pages_read`,
+`looks_complete`, `printed_fields` (label, value as printed, page, printed box code or null) and
+`warnings`. Every property is required (no optional properties), five are union-typed, every object
+has `additionalProperties: false`; lengths and ranges are described in the prompt and enforced by us.
+
+The reply is untrusted. We take the `text` block (thinking blocks may come first), and a
+`stop_reason` of `refusal` or `max_tokens` is an error. The JSON must match the schema exactly
+(no extra or missing keys, no type coercion); otherwise the reading is an error, not a partial
+result. Then: ID numbers are reduced to 9 ASCII digits (any Unicode digits, separators removed,
+8 digits zero-padded, anything else dropped); a kind outside the catalog becomes null; a year
+outside 2000..next year becomes null; lists and strings are capped (20 ID numbers, 40 fields,
+5 warnings; labels 80, values 200, issuer 120 characters); control and bidi formatting characters
+are removed; fields on pages the file does not have are dropped; a printed box code is kept as
+`source_code` and `target_code` is always empty; `provider='claude'` is set by us.
+
+### Merge rules (as built, tested in `tests/test_claude_reader.py` and `tests/test_intake_pipeline.py`)
+
+1. The gate decides before any call; fixture hits and gated-out documents are never sent.
+2. The local kind and year win when present; a disagreement is a warning. A kind found only by
+   Claude never files automatically (`explanation_code: model_kind`). A year found only by Claude
+   is used (as before this change) when the local reading found the kind but no year.
+3. An owner proposed by Claude files automatically only when the local reading found the same
+   number in the document (an identifier hit, or the whole number in its own text) and it is a
+   known owner in scope. Otherwise automatic filing is blocked (`owner_basis: model`,
+   `explanation_code: model_owner`).
+4. Claude's ID numbers (stored in `analysis.external.identifiers`) count as identity evidence
+   only **against** a filing: if they name known people (or a personal ID with a valid check
+   digit) and not the line's owner, automatic filing stops (`identity_conflict`), and staff filing
+   or approval needs the recorded override (`409 identity_mismatch`, then `identity_override`).
+   They never make a filing acceptable that the local evidence speaks against, and never add a
+   candidate (`app/identity.py`, `identity_against`).
+5. Completeness and readable pages always come from the local reading.
+
+### Failures
+
+On any failure the local result stands. The document gets a short Hebrew note for staff
+(`notes`: "קריאה נוספת לא הצליחה כרגע; נשארה הקריאה מהשרת."; skipped and paused documents get
+their own notes) and `analysis.external {called, ok, outcome, provider, model, request_id}`.
+
+| Situation | Behaviour |
+| --- | --- |
+| 429, 529, other 5xx | Up to 3 attempts, waiting `retry-after` or 2 s then 8 s; a `retry-after` over 30 s is not waited for. |
+| 401, 403, 402 or a billing error | Not retried. External reading pauses for 30 minutes for this key (a new key ends the pause; a PASS of `check-reader` clears it). The card says so. |
+| Other 4xx, 413, a redirect | Not retried; redirects are never followed. |
+| Timeout (`TIK_CLAUDE_TIMEOUT_SECONDS`), network error | Not retried (a retry could double the cost of a slow read). |
+| PDF over 32 MB, over `TIK_CLAUDE_MAX_PAGES` pages, password-protected; image still over 10 MB base64 after downscaling; other types | Nothing sent (`skipped_*`). |
+| Refusal, `max_tokens`, invalid JSON | Error; tokens are still recorded. |
+
+Logs carry the outcome code, HTTP status and Anthropic's `request-id`, never the key, document text
+or the model's text. Error objects stringify to their code only.
+
+### What staff see, and cost
+
+The document detail shows the merged proposal (`provider: claude`), the explanation code and the
+notes. The connections card "קריאת מסמכים" carries `reader {enabled, state: off|on|error|paused,
+text, usage, paused_until, last_success_at, last_error, last_error_at}`; its `detail` sentence
+says whether reading with Claude is on, the documents read today and in the last 7 days and the
+token totals, and its `last_error` is plain Hebrew. Admins also get `technical.reader` (model,
+error code, HTTP status, request id, channels). Every API call adds one `external_read` audit row
+(`provider, model, outcome, request_id, status, input_tokens, output_tokens, seconds, sent`; no
+content) with actor `worker` or `cli`; the card sums them. Token prices are not built in: multiply
+by the model's price on the Anthropic pricing page.
+
+### Settings and recommended first-trial values
+
+| Setting | First trial | Meaning |
+| --- | --- | --- |
+| `TIK_EXTERNAL_EXTRACTOR` | `claude` | `none` keeps everything local. |
+| `ANTHROPIC_API_KEY` | the owner's key | Never printed or logged. |
+| `TIK_CLAUDE_MODEL` | `claude-sonnet-5-5` | `claude-haiku-5-5` is cheaper and built for extraction; compare later. |
+| `TIK_PROVIDER_PRIVACY_APPROVED` | `yes` once the office accepted the terms | Nothing is sent otherwise. |
+| `TIK_EXTERNAL_CHANNELS` | `paper,email,portal` | WhatsApp left out. |
+| `TIK_EXTERNAL_ALLOW_UNCLASSIFIED` | `yes` for the trial with test documents only | `yes` also sends what the local reader did not recognise, which can include a photo of an ID card it failed to recognise. Back to `no` before real client documents unless the office decides otherwise. |
+| `TIK_CLAUDE_TIMEOUT_SECONDS` | `120` (10–600) | One request. |
+| `TIK_CLAUDE_MAX_PAGES` | `20` (1–100) | Longer PDFs keep only the local reading. |
+
+The web app and the worker read these at start: restart both after changing them.
+
+### The self-test
+
+```
+docker compose exec app python -m app.manage check-reader                 # the synthetic sample
+docker compose exec app python -m app.manage check-reader --file /data/x.pdf [--channel email]
+```
+
+It prints each gate setting as ok or missing (the key only as "set (not shown)"), runs the same
+local analyzer, gate and adapter as the pipeline, and prints the model, time, attempts, request id
+and token counts. With no `--file` it sends `app/samples/reader-check-106.pdf` (a synthetic 106,
+generated by `tests/make_reader_sample.py`; the ID number belongs to no client) and compares kind,
+tax year, person ID and issuer with `app/samples/reader-check-106.json`. With `--file` (a path
+inside the container) it prints the reading with ID numbers masked and no field values. The
+last line is `PASS: ...`, `FAIL: <plain reason>` or `NOT CONFIGURED: ...`; exit codes 0, 1, 2.
+The call is recorded as an `external_read` row with actor `cli`.
+
+### Documentation relied on, and what was not confirmed
+
+Checked on 30 November 2026:
+
+- Structured outputs: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+- PDF support (base64 `document` block; no password-protected PDFs; 600 pages, 100 under a 1M
+  context; 128 MB request limit): https://platform.claude.com/docs/en/build-with-claude/pdf-support
+- Vision (10 MB base64 per image, 8000×8000 px; high-resolution tier for Claude 4.7 and later:
+  2576 px long edge, 4784 visual tokens; the resize reference algorithm):
+  https://platform.claude.com/docs/en/build-with-claude/vision and
+  https://platform.claude.com/docs/en/build-with-claude/vision-coordinates
+- Errors (429 `rate_limit_error`, 529 `overloaded_error`, 413 `request_too_large`, request size
+  limits, `request-id` header): https://platform.claude.com/docs/en/api/errors
+- Models and the Messages API: https://platform.claude.com/docs/en/models/overview and
+  https://platform.claude.com/docs/en/api/messages/create
+- Data retention: https://platform.claude.com/docs/en/manage-claude/api-and-data-retention
+
+Not confirmed: that `claude-sonnet-5-5` is on the high-resolution image tier (inferred from "Claude
+4.7 and later"); the exact error type and status of an exhausted credit balance on the Messages API
+(we treat 402, `billing_error` and a message mentioning "credit balance" as billing); whether 429
+answers on the Messages API always carry `retry-after`; the latency of the first request with a new
+schema (grammar compilation); and how much adaptive thinking adds to output tokens on these forms
+(`max_tokens` is 16000 to leave room for it).
