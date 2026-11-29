@@ -48,8 +48,8 @@ Successful reading of these samples proves the code paths, not accuracy on real 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
-.venv/bin/python -m pytest -q                       # SQLite: SQLITE_FINAL (at 2c01d0c)
-TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: PG_FINAL (at 2c01d0c)
+.venv/bin/python -m pytest -q                       # SQLite: 929 passed, 7 skipped (at 2c01d0c)
+TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: 934 passed, 2 skipped (at 2c01d0c)
 npm ci
 npm run typecheck
 npm run build

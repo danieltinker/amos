@@ -43,7 +43,7 @@ npm ci && npm run typecheck && npm run build
 | SQLite, by the integrator after fix round 4 and its follow-up | `2c01d0c` | 929 passed, 7 skipped |
 | PostgreSQL 16.2, by the integrator after fix round 4 and its follow-up | `2c01d0c` | 934 passed, 2 skipped |
 | **SQLite, documentation pass, final** | `2c01d0c` | **929 passed, 7 skipped**, 3 warnings, 187 s |
-| **PostgreSQL 16.2, documentation pass, final** | `2c01d0c` | PG_FINAL_ROW |
+| **PostgreSQL 16.2, documentation pass, final** | `2c01d0c` | **934 passed, 2 skipped**, 4 warnings, 349 s |
 | `npm run typecheck`, `npm run build`, by the documentation pass | `c8931b3` | passed; the rebuilt `dist/` was byte-identical to the committed one (`git status` clean) |
 
 The rows for `c8931b3` are the release as first integrated; the two bold rows are the state to rely on. The UI merge `c8931b3` changed only `frontend/`, `dist/`, `package*.json`, `scripts/build.mjs`, `tsconfig.json`, `.gitignore` and `docs/USER_GUIDE_HE.md`, so the backend results above apply to it.
