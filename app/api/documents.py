@@ -11,6 +11,7 @@ from ..contracts import Review
 from ..db import Audit, Case, Document, Requirement, audit
 from ..pipeline import touch_case
 from ..security import staff, allowed_case
+from ..filing import issuer_compatible
 from ..storage import read_original
 from ..warnings_he import staff_notes
 from .deps import auth, error, factory_of, require_staff, settings_of
@@ -132,13 +133,22 @@ def _render_preview(cfg, data, mime, page):
         raise error(422, 'preview_failed', 'לא הצלחנו להציג את העמוד; אפשר לפתוח את הקובץ המקורי')
 
 
-def _contradicts(p, case, r):
-    """A proposal value of null is not a contradiction; staff corrections win over observations."""
+def _contradicts(p, case, r, analysis=None):
+    """A proposal value of null is not a contradiction; staff corrections win over observations.
+
+    The issuer follows the same rule as filing (`filing.issuer_compatible`). The page text is not
+    in memory here, so a match that filing established for this same requirement (recorded in
+    `analysis.issuer_match`: exact, in the document's text, or chosen by staff) is honoured; a
+    document moved to another requirement is judged again."""
     values = {**p, **{k: v for k, v in (p.get('staff_correction') or {}).items() if v is not None}}
     def differs(key, expected):
         return values.get(key) is not None and values.get(key) != expected
+    match = (analysis or {}).get('issuer_match') or {}
+    issuer_settled = match.get('requirement_id') == r.id
+    issuer_differs = (bool(r.issuer) and values.get('issuer') is not None and not issuer_settled
+                      and not issuer_compatible(r.issuer, values.get('issuer')))
     return (differs('year', case.year) or differs('owner_identifier', r.owner_identifier)
-            or differs('kind', r.kind) or (bool(r.issuer) and differs('issuer', r.issuer)))
+            or differs('kind', r.kind) or issuer_differs)
 
 
 @router.post('/api/documents/{document_id}/review')
@@ -154,7 +164,7 @@ def review(document_id:str,payload:Review,request:Request):
         p=d.proposal
         if payload.decision=='approve':
             triage.check_identity(db,d,r,payload.override_reason,a.actor_id)
-        if payload.decision=='approve' and p and not payload.override_reason and _contradicts(p,case,r):
+        if payload.decision=='approve' and p and not payload.override_reason and _contradicts(p,case,r,d.analysis):
             raise HTTPException(409,'השיוך סותר את המסמך; יש לתקן את החומר לפני אישור')
         changed=db.execute(update(Document).where(Document.id==d.id,Document.version==payload.version)
                            .values(version=Document.version+1))

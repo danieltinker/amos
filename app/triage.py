@@ -13,7 +13,7 @@ from .contracts import KINDS
 from .explanations import TEXT as EXPLANATIONS, explain
 from .db import Case, Client, Document, Intake, Job, Requirement, audit
 from .filing import Facts, build_suggestion, is_restricted, issuer_compatible
-from .pipeline import touch_case
+from .pipeline import record_issuer_match, touch_case
 from .senders import resolve_sender
 
 FINAL_STATUSES = ('approved', 'superseded')
@@ -92,10 +92,13 @@ def _options(reqs):
              'case_id': r.case_id} for r in reqs]
 
 
+CHOOSE_ONE = 'ברשימה יש פריט אחד מסוג זה, ממנפיק אחר או שכבר התקבל; בחרו אותו, או הוסיפו שורה חדשה'
+CHOOSE_SEVERAL = 'ברשימה יש כמה פריטים מסוג זה ({count}); בחרו אחד מהם, או הוסיפו שורה חדשה'
+
+
 def _choose(reqs):
-    raise HTTPException(409, {'code': 'choose_requirement',
-                              'message': 'יש ברשימה כמה פריטים מסוג זה; בחרו פריט, או הוסיפו שורה חדשה',
-                              'options': _options(reqs)})
+    message = CHOOSE_ONE if len(reqs) == 1 else CHOOSE_SEVERAL.format(count=len(reqs))
+    raise HTTPException(409, {'code': 'choose_requirement', 'message': message, 'options': _options(reqs)})
 
 
 def _new_line(db, case, payload, owner, issuer):
@@ -229,6 +232,7 @@ def assign(db, document_id, payload, actor):
             fail(409, 'conflict', 'הפריט ברשימה השתנה; רעננו')
     # A chosen line with another issuer is a staff correction of the issuer.
     _record_correction(doc, payload, owner, req.issuer or issuer, actor)
+    record_issuer_match(doc, req, 'staff')
     doc.case_id = case.id
     doc.requirement_id = req.id
     doc.status = 'review'

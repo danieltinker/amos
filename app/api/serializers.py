@@ -194,6 +194,45 @@ def requirement_options(db, suggestion, client, issuer=None):
     return []
 
 
+TAKEN_REASON = 'כבר התקבל מסמך לפריט זה ברשימה'
+
+
+def holder_brief(doc):
+    return {'document_id': doc.id, 'filename': doc.filename, 'status': doc.status, 'created_at': doc.created_at}
+
+
+def live_suggestion(db, suggestion, document_id):
+    """The stored suggestion, with its action decided from the line's state now (round 3): a line
+    filled since then turns `assign` into `slot_taken` with `existing`; a line freed since then turns
+    `slot_taken` back into `assign`."""
+    if not suggestion or suggestion.get('action') not in ('assign', 'slot_taken'):
+        return suggestion
+    req = db.get(Requirement, suggestion.get('requirement_id')) if suggestion.get('requirement_id') else None
+    if req is None:
+        return suggestion
+    live = dict(suggestion)
+    reasons = [r for r in suggestion.get('reasons', []) if r != TAKEN_REASON]
+    holder = db.get(Document, req.document_id) if req.document_id and req.document_id != document_id else None
+    if holder is not None:
+        live.update(action='slot_taken', existing=holder_brief(holder), reasons=reasons + [TAKEN_REASON])
+    else:
+        live.update(action='assign', existing=None, reasons=reasons)
+    return live
+
+
+def live_explanation(d, live):
+    """(code, sentence) for staff, kept true when the suggested line changed after reading."""
+    from ..explanations import text
+    stored = d.suggestion or {}
+    if not live or live.get('action') == stored.get('action'):
+        return d.explanation_code, d.explanation
+    if live['action'] == 'slot_taken':
+        return 'slot_taken', text('slot_taken')
+    if d.explanation_code == 'slot_taken':
+        return 'line_free', text('line_free')
+    return d.explanation_code, d.explanation
+
+
 def suggestion_view(db, suggestion, issuer=None):
     if not suggestion:
         return None
@@ -303,14 +342,16 @@ def inbox_item(db, d):
     kind, year = effective_kind_year(d)
     if year is None and case is not None and requirement is not None:
         year = case.year
+    live = live_suggestion(db, d.suggestion, d.id)
+    explanation_code, explanation = live_explanation(d, live)
     return {'id': d.id, 'filename': d.filename, 'pages': d.pages, 'mime': d.mime, 'status': d.status,
             'version': d.version, 'channel': d.channel, 'source': d.source, 'entry': d.entry,
             'sender': d.sender, 'sender_label': document_sender_label(db, d), 'created_at': d.created_at,
             'kind': kind, 'kind_label': KINDS.get(kind) if kind else None, 'year': year,
             'client': client_brief(client), 'case_id': d.case_id, 'requirement_id': d.requirement_id,
             'requirement_label': requirement.label if requirement else None, 'assigned_by': d.assigned_by,
-            'suggestion': suggestion_view(db, d.suggestion, document_issuer(d)), 'explanation': d.explanation,
-            'meta': d.meta or {}, 'dismiss_reason': dismiss_reason(d), 'explanation_code': d.explanation_code,
+            'suggestion': suggestion_view(db, live, document_issuer(d)), 'explanation': explanation,
+            'meta': d.meta or {}, 'dismiss_reason': dismiss_reason(d), 'explanation_code': explanation_code,
             'identity_warning': identity_warning(db, d), 'filed_reasons': filed_reasons(db, d), 'assigned_by_name': actor_name(db, d.assigned_by),
             'reviewed_by_name': actor_name(db, (d.proposal or {}).get('reviewed_by')),
             'readable_pages': (d.analysis or {}).get('readable_pages')}

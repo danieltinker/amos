@@ -11,7 +11,7 @@ from . import malware
 from .analysis.types import LocalAnalysis, normalize
 from .contracts import KINDS, ExtractedField, Proposal
 from .db import Document, Intake, Job, Requirement, Case, Grant, Packet, audit, uid
-from .filing import AUTO_OWNER_BASES, Facts, build_suggestion, find_slot, is_restricted, known_identifiers, resolve_owner, scope_for
+from .filing import AUTO_OWNER_BASES, Facts, build_suggestion, find_slot, is_restricted, issuer_compatible, known_identifiers, resolve_owner, scope_for
 from .routing import Route, decide_route
 from .senders import resolve_sender
 from .explanations import explain
@@ -417,7 +417,15 @@ def _file_into_hint(db, doc, proposal, facts, req):
     if not _take_line(db, doc, req):
         return False, 'line_changed'
     doc.assigned_by = (doc.meta or {}).get('hint_by') or 'auto'
+    record_issuer_match(doc, req, 'staff')
     return True, ''
+
+
+def record_issuer_match(doc, req, basis):
+    """How the issuer of this line was matched when the document was filed into it: 'exact',
+    'in_text' (the line's issuer appears in the document's own text) or 'staff' (a person chose the
+    line). Approval honours it for this requirement only (app/api/documents.py `_contradicts`)."""
+    doc.analysis = {**(doc.analysis or {}), 'issuer_match': {'requirement_id': req.id, 'basis': basis}}
 
 
 def person_identifiers(analysis) -> list[str]:
@@ -444,4 +452,6 @@ def _file_automatically(db, doc, proposal, scope, facts):
         return False, code
     if not _take_line(db, doc, req):
         return False, 'line_changed'
+    exact = issuer_compatible(req.issuer, proposal.issuer)
+    record_issuer_match(doc, req, 'exact' if exact else 'in_text')
     return True, ''
