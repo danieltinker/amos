@@ -52,7 +52,7 @@ function WhatsAppTest() {
 
   async function processNow() {
     const result = await run(() => simulator.processJobs());
-    if (result) notify(result.processed ? `נקראו ${result.processed} מסמכים.` : 'אין מסמכים שמחכים לקריאה.');
+    if (result) notify(result.processed ? (result.processed === 1 ? 'נקרא מסמך אחד.' : `נקראו ${result.processed} מסמכים.`) : 'אין מסמכים שמחכים לקריאה.');
   }
 
   return (

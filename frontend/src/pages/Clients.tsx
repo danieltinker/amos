@@ -34,7 +34,7 @@ export function Clients() {
       <header className="page-header">
         <div>
           <h1>לקוחות</h1>
-          <p className="muted">{list.data ? `${list.data.total} לקוחות במשרד` : ' '}</p>
+          <p className="muted">{list.data ? (list.data.total === 1 ? 'לקוח אחד במשרד' : `${list.data.total} לקוחות במשרד`) : ' '}</p>
         </div>
         <div className="page-header__actions">
           <Button icon="userPlus" large onClick={() => navigate({ name: 'new-client' })}>לקוח חדש</Button>

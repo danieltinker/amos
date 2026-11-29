@@ -11,7 +11,7 @@ import { Status } from '../components/Status';
 import { useToast } from '../components/Toast';
 import { groupedCatalog, useApp } from '../lib/app';
 import { actorName, CHANNEL_LABEL, channelOf, DOCUMENT_STATUS, shortName } from '../lib/copy';
-import { assignLabel, dismissedSentence, senderOf, whatOf } from '../lib/describe';
+import { assignLabel, dismissedSentence, hintSentence, senderOf, whatOf } from '../lib/describe';
 import { CURRENT_TAX_YEAR, formatFull, formatWhen, yearChoices } from '../lib/format';
 import { historySentence } from '../lib/history';
 import { FileName } from '../components/FileName';
@@ -62,6 +62,9 @@ export function DocumentPanel({ id, focus = 'auto', onClose, onChanged }: PanelP
           <section className="doc-panel__facts" aria-label="מה זיהינו">
             <ArrivalLine detail={detail} />
             {detail.identity_warning && <IdentityWarningBox warning={detail.identity_warning} />}
+            {!detail.identity_warning && detail.identity_note === 'no_id_found' && (
+              <p className="quiet-note"><Icon name="info" size={16} />לא נמצאה ת״ז במסמך — כדאי לבדוק בעין.</p>
+            )}
             {(assignable || moving) && (
               <AssignForm detail={detail} autoFocusClient={focus === 'client' || moving} moving={moving} onDone={changed} onCancelMove={() => setMoving(false)} />
             )}
@@ -184,7 +187,31 @@ function IdentityWarningBox({ warning }: { warning: IdentityWarning }) {
             ))}
           </ul>
         )}
+        {(warning.reason || warning.override_reason) && <p className="small">הסיבה שנרשמה: {warning.reason || warning.override_reason}</p>}
       </div>
+    </div>
+  );
+}
+
+/** Clients the document names (by ID) as one-click choices, and weaker hints, labelled as hints. */
+function QuickClients({ suggestion, value, onChoose }: { suggestion: DocumentDetail['suggestion']; value: ClientRef | null; onChoose: (client: ClientRef) => void }) {
+  const candidates = suggestion?.candidates ?? [];
+  const seen = new Set(candidates.map(c => c.id));
+  const hints = (suggestion?.hints ?? []).filter(h => !seen.has(h.client.id) && seen.add(h.client.id));
+  if (!candidates.length && !hints.length) return null;
+  return (
+    <div className="quick-clients" role="group" aria-label="לקוחות שהמסמך קשור אליהם">
+      {candidates.length > 0 && <span className="muted small">ת״ז במסמך:</span>}
+      {candidates.map(candidate => (
+        <button key={candidate.id} type="button" className="chip" aria-pressed={value?.id === candidate.id} onClick={() => onChoose(candidate)}>
+          {shortName(candidate.name)} <bdi dir="ltr" className="muted">{candidate.identifier}</bdi>
+        </button>
+      ))}
+      {hints.map(hint => (
+        <button key={hint.client.id} type="button" className="chip chip--hint" aria-pressed={value?.id === hint.client.id} onClick={() => onChoose(hint.client)} title={hintSentence(hint)}>
+          {hintSentence(hint)}
+        </button>
+      ))}
     </div>
   );
 }
@@ -285,7 +312,9 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
   const [conflictOptions, setConflictOptions] = useState<RequirementOption[] | null>(null);
   const [assigning, setAssigning] = useState(false);
   const [requirementId, setRequirementId] = useState('');
-  const [mode, setMode] = useState<'form' | 'dismiss' | 'new-client' | 'override'>('form');
+  const [mode, setMode] = useState<'form' | 'dismiss' | 'new-client' | 'override' | 'other-owner' | 'move'>('form');
+  const [reasons, setReasons] = useState<{ override_reason?: string; other_owner_reason?: string; move_reason?: string }>({});
+  const [blocked, setBlocked] = useState('');
   const [slotChoice, setSlotChoice] = useState<'' | 'replace' | 'new' | 'copy'>('');
   const [slotConflict, setSlotConflict] = useState(false);
   const { busy, error, setError, run } = useAction();
@@ -339,14 +368,24 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
     return { requirement_id: requirementId || undefined, issuer: issuer.trim() || undefined };
   }
 
-  async function assign(overrideReason?: string) {
+  const arrival = detail.arrival_client ?? null;
+  const movingFromPortal = Boolean(arrival && client && arrival.id !== client.id && detail.source === 'portal');
+  const otherOwner = Boolean(client && owner && owner !== client.identifier && target.requirements.length === 0);
+
+  async function assign(extra: typeof reasons = reasons) {
     if (!client) return;
     if (slotTaken && slotChoice === 'copy') {
       await dismiss('כפילות של מסמך שכבר יש');
       return;
     }
+    // Ask before sending what the server will ask anyway.
+    if (movingFromPortal && !extra.move_reason) return setMode('move');
+    if (otherOwner && !extra.other_owner_reason) return setMode('other-owner');
+    setReasons(extra);
+    setMode('form');
     setAssigning(true);
     setError('');
+    setBlocked('');
     try {
       await documents.assign(detail.id, {
         version: detail.version,
@@ -357,7 +396,7 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
         create_case: !target.caseData,
         create_requirement: true,
         ...lineFields(),
-        ...(overrideReason ? { override_reason: overrideReason } : {}),
+        ...extra,
       });
       notify(`שויך לתיק של ${shortName(client.name)} לשנת ${year}. עכשיו הוא מחכה לבדיקה.`);
       await onDone();
@@ -367,8 +406,11 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
         setLineChoice('');
         return;
       }
-      if (problem instanceof ApiError && problem.code === 'identity_mismatch') {
-        setMode('override');
+      if (problem instanceof ApiError && problem.code === 'identity_mismatch') return setMode('override');
+      if (problem instanceof ApiError && problem.code === 'other_owner') return setMode('other-owner');
+      if (problem instanceof ApiError && problem.code === 'move_needs_reason') return setMode('move');
+      if (problem instanceof ApiError && problem.code === 'cross_case') {
+        setBlocked('בשרת הזה אי אפשר להעביר מסמך מהפורטל לתיק של לקוח אחר. אפשר לסמן אותו כלא רלוונטי ולבקש מהלקוח הנכון לשלוח אותו.');
         return;
       }
       if (problem instanceof ApiError && problem.code === 'slot_taken') {
@@ -397,6 +439,7 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
   }
 
   const offerNewClient = suggestion?.action === 'new_client' && !client && !moving && Boolean(suggestedOwner);
+  const arrivalName = arrival ? shortName(arrival.name) : detail.source === 'portal' ? detail.sender_label : '';
 
   if (mode === 'new-client') {
     return (
@@ -421,6 +464,11 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
     <div className="stack">
       <h3 className="facts-title">{moving ? 'העברה ללקוח אחר' : 'מה זיהינו'}</h3>
       {detail.status === 'queued' && <Notice kind="info">קוראים את המסמך… אפשר כבר לשייך בעצמכם.</Notice>}
+      {detail.source === 'portal' && arrivalName && !moving && (
+        <Notice kind="info">
+          הגיע מהפורטל של {arrivalName}.{movingFromPortal ? ` המסמך שייך כנראה ללקוח אחר: אפשר להעביר אותו (עם סיבה קצרה), או לסמן אותו כלא רלוונטי.` : ''}
+        </Notice>
+      )}
       {detail.status !== 'restricted' && detail.channel === 'whatsapp' && ['106', '867', 'id'].includes(kind) && (
         <Notice kind="info">הגיע בוואטסאפ. לפני השיוך כדאי לוודא במקור שהמסמך באמת של הלקוח.</Notice>
       )}
@@ -433,18 +481,9 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
       {!suggestion && detail.explanation && !moving && <p className="reasons">{detail.explanation}</p>}
       {!moving && <AnalysisNotes detail={detail} />}
 
-      {!moving && (suggestion?.candidates?.length ?? 0) > 0 && (
-        <div className="quick-clients" role="group" aria-label="לקוחות שמתאימים">
-          <span className="muted small">בחירה מהירה:</span>
-          {suggestion!.candidates!.map(candidate => (
-            <button key={candidate.id} type="button" className="chip" aria-pressed={client?.id === candidate.id} onClick={() => setClient(candidate)}>
-              {shortName(candidate.name)} <bdi dir="ltr" className="muted">{candidate.identifier}</bdi>
-            </button>
-          ))}
-        </div>
-      )}
+      {!moving && <QuickClients suggestion={suggestion} value={client} onChoose={setClient} />}
 
-      <ClientPicker label="של מי המסמך?" value={client} onChange={setClient} autoFocus={autoFocusClient} />
+      <ClientPicker label="של מי המסמך?" value={client} onChange={value => { setBlocked(''); setClient(value); }} autoFocus={autoFocusClient} />
       <div className="field-grid">
         <SelectField label="סוג המסמך" value={kind} onChange={e => setKind(e.target.value)}>
           <option value="" disabled>בחירת סוג</option>
@@ -484,13 +523,32 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
       )}
       {client && !target.loading && !askLine && !slotTaken && <TargetHint target={target} year={year} client={client} />}
       {error && <Notice kind="error">{error}</Notice>}
+      {blocked && <Notice kind="warn">{blocked}</Notice>}
 
       {mode === 'override' ? (
         <InlineReason
           label="במסמך מופיעה ת״ז של מישהו אחר. למה לשייך בכל זאת?"
           confirmLabel="שיוך עם הסבר"
           placeholder="למשל: המסמך על שם בן הזוג, והוא חלק מהתיק"
-          onConfirm={reason => assign(reason)}
+          onConfirm={reason => assign({ ...reasons, override_reason: reason })}
+          onCancel={() => setMode('form')}
+          busy={assigning}
+        />
+      ) : mode === 'other-owner' ? (
+        <InlineReason
+          label="למה המסמך על שם אדם אחר? (למשל: בת זוג)"
+          confirmLabel="שיוך עם הסבר"
+          quickReasons={['המסמך על שם בת הזוג', 'המסמך על שם בן הזוג', 'המסמך על שם ילד בתיק']}
+          onConfirm={reason => assign({ ...reasons, other_owner_reason: reason })}
+          onCancel={() => setMode('form')}
+          busy={assigning}
+        />
+      ) : mode === 'move' ? (
+        <InlineReason
+          label={`למה להעביר את המסמך מהפורטל של ${arrivalName} לתיק של ${client ? shortName(client.name) : 'לקוח אחר'}?`}
+          confirmLabel="העברה עם הסבר"
+          placeholder="למשל: הלקוח שלח בטעות מסמך של אחיו"
+          onConfirm={reason => assign({ ...reasons, move_reason: reason })}
           onCancel={() => setMode('form')}
           busy={assigning}
         />
@@ -508,8 +566,8 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
           {offerNewClient ? (
             <Button large icon="userPlus" onClick={() => setMode('new-client')}>לקוח חדש עם ת״ז {suggestedOwner}</Button>
           ) : (
-            <Button large onClick={() => assign()} disabled={!ready} busy={assigning || busy} icon="folder">
-              {slotTaken ? SLOT_LABELS[slotChoice || 'none'] : client ? assignLabel(action, year) : 'שיוך לתיק'}
+            <Button large onClick={() => assign()} disabled={!ready || !!blocked} busy={assigning || busy} icon="folder">
+              {slotTaken ? SLOT_LABELS[slotChoice || 'none'] : movingFromPortal && client ? `העברה לתיק של ${shortName(client.name)}` : client ? assignLabel(action, year) : 'שיוך לתיק'}
             </Button>
           )}
           <div className="row">
@@ -608,7 +666,7 @@ function FiledView({ detail, onDone, onMove }: { detail: DocumentDetail; onDone:
   const notify = useToast();
   const [fields, setFields] = useState<ExtractedField[]>(() => fieldsOf(detail));
   const [checked, setChecked] = useState(false);
-  const [mode, setMode] = useState<'idle' | 'completion' | 'override'>('idle');
+  const [mode, setMode] = useState<'idle' | 'completion' | 'override' | 'unassign'>('idle');
   const [identityConflict, setIdentityConflict] = useState(false);
   const { busy, error, setError, run } = useAction();
   const clientName = detail.client ? shortName(detail.client.name) : 'הלקוח';
@@ -684,16 +742,47 @@ function FiledView({ detail, onDone, onMove }: { detail: DocumentDetail; onDone:
           busy={busy}
         />
       )}
+      {mode === 'unassign' && <UnassignBox detail={detail} onDone={onDone} onCancel={() => setMode('idle')} />}
       {mode === 'idle' && (
         <div className="facts-actions">
           <Button large icon="check" onClick={() => run(() => approve())} disabled={!checked} busy={busy}>אישור סופי</Button>
           <div className="row">
             <Button variant="quiet" onClick={() => setMode('completion')}>בקשת השלמה מהלקוח</Button>
             <Button variant="quiet" onClick={onMove}>העברה ללקוח אחר</Button>
+            <Button variant="quiet" onClick={() => setMode('unassign')}>ביטול שיוך</Button>
             <ReanalyzeButton detail={detail} onDone={onDone} />
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Undo a filing. A list line this filing created can go with it (ticked by default). */
+function UnassignBox({ detail, onDone, onCancel }: { detail: DocumentDetail; onDone: () => Promise<void>; onCancel: () => void }) {
+  const [removeLine, setRemoveLine] = useState(true);
+  const { busy, error, run } = useAction();
+  const notify = useToast();
+  const line = detail.created_line;
+
+  async function unassign() {
+    if (await run(() => documents.unassign(detail.id, detail.version, Boolean(line) && removeLine))) {
+      notify(line && removeLine ? 'השיוך בוטל, והשורה שנוספה הוסרה מהרשימה.' : 'השיוך בוטל. המסמך חזר לדואר הנכנס.');
+      await onDone();
+    }
+  }
+
+  return (
+    <div className="inline-reason">
+      <p>המסמך יחזור ללשונית "מחכים לך", והשורה בתיק תחזור ל"עוד לא התקבל".</p>
+      {line && (
+        <Checkbox label={<>להסיר גם את השורה שנוספה לרשימה ({line.label})</>} checked={removeLine} onChange={e => setRemoveLine(e.target.checked)} />
+      )}
+      {error && <Notice kind="error">{error}</Notice>}
+      <div className="row">
+        <Button variant="secondary" onClick={unassign} busy={busy}>ביטול השיוך</Button>
+        <Button variant="quiet" onClick={onCancel}>חזרה</Button>
+      </div>
     </div>
   );
 }

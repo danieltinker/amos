@@ -458,7 +458,7 @@ function DetailsCard({ client, onSaved }: { client: ClientRecord; onSaved: () =>
             <dt>טלפון</dt><dd><span className="ltr">{client.phone ? formatPhone(client.phone) : 'לא הוזן'}</span></dd>
             <dt>מייל</dt><dd><span className="ltr">{client.email || 'לא הוזן'}</span></dd>
             <dt>עיסוק</dt><dd>{client.occupation || 'לא הוזן'}</dd>
-            <dt>פעילות</dt><dd>{sectorLabel(client.sector)}</dd>
+            <dt>פעילות</dt><dd>{client.sector_label || sectorLabel(client.sector)}</dd>
             {client.license && <><dt>רישיון</dt><dd>{client.license}</dd></>}
           </dl>
         )}

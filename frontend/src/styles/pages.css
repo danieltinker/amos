@@ -251,3 +251,6 @@
 .identity-box ul { margin: var(--space-2) 0 0; padding-inline-start: var(--space-5); }
 .quick-clients { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .quick-clients .chip[aria-pressed='true'] { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+.quiet-note { display: flex; gap: var(--space-2); align-items: flex-start; color: var(--ink-2); font-size: var(--text-sm); }
+.quiet-note svg { flex: none; margin-top: 4px; color: var(--ink-3); }
+.chip--hint { border-style: dashed; }

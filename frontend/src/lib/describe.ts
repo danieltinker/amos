@@ -47,10 +47,23 @@ function oneClickAllowed(suggestion: Suggestion): boolean {
   return known && action && suggestion.confidence === 'high' && !lineChoiceNeeded;
 }
 
+/** `מאיה לוי ושל נועם כהן`: names joined for "ת״ז של …". */
 function namesOf(candidates: { name: string }[]): string {
-  const names = candidates.map(c => shortName(c.name));
+  const names = [...new Set(candidates.map(c => shortName(c.name)))];
   if (names.length <= 1) return names.join('');
-  return names.slice(0, -1).join(', ') + ' או ל' + names[names.length - 1];
+  return names.slice(0, -1).join(', של ') + ' ושל ' + names[names.length - 1];
+}
+
+const HINT_WORDS: Record<string, string> = {
+  sender: 'נשלח מהטלפון או מהמייל הרשומים של',
+  staff_hint: 'סומן בהעלאה כמסמך של',
+  line_owner: 'ברשימת החומרים יש שורה על שם',
+  name_in_text: 'במסמך מופיע השם של',
+};
+
+/** `רמז: נשלח מהטלפון הרשום של נועם כהן`. A hint is never presented as proof. */
+export function hintSentence(hint: { client: { name: string }; reason: string }): string {
+  return `רמז: ${HINT_WORDS[hint.reason] ?? 'יש קשר ל'} ${shortName(hint.client.name)}`;
 }
 
 function describeSuggestion(item: InboxItem, suggestion: Suggestion): Pick<RowDescription, 'sentence' | 'primary' | 'secondary'> {
@@ -73,18 +86,22 @@ function describeSuggestion(item: InboxItem, suggestion: Suggestion): Pick<RowDe
     };
   }
   const candidates = suggestion.candidates ?? [];
+  const hints = suggestion.hints ?? [];
   if (suggestion.action === 'choose_client' || !suggestion.client) {
+    const open = { kind: 'open' as const, label: 'בחירת לקוח', focus: 'client' as const };
     if (candidates.length >= 2) {
-      return {
-        sentence: `${kindWord} יכול להתאים ל${namesOf(candidates)}. צריך לבחור.`,
-        primary: { kind: 'open', label: 'בחירת לקוח', focus: 'client' },
-        secondary: false,
-      };
+      return { sentence: `במסמך מופיעות ת״ז של ${namesOf(candidates)}. צריך לבחור.`, primary: open, secondary: false };
     }
-    const hint = candidates[0] ?? suggestion.client;
+    if (candidates.length === 1) {
+      return { sentence: `במסמך מופיעה ת״ז של ${shortName(candidates[0].name)}. כדאי לבדוק לפני השיוך.`, primary: open, secondary: false };
+    }
+    if (hints.length) {
+      return { sentence: `לא נמצאה במסמך ת״ז של לקוח. ${hintSentence(hints[0])}.`, primary: open, secondary: false };
+    }
+    const guess = suggestion.client;
     return {
-      sentence: hint ? `אולי זה ${kindWord} של ${shortName(hint.name)}. כדאי לבדוק לפני השיוך.` : item.explanation || 'לא ברור של מי המסמך.',
-      primary: { kind: 'open', label: 'בחירת לקוח', focus: 'client' },
+      sentence: guess ? `אולי זה ${kindWord} של ${shortName(guess.name)}. כדאי לבדוק לפני השיוך.` : item.explanation || 'לא ברור של מי המסמך.',
+      primary: open,
       secondary: false,
     };
   }

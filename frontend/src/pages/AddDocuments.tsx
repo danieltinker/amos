@@ -67,7 +67,8 @@ interface AddDocumentsProps {
 }
 
 export function AddDocuments({ initialFiles = [], presetClient = null, presetYear, presetRequirementId, onClose }: AddDocumentsProps) {
-  const [step, setStep] = useState<Step>('channel');
+  // From a line on the client page the files are usually on paper in hand: skip straight to the files.
+  const [step, setStep] = useState<Step>(presetRequirementId ? 'files' : 'channel');
   const [channel, setChannel] = useState<ManualChannel>('paper');
   const [lines, setLines] = useState<Line[]>(() => initialFiles.map(lineFor));
   const [sender, setSender] = useState('');
@@ -119,7 +120,7 @@ export function AddDocuments({ initialFiles = [], presetClient = null, presetYea
       documentId: '', duplicate: false, detail: null, fromEmail: subject,
     }));
     if (!extra.length && !skipped.length) {
-      update(line.key, { state: 'failed', error: 'לא מצאנו בהודעה קבצים לשמירה.' });
+      update(line.key, { state: 'failed', error: 'לא מצאנו בהודעה קבצים לשמירה.', retriable: false });
       return;
     }
     setLines(list => list.flatMap(item => (item.key === line.key ? [...extra, ...skipped] : [item])));
@@ -220,9 +221,10 @@ export function AddDocuments({ initialFiles = [], presetClient = null, presetYea
           setClient={setClient}
           year={year}
           setYear={setYear}
+          onChangeChannel={() => setStep('channel')}
         />
       )}
-      {step === 'results' && <ResultsStep lines={lines} running={running} onRetry={retry} onOpen={line => setOpenLine(line.key)} />}
+      {step === 'results' && <ResultsStep lines={lines} running={running} onRetry={retry} onOpen={line => setOpenLine(line.key)} chosenLine={presetRequirementId} />}
       {openDetail && (
         <DocumentPanel
           id={openDetail.duplicateOf?.document_id ?? openDetail.documentId}
@@ -268,6 +270,7 @@ interface FilesStepProps {
   setClient: (value: ClientRef | null) => void;
   year: number;
   setYear: (value: number) => void;
+  onChangeChannel: () => void;
 }
 
 function FilesStep(props: FilesStepProps) {
@@ -290,7 +293,7 @@ function FilesStep(props: FilesStepProps) {
 
   return (
     <div className="stack">
-      <p className="chosen-channel"><Icon name={chosen.icon} /> {chosen.arrived}</p>
+      <p className="chosen-channel"><Icon name={chosen.icon} /> {chosen.arrived} <Button variant="quiet" onClick={props.onChangeChannel}>שינוי</Button></p>
       <label className={'dropzone' + (over ? ' dropzone--over' : '')} onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={onDrop}>
         <Icon name="upload" size={32} />
         <b>גררו לכאן קבצים, או לחצו לבחירה</b>
@@ -356,6 +359,15 @@ function resultText(line: Line): { text: string; tone: 'ok' | 'wait' | 'busy' | 
   }
 }
 
+/** The upload was started from one line: say whether the document landed there. */
+function lineResult(detail: DocumentDetail, requirementId: string): { text: string; tone: 'ok' | 'wait' } {
+  if (detail.requirement_id === requirementId) {
+    return { text: `נכנס לשורה שבחרתם: ${detail.requirement_label ?? detail.kind_label ?? 'המסמך'} · מחכה לבדיקה`, tone: 'ok' };
+  }
+  const why = detail.identity_warning?.text || detail.explanation;
+  return { text: `נשמר ✓ · לא נכנס לשורה שבחרתם${why ? `: ${why}` : ''} · מחכה לשיוך שלך`, tone: 'wait' };
+}
+
 function duplicateText(where: Line['duplicateOf']): string {
   if (!where) return 'הקובץ הזה כבר התקבל קודם. לא נשמר פעם שנייה.';
   const place = where.client ? `בתיק של ${shortName(where.client.name)}${where.year ? ` לשנת ${where.year}` : ''}` : 'בדואר הנכנס';
@@ -394,20 +406,20 @@ function resultsHeading(lines: Line[]): string {
   const failed = lines.filter(line => line.state === 'failed');
   const retriable = failed.filter(line => line.retriable !== false && line.file).length;
   const parts: string[] = [];
-  if (fresh) parts.push(`נשמרו ${countText(fresh, 'מסמך חדש אחד', 'מסמכים חדשים')}.`);
+  if (fresh) parts.push(fresh === 1 ? 'נשמר מסמך חדש אחד.' : `נשמרו ${fresh} מסמכים חדשים.`);
   if (copies) parts.push(`${countText(copies, 'קובץ אחד', 'קבצים')} כבר ${copies === 1 ? 'התקבל' : 'התקבלו'} קודם.`);
   if (failed.length) parts.push(`${countText(failed.length, 'קובץ אחד לא נשמר', 'קבצים לא נשמרו')}.`);
   if (retriable) parts.push(retriable === 1 ? 'אפשר לנסות שוב את הקובץ המסומן.' : 'אפשר לנסות שוב את הקבצים המסומנים.');
   return parts.join(' ') || 'לא נשמרו מסמכים.';
 }
 
-function ResultsStep({ lines, running, onRetry, onOpen }: { lines: Line[]; running: boolean; onRetry: (line: Line) => void; onOpen: (line: Line) => void }) {
+function ResultsStep({ lines, running, onRetry, onOpen, chosenLine }: { lines: Line[]; running: boolean; onRetry: (line: Line) => void; onOpen: (line: Line) => void; chosenLine?: string }) {
   return (
     <div className="stack">
       <h3 className="step-title" aria-live="polite">{running ? 'שומרים את המסמכים…' : resultsHeading(lines)}</h3>
       <ul className="result-list" aria-live="polite" aria-relevant="additions text">
         {lines.map(line => {
-          const result = resultText(line);
+          const result = chosenLine && line.state === 'done' && line.detail ? lineResult(line.detail, chosenLine) : resultText(line);
           return (
             <li key={line.key} className={'result-line result-line--' + result.tone}>
               <span className="result-line__icon" aria-hidden="true">
