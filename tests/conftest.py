@@ -15,6 +15,9 @@ With TIK_TEST_POSTGRES=1 the whole suite runs against a real PostgreSQL server:
 Tests that only make sense on SQLite can use the `sqlite_only` marker or check `USING_POSTGRES`.
 """
 import os
+from pathlib import Path
+import shutil
+import tempfile
 import uuid
 
 import pytest
@@ -42,7 +45,7 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(scope='session')
-def postgres_server(tmp_path_factory):
+def postgres_server():
     """One PostgreSQL server for the whole session, or None when running on SQLite."""
     if not USING_POSTGRES:
         yield None
@@ -55,12 +58,16 @@ def postgres_server(tmp_path_factory):
         import pgserver
     except ImportError:
         pytest.exit('TIK_TEST_POSTGRES=1 needs the pgserver package: pip install -r requirements-dev.txt', returncode=4)
-    data_dir = tmp_path_factory.mktemp('postgres')
+    # Not under pytest's tmp_path: pytest deletes old /tmp/pytest-of-<user>/pytest-N folders when
+    # another pytest run starts (for example a second checkout on the same machine), which would
+    # pull the data directory out from under a running server.
+    data_dir = Path(tempfile.mkdtemp(prefix='tik-test-postgres-'))
     server = pgserver.get_server(data_dir, cleanup_mode='delete')
     try:
         yield server
     finally:
         server.cleanup()
+        shutil.rmtree(data_dir, ignore_errors=True)
 
 
 class ExternalServer:
