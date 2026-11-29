@@ -136,15 +136,18 @@ def test_inbox_tabs_counts_and_item_shape(env):
     assert item['id'] == suggested
     assert set(item) == {'id', 'filename', 'pages', 'mime', 'status', 'version', 'channel', 'source', 'entry',
                          'sender', 'sender_label', 'created_at', 'kind', 'kind_label', 'year', 'client', 'case_id',
-                         'requirement_id', 'requirement_label', 'assigned_by', 'suggestion', 'explanation', 'meta'}
+                         'requirement_id', 'requirement_label', 'assigned_by', 'suggestion', 'explanation', 'meta',
+                         'assigned_by_name', 'reviewed_by_name', 'readable_pages'}
     assert item['kind'] == '106' and item['kind_label'] == 'טופס 106' and item['client'] is None
     assert set(item['suggestion']) == {'action', 'confidence', 'client', 'case_id', 'requirement_id', 'kind',
-                                       'kind_label', 'year', 'owner_identifier', 'reasons'}
+                                       'kind_label', 'year', 'owner_identifier', 'reasons', 'requirement_options'}
+    assert item['suggestion']['requirement_options'] == [] and item['readable_pages'] == [1]
     assert item['suggestion']['client'] == {'id': 'demo-maya', 'name': 'מאיה לוי · דוגמה', 'identifier': MAYA}
     assert item['meta']['subject'] == 'טופס' and item['sender_label'] == 'someone@example.invalid'
     review = c.get('/api/inbox?tab=review').json()['items'][0]
     assert review['id'] == filed and review['client']['id'] == 'demo-maya'
     assert review['requirement_label'] == 'טופס 106' and review['assigned_by'] == 'auto' and review['suggestion'] is None
+    assert review['assigned_by_name'] == 'המערכת' and review['reviewed_by_name'] is None
 
 
 def test_inbox_filters(env):

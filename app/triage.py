@@ -11,7 +11,9 @@ from sqlalchemy import select, update
 from .contacts import grant_enrolled_contacts
 from .contracts import KINDS
 from .db import Case, Client, Document, Intake, Job, Requirement, audit
+from .filing import Facts, build_suggestion, is_restricted
 from .pipeline import touch_case
+from .senders import resolve_sender
 
 FINAL_STATUSES = ('approved', 'superseded')
 ASSIGNABLE = ('needs_matching', 'restricted', 'review', 'needs_completion', 'dismissed')
@@ -227,5 +229,44 @@ def reanalyze(db, document_id, version, actor):
     for case_id in {old_case, doc.case_id} - {None}:
         touch_case(db, case_id)
     audit(db, actor, 'document_reanalysis_requested', doc.id)
+    db.commit()
+    return doc
+
+
+def _stored_facts(doc):
+    """Facts for a fresh suggestion, from the stored proposal and analysis summary (no re-reading)."""
+    proposal = doc.proposal or {}
+    summary = doc.analysis or {}
+    hits = summary.get('identifiers') or []
+    identifiers = [h['value'] for h in hits if h.get('value')]
+    valid = [h['value'] for h in hits if h.get('checksum_valid') and h.get('context') in ('person_id', 'unknown')]
+    owner = proposal.get('owner_identifier')
+    if owner and owner not in identifiers:
+        identifiers.append(owner)
+    return Facts(kind=proposal.get('kind') or summary.get('kind'), year=proposal.get('year') or summary.get('year'),
+                 issuer=proposal.get('issuer') or summary.get('issuer'), identifiers=identifiers,
+                 valid_identifiers=valid)
+
+
+def restore(db, document_id, version, actor, settings):
+    """Undo "not relevant": back to the queue with its suggestion (rebuilt when it had none)."""
+    doc = load_document(db, document_id)
+    if doc.status != 'dismissed':
+        fail(409, 'not_assignable', 'רק מסמך שסומן כלא רלוונטי אפשר להחזיר')
+    _claim_version(db, doc, version)
+    old_case = doc.case_id
+    doc.case_id = arrival_case_id(db, doc)
+    doc.requirement_id = None
+    doc.assigned_by = ''
+    kind = (doc.proposal or {}).get('kind')
+    # The WhatsApp restriction still applies to restored WhatsApp material.
+    doc.status = 'restricted' if is_restricted(doc, kind, settings) else 'needs_matching'
+    doc.explanation = 'הוחזר לטיפול; המסמך מחכה לשיוך'
+    if not doc.suggestion:
+        sender_clients = resolve_sender(db, doc.sender).client_ids if doc.sender else []
+        doc.suggestion = build_suggestion(db, doc, _stored_facts(doc), sender_clients)
+    for case_id in {old_case, doc.case_id} - {None}:
+        touch_case(db, case_id)
+    audit(db, actor, 'document_restored', doc.id)
     db.commit()
     return doc

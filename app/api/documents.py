@@ -187,6 +187,15 @@ def reanalyze(document_id: str, payload: VersionRequest, request: Request):
         return document_detail(db, triage.reanalyze(db, document_id, payload.version, a.actor_id))
 
 
+@router.post('/api/documents/{document_id}/restore')
+def restore(document_id: str, payload: VersionRequest, request: Request):
+    with factory_of(request)() as db:
+        a = auth(request, db)
+        require_staff(a)
+        doc = triage.restore(db, document_id, payload.version, a.actor_id, settings_of(request))
+        return document_detail(db, doc)
+
+
 @router.get('/api/audit')
 def audit_list(request:Request):
     with factory_of(request)() as db:
