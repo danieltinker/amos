@@ -96,7 +96,7 @@ function describeSuggestion(item: InboxItem, suggestion: Suggestion): Pick<RowDe
       return { sentence: `במסמך מופיעה ת״ז של ${shortName(candidates[0].name)}. כדאי לבדוק לפני השיוך.`, primary: open, secondary: false };
     }
     if (hints.length) {
-      return { sentence: `לא נמצאה במסמך ת״ז של לקוח. ${hintSentence(hints[0])}.`, primary: open, secondary: false };
+      return { sentence: `לא נמצאה במסמך ת״ז של לקוח. ${hints.filter((hint, i) => hints.findIndex(other => other.client.id === hint.client.id) === i).slice(0, 2).map(hint => hintSentence(hint) + '.').join(' ')}`, primary: open, secondary: false };
     }
     const guess = suggestion.client;
     return {
@@ -164,6 +164,8 @@ export function describeItem(item: InboxItem, names: Record<string, string> = {}
       return { ...base, sentence: `נבדק ואושר בתיק של ${whose}.`, primary: { kind: 'open', label: 'פתיחה' } };
     case 'dismissed':
       return { ...base, sentence: dismissedSentence(item), primary: { kind: 'restore', label: 'החזרה לטיפול' } };
+    case 'moved':
+      return { ...base, sentence: item.explanation || 'הועבר לתיק אחר.', primary: { kind: 'open', label: 'פתיחה' } };
   }
 }
 

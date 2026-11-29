@@ -384,6 +384,9 @@ function describeDone(detail: DocumentDetail): { text: string; tone: 'ok' | 'wai
   const suggestion = detail.suggestion;
   if (detail.identity_warning) return { text: `נשמר ✓ · ${detail.identity_warning.text} · מחכה לאישור שלך`, tone: 'wait' };
   if (suggestion?.action === 'slot_taken') return { text: `נשמר ✓ · כבר יש בתיק ${suggestionPhrase(suggestion)} · מחכה להחלטה שלך`, tone: 'wait' };
+  if (suggestion && Array.isArray(suggestion.candidates) && suggestion.candidates.length === 0 && suggestion.hints?.length) {
+    return { text: 'נשמר ✓ · לא נמצאה במסמך ת״ז של לקוח · מחכה לשיוך שלך', tone: 'wait' };
+  }
   if (suggestion?.client) {
     return { text: `נראה כמו ${suggestionPhrase(suggestion)} · מחכה לאישור שלך`, tone: 'wait' };
   }

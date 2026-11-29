@@ -50,6 +50,7 @@ export const DOCUMENT_STATUS: Record<DocumentStatus, { label: string; tone: Tone
   approved: { label: 'נבדק ואושר', tone: 'approved' },
   superseded: { label: 'הוחלף בגרסה חדשה', tone: 'neutral' },
   dismissed: { label: 'לא רלוונטי', tone: 'neutral' },
+  moved: { label: 'הועבר לתיק אחר', tone: 'neutral' },
 };
 
 /** What a client sees about one of their uploads. Nothing about matching or analysis. */
@@ -62,6 +63,7 @@ export const PORTAL_DOCUMENT_STATUS: Record<DocumentStatus, string> = {
   approved: 'נבדק במשרד',
   superseded: 'הוחלף בגרסה חדשה',
   dismissed: 'התקבל במשרד',
+  moved: 'התקבל במשרד',
 };
 
 export const ENTITY_TYPES: [EntityType, string][] = [

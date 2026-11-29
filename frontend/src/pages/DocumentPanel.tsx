@@ -62,7 +62,7 @@ export function DocumentPanel({ id, focus = 'auto', onClose, onChanged }: PanelP
           <section className="doc-panel__facts" aria-label="מה זיהינו">
             <ArrivalLine detail={detail} />
             {detail.identity_warning && <IdentityWarningBox warning={detail.identity_warning} />}
-            {!detail.identity_warning && detail.identity_note === 'no_id_found' && (
+            {!detail.identity_warning && detail.identity_note === 'no_id_found' && detail.explanation_code !== 'only_hints' && !(detail.suggestion?.hints?.length && !detail.suggestion?.candidates?.length && detail.status === 'needs_matching') && (
               <p className="quiet-note"><Icon name="info" size={16} />לא נמצאה ת״ז במסמך — כדאי לבדוק בעין.</p>
             )}
             {(assignable || moving) && (
@@ -187,7 +187,7 @@ function IdentityWarningBox({ warning }: { warning: IdentityWarning }) {
             ))}
           </ul>
         )}
-        {(warning.reason || warning.override_reason) && <p className="small">הסיבה שנרשמה: {warning.reason || warning.override_reason}</p>}
+        {(warning.override?.reason || warning.reason || warning.override_reason) && <p className="small">הסיבה שנרשמה: {warning.override?.reason || warning.reason || warning.override_reason}{warning.override?.by_name ? ` (${warning.override.by_name})` : ''}</p>}
       </div>
     </div>
   );

@@ -121,7 +121,9 @@ export type DocumentStatus =
   | 'needs_completion'
   | 'approved'
   | 'superseded'
-  | 'dismissed';
+  | 'dismissed'
+  /** Client view only: an own upload the office moved to another case. */
+  | 'moved';
 
 export type Channel = 'portal' | 'paper' | 'email' | 'whatsapp';
 export type ManualChannel = 'paper' | 'email' | 'whatsapp';
@@ -357,7 +359,9 @@ export interface Suggestion {
 export interface IdentityWarning {
   text: string;
   identifiers: { value: string; client: { id: string; name: string } | null }[];
-  /** The reason recorded when someone filed or approved anyway. */
+  /** Who filed or approved anyway, and why. */
+  override?: { reason: string; by?: string; by_name?: string; at?: string } | null;
+  /** Older shapes. */
   reason?: string | null;
   override_reason?: string | null;
 }
