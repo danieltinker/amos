@@ -3,7 +3,13 @@
 `app/analysis/` reads one file and reports facts about it: the form kind, the tax year, the 9-digit
 numbers it contains and what they are labelled as, the issuer, synthetic fields and the page marker.
 It is pure: bytes in, facts out. It never imports the database, opens no network connection and
-never writes or logs page text. The pipeline (spec §6) decides what the facts mean.
+never writes or logs page text. The pipeline (spec §6; [AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6)
+decides what the facts mean. Warnings are short English codes kept in `analysis.warnings`;
+`app/warnings_he.py` turns them into the Hebrew `notes` of `GET /api/documents/{id}` for staff.
+
+System requirements: `pypdfium2` (in `requirements.txt`) and the `tesseract` binary with `heb`, `eng`
+and `osd` data (osd is used for the orientation retry). Without tesseract, or with `TIK_OCR=off`,
+scans are kept for staff with a warning.
 
 **Status: implemented and tested on synthetic documents only.** Results on the synthetic set below
 are not accuracy on real documents. The rules are drafts and must be validated on authorised real
@@ -227,8 +233,9 @@ fax copies, multi-column layouts and wording these rules have never seen.
   the limit. `קבלה` alone (0.6) does not classify; it needs a number (`קבלה מספר`) or a second
   receipt phrase such as `התקבל מאת`.
 - **9-digit numbers that are not IDs** (policy, account, licence numbers) are reported with context
-  `unknown`. Only the pipeline's intersection with the client list gives them meaning; a `new_client`
-  suggestion should require `person_id` context as well as a valid check digit.
+  `unknown`. Only the pipeline's intersection with the client list gives them meaning. The pipeline suggests
+  `new_client` only for an identifier in `person_id` context with a valid check digit
+  (`pipeline.PERSON_CONTEXTS`), so a bare policy or account number never proposes a new client.
 - **Mixed-direction lines** that start with Latin inside a Hebrew document can come out with the
   Hebrew and Latin parts swapped when the Hebrew has fewer letters than the Latin.
 - **OCR model.** The stock `heb` model is the fast one. `tessdata_best` may read small print better
