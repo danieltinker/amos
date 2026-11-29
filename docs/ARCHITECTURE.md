@@ -85,7 +85,7 @@ flowchart TD
     Retry --> Failed["Fifth failure: visible problem"]
 ```
 
-`/api/ready` answers 200 only when the database answers, the schema is at the migration head, the data directory is writable and the worker's heartbeat is less than 120 s old. `python -m app.worker` never migrates; it waits for the schema head. Only `python -m app.manage migrate` (the web container's entrypoint) migrates. Connector state (IMAP progress, the WhatsApp token pause, the heartbeat) lives in the `connector_state` table. Details: [EMAIL_INTAKE.md](EMAIL_INTAKE.md), [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md).
+`/api/ready` answers 200 only when the database answers, the schema is at the migration head, the data directory is writable and the worker's heartbeat is less than 120 s old. `python -m app.worker` never migrates; it waits for the schema head. Migrations run from `python -m app.manage migrate` (the web container's entrypoint runs it first) and again, as a no-op when at head, when the web app starts. Connector state (IMAP progress, the WhatsApp token pause, the heartbeat) lives in the `connector_state` table. Details: [EMAIL_INTAKE.md](EMAIL_INTAKE.md), [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md).
 
 ## Current domain model
 
@@ -308,6 +308,6 @@ Annual and periodic bookkeeping packets need separate contracts. Generated repor
 - Identity strings preserve leading zeroes and need typed normalization. Sender identity and document ownership are different facts.
 - Mutations use version checks (compare-and-set); requirement slots and job and media claims use conditional updates. These are tested on SQLite and PostgreSQL 16.
 - Queue ownership, retries and visible exceptions are application state. A model cannot create arbitrary jobs or grant permissions.
-- Schema changes are Alembic migrations; only `manage migrate` runs them. Backup and restore: `scripts/backup.py` (PostgreSQL plus originals) and `scripts/backup_test.py` (local SQLite).
+- Schema changes are Alembic migrations, applied by `manage migrate` and at web-app startup, never by the separate worker. Backup and restore: `scripts/backup.py` (PostgreSQL plus originals) and `scripts/backup_test.py` (local SQLite).
 - Settings are declared once in `app/config.py`; secrets are never logged or returned.
 - API contracts and OpenAPI belong to this CRM. Never hand them to a customer as evidence of vendor support.

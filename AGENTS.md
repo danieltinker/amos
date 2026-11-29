@@ -26,7 +26,7 @@ This repository is Amos, branded **תיק / Tik** in the Hebrew UI. It is a CRM 
 
 - Keep a modular monolith; avoid premature distributed services.
 - Settings are declared once, in `app/config.py`. `.env.staging.example` must list exactly the settings the app reads (`tests/test_deploy_settings.py` fails when they drift).
-- Schema changes are Alembic migrations in `migrations/versions/`, never `Base.metadata.create_all()`. Only `python -m app.manage migrate` migrates; `python -m app.worker` waits for the schema head.
+- Schema changes are Alembic migrations in `migrations/versions/`, never `Base.metadata.create_all()`. Migrations run from `python -m app.manage migrate` and at web-app startup (`create_app`); `python -m app.worker` never migrates and waits for the schema head.
 - Run both test suites before you finish, and record the exact environment, results and untested paths:
   - `.venv/bin/python -m pytest -q` (SQLite);
   - `TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q` (a real PostgreSQL through `pgserver`, from `requirements-dev.txt`).
