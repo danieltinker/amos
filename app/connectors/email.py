@@ -31,6 +31,7 @@ import zipfile
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from ..db import ConnectorState, Document, Intake
 from ..pipeline import ingest
@@ -76,7 +77,9 @@ REASONS = {
     'nested_too_deep': 'הודעה מועברת בתוך הודעה מועברת יותר מדי פעמים: יש לפתוח אותה ולהוסיף את הקבצים ידנית',
     'too_many_parts': 'ההודעה מכילה יותר מדי חלקים; חלק מהקבצים לא נבדקו: יש להוסיף אותם ידנית',
     'unreadable': 'לא ניתן לקרוא את הקובץ מתוך ההודעה: יש לבקש לשלוח אותו שוב',
+    'store_failed': 'שמירת הקובץ נכשלה: יש לפתוח את ההודעה ולהוסיף את הקובץ ידנית',
 }
+FAILED_REASONS = frozenset({'invalid_file', 'store_failed'})
 # Skipped for a reason staff do not need to act on: never shown as a problem.
 QUIET_REASONS = frozenset({'inline_image', 'signature'})
 
@@ -84,7 +87,6 @@ MSG_NO_ATTACHMENTS = 'ההודעה לא כללה קובץ מצורף. אם נש�
 MSG_NOTHING_USABLE = 'לא נמצא בהודעה קובץ שאפשר לקלוט'
 MSG_OVERSIZE = 'ההודעה גדולה מ־{mb} MB ולא נקלטה. היא נשארה בתיבת הדואר; יש לשמור את הקבצים ולהוסיף אותם ידנית'
 MSG_POISON = 'ההודעה לא נקלטה בגלל שגיאה חוזרת. היא נשארה בתיבת הדואר; יש לפתוח אותה ולהוסיף את הקבצים ידנית'
-MSG_STORE_FAILED = 'שמירת הקובץ נכשלה: יש לפתוח את ההודעה ולהוסיף את הקובץ ידנית'
 
 
 class EmailRejected(Exception):
@@ -575,6 +577,12 @@ def _store_attachment(db, settings, ctx: _Context, index: int, attachment):
         db.rollback()
         detail = exc.detail if isinstance(exc.detail, str) else REASONS['invalid_file']
         return {'filename': filename, 'reason': 'invalid_file', 'detail': detail, 'key': key}
+    except IntegrityError:
+        raise   # a concurrent run is storing the same message; the caller answers 409 / retries
+    except Exception as exc:
+        db.rollback()
+        logger.warning('Email attachment %d could not be stored (%s)', index, type(exc).__name__)
+        return {'filename': filename, 'reason': 'store_failed', 'detail': REASONS['store_failed'], 'key': key}
 
 
 def _message_status(documents, problems) -> tuple[str, str, str]:
@@ -600,7 +608,7 @@ def _problem_rows(ctx: _Context, skipped, delivered: bool):
         quiet = item['reason'] in QUIET_REASONS
         if quiet or not delivered:
             status = 'ignored'
-        elif item['reason'] == 'invalid_file':
+        elif item['reason'] in FAILED_REASONS:
             status = 'failed'
         else:
             status = 'non_document'
