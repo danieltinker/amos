@@ -10,7 +10,7 @@ import os
 import secrets
 
 ROOT = Path(__file__).resolve().parent.parent
-APP_VERSION = '0.2.0-dev'
+APP_VERSION = '0.2.0'
 ENVIRONMENTS = ('test', 'staging', 'production')
 CHANNELS = ('portal', 'paper', 'email', 'whatsapp')
 MIB = 1024 * 1024

@@ -43,7 +43,7 @@ def login(client, n=1):
 
 def test_public_config_in_test(env):
     _, c = env
-    assert c.get('/api/config').json() == {'environment': 'test', 'product': 'תיק', 'version': '0.2.0-dev',
+    assert c.get('/api/config').json() == {'environment': 'test', 'product': 'תיק', 'version': '0.2.0',
                                            'test_login': True, 'portal_enabled': True, 'mfa_required': False}
 
 
@@ -132,7 +132,7 @@ def test_staging_headers_config_and_seed(staging):
     app, c = staging
     r = c.get('/api/config')
     assert r.headers['Strict-Transport-Security'].startswith('max-age=')
-    assert r.json() | {} == {'environment': 'staging', 'product': 'תיק', 'version': '0.2.0-dev',
+    assert r.json() | {} == {'environment': 'staging', 'product': 'תיק', 'version': '0.2.0',
                              'test_login': False, 'portal_enabled': False, 'mfa_required': False}
     assert c.get('/api/health').json()['environment'] == 'staging'
     from app.db import Client
