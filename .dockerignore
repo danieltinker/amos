@@ -1,8 +1,23 @@
+# Keep the build context small and free of secrets and private data.
 .git
+.github
 .venv
 .data
-.env
+.pytest_cache
 node_modules
 test-results
 __pycache__
+**/__pycache__
+*.pyc
+*.log
+*.sqlite*
+# Real env files hold passwords and keys; they reach containers through compose, never the image.
+.env
+.env.*
+!.env*.example
+# The image builds its own dist/ from frontend/ source.
 dist
+# Backups contain client documents.
+*.tar
+*.dump
+backups
