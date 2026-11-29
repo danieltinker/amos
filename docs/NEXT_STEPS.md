@@ -1,13 +1,13 @@
 # Prioritized implementation backlog
 
-This is the execution queue for a fresh agent, updated for release 0.2.0 (29 November 2026) including the two fix rounds after the independent verification (`cc4fb7c`). Continue the existing implementation; do not restart from screenshots or rebuild an unrelated demo. Scope and owner inputs are in [AGENT_HANDOFF.md](AGENT_HANDOFF.md); evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md).
+This is the execution queue for a fresh agent, updated for release 0.2.0 (29 November 2026) including four fix rounds after two independent verifications (release candidate `2c01d0c`). Continue the existing implementation; do not restart from screenshots or rebuild an unrelated demo. Scope and owner inputs are in [AGENT_HANDOFF.md](AGENT_HANDOFF.md); evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md).
 
 ## 1. Done in 0.2.0 (from the 0.1.0 backlog)
 
 | Old item | Done | Evidence |
 | --- | --- | --- |
-| A1 migrations | Alembic `0001`–`0004`; a populated 0.1.0 database upgrades | `test_migrations.py` on SQLite and PostgreSQL |
-| A1 PostgreSQL path | Full suite on PostgreSQL 16.2, including concurrency and idempotency | 828 passed, 2 skipped |
+| A1 migrations | Alembic `0001`–`0005`; a populated 0.1.0 database upgrades | `test_migrations.py` on SQLite and PostgreSQL |
+| A1 PostgreSQL path | Full suite on PostgreSQL 16.2, including concurrency and idempotency | [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §2 |
 | A1 separate worker | `python -m app.worker` with heartbeat, `/api/ready`, SIGTERM handling, logging by exception type | `test_foundation_worker.py`; rehearsal step 4 |
 | A1 coordinated backup/restore | `scripts/backup.py` (PostgreSQL dump plus originals, hashes, refuses to overwrite) | `test_backup_postgres.py`; rehearsal steps 8–10 (on the build machine) |
 | A2 staff identity | Password sign-in, lockout, throttling, authenticator, forced steps, admin users screen, CLI; test routes not registered in staging | `test_auth_*`; staging walkthrough |
@@ -19,41 +19,44 @@ This is the execution queue for a fresh agent, updated for release 0.2.0 (29 Nov
 | B3 UX (part) | Frontend split into modules with typed API; inbox-first screens; no `prompt()`; forced-step screens; history as sentences; undo for "not relevant" | Typecheck, build, headless-Chrome walkthrough |
 | New | Local analyzer (PDF text, Hebrew OCR, rules); email intake (`.eml` and IMAP); suggestions with one-click filing; deployment package and CI workflow | See the test report |
 | Verifier V1–V19 (fix rounds 1 and 2) | Identity check with recorded override; issuer choice and issuer-in-text rule; replace or new line for a taken line; reopen an approval; office-wide duplicates; reasons kept after filing; unclassified documents stay local; a model-only kind never files; isolated previews; staff-only dismissal reasons; true explanation sentences; problem codes and acknowledge; per-cause upload errors; one meaning for card counts; free-space readiness; streamed backups; lockout per account and address; one HSTS value; a seeded-case Hebrew 106 sample | `tests/test_integration_fixround.py`, `tests/test_integration_round2.py`; [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §8 |
+| Second verification (fix rounds 3 and 4) | One issuer rule for filing and approval; suggestions read against the line's current state; identity evidence includes unlabelled known numbers (scans); a reason for a new line in another person's name; clients open only their own uploads and approved filed documents; staff hints held out of the case until filed; a client's wrong upload no longer blocks the office's copy; moving a portal upload with a reason; removing a line created by a mistaken filing; reasons of at least 5 characters; candidates versus hints; uploads refused when storage is low; UI for all of these | `tests/test_integration_round3.py`, `tests/test_integration_round4.py`; UI final check |
 
 ## 2. Gates before real client documents go in
 
 Nothing below has been done. Each needs a named person, a date and a written result. Until all are passed, staging holds synthetic documents only.
 
-1. **The Docker image built and run.** Build the `staging` and `test` images (CI defines both; neither has been built), start `compose.staging.yaml` on the staging host with a real domain, and go through [DEPLOYMENT.md](DEPLOYMENT.md) §3.6: certificate, `/api/ready` 200, test routes 404, read-only filesystem and dropped capabilities working, the worker reading a scan with OCR inside the container, PostgreSQL 17.
-2. **A restore drill on the real host.** Nightly backups running and copied off the server encrypted; one drill of [DEPLOYMENT.md](DEPLOYMENT.md) §9.2 passed, with the counts compared.
-3. **A real mailbox test.** A dedicated test mailbox at a provider with IMAP and app passwords; synthetic PDFs, an unsupported attachment, a forwarded message and an oversize message sent from real mail clients (Outlook, Gmail, a phone app); check the inbox, the problems list, the "מייל" card and that mail is only marked read.
-4. **A Meta test number.** A separate WhatsApp Business test number and app ([WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md) §3): real handshake and signature behind Caddy, a PDF and a photo downloaded, a text message shown as "no file", a revoked token shown on the card. Confirm the media host and the 7-day media window from Meta's current pages.
-5. **The accountant's review of the catalog and the analyzer.** The catalog labels and client hints (`app/contracts.py`), the kind rules (`app/analysis/rules.py`), and the open points in [DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md) (payroll-system 106 layouts, pension 106, 806 versus 857, Bituach Leumi titles, combined insurance statements), checked on **authorised real samples** in a controlled setting, with kind/year/ID results recorded per document type. Critical misfiles counted separately from coverage.
-6. **The privacy decision about the external reader.** Whether Claude (or any external reader) may be used at all, for which channels and kinds, under which written provider terms (retention, region, training). Until then `TIK_EXTERNAL_EXTRACTOR=none`. If yes: measure it on the same authorised samples before enabling.
-7. **Device tests with the four employees.** Each employee on their own machine and browser: sign-in with the authenticator app on their phone, the inbox, add documents, the document panel, client page, settings. Clients' portal on their phones if the portal is enabled (needs SMTP). Record what confused them.
-8. **Virus scanning on, or declined in writing**, and the rest of the checklist in [DEPLOYMENT.md](DEPLOYMENT.md) §13.
+### 2a. Owner and operator gates (decisions and real accounts; no code)
 
-## 3. Remaining work, re-prioritised
+1. **Independent verification of the release candidate.** The third pass on `2c01d0c` ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §8) must report no open major finding about identity or visibility.
+2. **The Docker image built and run** on the staging host: build the `staging` image (CI defines it; it has never been built), start `compose.staging.yaml` with a real domain, and go through [DEPLOYMENT.md](DEPLOYMENT.md) §3.6: certificate, `/api/ready` 200 including `disk`, test routes 404, the read-only filesystem and dropped capabilities working, the worker reading a scan with OCR inside the container, PostgreSQL 17.
+3. **Backups off the host and a restore drill there.** Nightly backups running, copied off the server encrypted to a target the office chose, with an agreed retention; one drill of [DEPLOYMENT.md](DEPLOYMENT.md) §9.2 passed, counts compared.
+4. **Access during the trial.** The office decides between an office IP allow-list and a shared trial password (both are commented in `deploy/Caddyfile`, [DEPLOYMENT.md](DEPLOYMENT.md) §3.7), or decides in writing to go without; the chosen block is enabled and tried from outside. Without it the account-wide lockout backstop (50 failures from many addresses) is the only limit on guessing.
+5. **A real mailbox test.** A dedicated test mailbox at a provider with IMAP and app passwords; synthetic PDFs, an unsupported attachment, a forwarded message and an oversize message from real mail clients (Outlook, Gmail, a phone app); check the inbox, the problems list, the "מייל" card and that mail is only marked read.
+6. **A Meta test number.** A separate WhatsApp Business test number and app ([WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md) §3): real handshake and signature behind Caddy, a PDF and a photo downloaded, a text message shown as "no file", a revoked token shown on the card. Confirm the media host and the 7-day media window from Meta's current pages.
+7. **The accountant's review of the catalog and the analyzer** on **authorised real samples** in a controlled setting: catalog labels and client hints (`app/contracts.py`), kind rules (`app/analysis/rules.py`), and the open points in [DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md) (payroll 106 layouts, pension 106, 806 versus 857, Bituach Leumi titles, combined insurance statements); results per document type, with critical misfiles and identity-check misses counted separately from coverage.
+8. **The privacy decision about the external reader**: whether it may be used at all, for which channels and kinds, under which written provider terms. Until then `TIK_EXTERNAL_EXTRACTOR=none`; if yes, measure it on the same samples first.
+9. **Device tests with the four employees**, each on their own machine and browser, with the authenticator app on their phone; clients' portal on their phones if the portal is enabled (needs SMTP). Record what confused them.
+10. **Virus scanning on, or declined in writing**, a person named to watch `/api/ready` (disk) and the certificate mail, and the rest of the checklist in [DEPLOYMENT.md](DEPLOYMENT.md) §13.
 
-### Priority 1 — needed for the gates above
+## 3. Software work, re-prioritised
 
-- **Approval uses the old exact issuer comparison.** Filing accepts a line whose issuer text appears in the document, but approval (`_contradicts` in `app/api/documents.py`) still compares the issuer exactly, so the seeded-case sample `106-maya-2025-employer-a.pdf` is filed automatically and then refused at approval unless a reason is given (found in the final rehearsal, [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4). Use `filing.issuer_compatible` there, with a test that approves the sample.
-- **Re-verification of the final commit.** The independent verification ran on `c8931b3`; the fix rounds have their own tests but have not been re-verified independently.
-- **The office UI for the round-2 backend features.** At `cc4fb7c` the UI does not yet use `filed_reasons`, `identity_warning` and the override on assign, `candidates`, `slot_taken` with replace/new line, `reopen`, `duplicate_of`, `explanation_code`, problem `reason_text` and acknowledge. Until it does, these exist only in the API. (A UI round is in progress.)
-- **Real-sample evaluation harness.** A way to run the analyzer over an authorised folder outside the repository and produce a per-type table (kind, year, identifiers, issuer) without storing page text or committing samples.
-- **Reanalyze from the UI.** The endpoint exists; the office UI has no button (useful after installing OCR or changing rules).
-- **Off-host backups.** `deploy/backup-staging.sh` keeps backups on the same host. Copying them elsewhere, encrypted, needs a chosen target and a script or procedure, and a retention decision with the office.
-- **Access during the trial.** `deploy/Caddyfile` has commented blocks for an office IP allow-list and a shared trial password. The office decides whether to use one; then it must be enabled and tested on the real host.
+### Priority 1 — helps the gates above
+
+- **Real-sample evaluation harness.** Run the analyzer and the identity evidence over an authorised folder outside the repository and produce a per-type table (kind, year, identifiers, issuer, identity evidence found) without storing page text or committing samples.
+- **Alerting on low disk.** `/api/ready` reports `disk` and uploads are refused with `507 storage_full` below `TIK_MIN_FREE_MB`, but nothing alerts by itself; an uptime monitor or a small script that mails the operator is needed.
+- **The "why" after a person files.** For automatic filing `filed_reasons` lists the evidence; after a staff filing it says only who filed it. Keep the analyzer's evidence beside the staff action.
+- **A hostile file through the isolated preview** in staging (intake refuses malformed files first, so this was never exercised end to end).
 
 ### Priority 2 — before a wider trial
 
-- **OAuth for mailboxes that refuse passwords** (Microsoft 365, and Google Workspace tenants without app passwords): Entra/Google app registration and token refresh. Until then such offices add mail by hand.
-- **One joint document for two clients** (a joint bank 867): today it is filed for one client only; linking the same original to a second case is a product decision.
-- **"Request from the client" beyond copying a message**: today the office has no built-in way to ask a client for a missing document (the verifier's V14); a copyable request text or a sent reminder is a product decision (no autonomous reminders).
+- **OAuth for mailboxes that refuse passwords** (Microsoft 365, and Google Workspace tenants without app passwords). Until then such offices add mail by hand.
+- **One joint document for two clients** (a joint bank 867): filed for one client only today; linking the same original to a second case is a product decision.
+- **Asking a client for a missing document** beyond "העתקת הודעה ללקוח" (which only copies a ready text): sending it, or a portal link, is a product decision (no autonomous reminders).
 - **Portal for email-only contacts** (`request-code` looks contacts up by phone only); SMTP delivery tested against a real server.
 - **HEIC conversion, multi-page photo grouping, mixed-document PDFs** with page lineage.
 - **Private versioned object storage** and orphan reconciliation between files and SQL.
 - **Webhook rate limiting at the proxy**, and a decision whether `/api/ready` stays public.
+- **A stronger sign-in limit than the account-wide backstop** (about 4,800 guesses a day from many addresses) if the site stays open to the internet: for example the trial restriction permanently, or single sign-on.
 - **WhatsApp acknowledgments**, only if wanted: fixed wording after durable storage, under Meta's messaging rules.
 - Keyboard, screen-reader and phone layout tests; review of the UI copy by the office.
 

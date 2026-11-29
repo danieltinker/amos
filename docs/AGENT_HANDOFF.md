@@ -1,6 +1,6 @@
 # Full handoff for an agent with no previous context
 
-Handoff updated 29 November 2026 for application release **0.2.0**, including the two fix rounds that followed the independent verification (commit `cc4fb7c`). The 0.1.0 baseline was implemented and originally tested on 11 November 2026; 0.2.0 was built on 29 November 2026 against [plan/V0_2_SPEC.md](plan/V0_2_SPEC.md). Read this document as an engineering handoff, not a production-readiness certificate.
+Handoff updated 29 November 2026 for application release **0.2.0**, including the four fix rounds that followed two independent verifications (release candidate `2c01d0c`). The 0.1.0 baseline was implemented and originally tested on 11 November 2026; 0.2.0 was built on 29 November 2026 against [plan/V0_2_SPEC.md](plan/V0_2_SPEC.md). Read this document as an engineering handoff, not a production-readiness certificate.
 
 ## 1. What we are building and why
 
@@ -52,14 +52,14 @@ Evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) (tests, rehearsal, wal
 | Client portal | Baseline tests; portal walkthrough at 390 px in `test` | Real SMTP delivery (staging portal is off without it); email-only contacts cannot request a code; device and accessibility tests |
 | Upload, storage, malware hook | Tests for every channel; scan before parsing; size limits incl. chunked bodies | Real ClamAV; managed object storage; HEIC; mixed-document splitting; preview not isolated |
 | Local analysis | `test_analysis_*` (207); 23/23 synthetic Hebrew samples; e2e tests with the real engine | **No real document read**; rules and catalog wording unreviewed by the accountant |
-| Filing and suggestions | `test_intake_pipeline.py`, `test_triage_*`, `test_e2e_upload.py`, `test_integration_fixround.py`, `test_integration_round2.py` (identity check, issuer choice, replace, reopen, duplicates) | Calibration on real samples; the accountant's view of which suggestions are safe; **the office UI at `cc4fb7c` does not yet offer replace, reopen, the identity override on assign or acknowledging problems** (API only) |
+| Filing and suggestions | `test_intake_pipeline.py`, `test_triage_*`, `test_e2e_upload.py`, `test_integration_fixround.py`, `test_integration_round2.py`, `test_integration_round3.py`, `test_integration_round4.py` (identity evidence and overrides, issuer rule, replace, reopen, copies, moves, client visibility); UI walked through these flows against the real backend (UI report, final check) | Calibration on real samples; the accountant's view of which suggestions are safe; the third independent verification |
 | External reader (Claude) | Gate tests (`test_e2e_gate.py`) over every channel; adapter over a mock transport | Any real call; provider terms; accuracy |
 | Email intake | 113 email tests; simulated IMAP; `.eml` upload in the walkthrough | Any real mailbox or provider; Microsoft 365 (no OAuth) |
 | WhatsApp intake | 79 WhatsApp tests over `httpx.MockTransport` | Any Meta account: handshake, signature, Graph, media host, 7-day media window |
 | PostgreSQL and migrations | Full suite on PostgreSQL 16.2; populated 0.1.0 upgrade to `0004` | PostgreSQL 17 |
 | Backup and restore | `test_backup_postgres.py`; rehearsal steps 8–10 | A drill on the real staging host |
 | Deployment package | `docker compose config`; `sh -n`; entrypoint commands run directly in the rehearsal; `test_deploy_settings.py`; free-space readiness check and streamed backup (`test_integration_round2.py`) | **No image built or container run**; Caddy not run; backups not yet copied off the host |
-| Office UI | Typecheck and build; headless-Chrome walkthrough in `test` and staging; the independent verifier's walkthrough at `c8931b3` | The round-2 backend features (above) in the UI; the four employees on their own machines; keyboard and screen-reader tests |
+| Office UI | Typecheck and build; headless-Chrome walkthroughs in `test` and staging after each round (final check on the round-4 backend); two independent verifiers' walkthroughs (`c8931b3`, `a0670c5`) | The four employees on their own machines; keyboard and screen-reader tests; real phones |
 | Annual packet and Liram | Baseline simulator tests | Book-readiness gate, target mappings, real vendor execution and reports |
 | Income/expenses and VAT | Product requirements and boundaries only | Period models, accounting proposals, professional rules and vendor operations |
 | Production | `TIK_ENV=production` refused at startup | Every gate in [NEXT_STEPS.md](NEXT_STEPS.md) plus named client sign-off |
@@ -82,6 +82,7 @@ The 0.1.0 test report is [TEST_REPORT.md](TEST_REPORT.md) and the repository-imp
 | `app/extraction.py` | `FixtureExtractor` (test only), `NullExtractor`, `ClaudeExtractor`, `external_from_settings` |
 | `app/triage.py` | Staff actions: assign (with replace, new line, identity check), unassign, dismiss, restore, reopen, reanalyze (compare-and-set on versions) |
 | `app/explanations.py` | Stable `explanation_code` values and one true Hebrew sentence each |
+| `app/identity.py` | Identity evidence: the numbers in a document that speak about known people |
 | `app/senders.py`, `app/contacts.py` | Sender normalisation and resolution; contact grants |
 | `app/connectors/email.py`, `app/connectors/whatsapp.py` | Connectors: parse/ingest/poll/status; media fetch/status |
 | `app/worker.py` | Worker loop (jobs, email poll, WhatsApp fetch, heartbeat); `python -m app.worker` |
@@ -94,7 +95,7 @@ The 0.1.0 test report is [TEST_REPORT.md](TEST_REPORT.md) and the repository-imp
 | `frontend/` | React/TypeScript UI: `src/api.ts` (only server calls), `src/pages/`, `src/components/`, `src/lib/`, `src/styles/`; `src/mock/` is linked only by `npm run build:mock` |
 | `dist/` | Built UI, tracked for the quickstart |
 | `fixtures/` | English hash-pinned PDFs (`manifest.json`), `he/` (23 synthetic Hebrew samples, `expected.json`), `email/` (six `.eml` samples) |
-| `tests/` | 904 tests; `conftest.py` selects PostgreSQL with `TIK_TEST_POSTGRES=1`; `e2e_support.py` |
+| `tests/` | 936 tests; `conftest.py` selects PostgreSQL with `TIK_TEST_POSTGRES=1`; `e2e_support.py` |
 | `Dockerfile`, `compose.yaml`, `compose.staging.yaml`, `deploy/`, `.env.staging.example`, `.github/workflows/ci.yml` | Deployment package ([DEPLOYMENT.md](DEPLOYMENT.md)) |
 | `scripts/` | `start_test.py`, `dev.py`, `backup.py` (PostgreSQL), `backup_test.py` (SQLite), fixture generators, `build.mjs` |
 | `docs/openapi.json` | API snapshot generated from the test-environment app (includes `/api/test/*`) |
@@ -107,9 +108,11 @@ Every channel ends in `pipeline.ingest()`: malware scan (when `TIK_CLAMAV_HOST` 
 
 Fields: `source` is who delivered the bytes (`portal`, `office`, `whatsapp`, `email`); `channel` is how it reached the office (`portal`, `paper`, `email`, `whatsapp`); `entry` is `portal`, `manual`, `connector` or `test`. A staff upload marked "WhatsApp" has `source=office`, `channel=whatsapp`.
 
-**Duplicates.** Deduplication is by content hash. Portal uploads deduplicate only within the client's case, so a client learns nothing about other clients' files. Every other source (staff and connectors) is deduplicated across the whole office: the same bytes stored anywhere become a `duplicate` intake of the existing document, and the staff upload answer carries `duplicate_of {document_id, status, client, year}`.
+**Already-received copies** (`pipeline._office_copy`). Deduplication is by content hash. A portal upload deduplicates only within the client's own case, so a client learns nothing about other clients' files. For a staff or connector upload, the earlier copy that makes it "already received" is, in this order: a copy in the same case; else a copy filed to a line that is under review or approved (a client's portal copy only once it is approved); else an unfiled office or connector copy. A dismissed copy, and a client's own unapproved portal upload, never block. The staff upload answer then carries `duplicate_of {document_id, status, client, year}`.
 
-**Upload hint.** `POST /api/intake/uploads` accepts `requirement_id` (the line the clerk started from). After reading, that line is used only when the document's personal IDs are empty or include the line's owner and the kind is unknown or matches; otherwise the document waits with `identity_conflict`, `not_on_list` or `slot_taken`.
+**Upload hint.** A staff "I know whose it is" choice (`client_id` + `year`, or `requirement_id` from a line) is stored as `meta.hint_case_id` with `case_id = null` until the document is filed, so the client cannot see it meanwhile; it is matched only against that case. The upload answer carries a top-level `case_id` (the hinted case). After reading, a chosen line is used only when the identity check passes (below) and the kind is unknown or matches; otherwise the document waits with `identity_conflict`, `not_on_list` or `slot_taken`.
+
+**Low disk.** Below `TIK_MIN_FREE_MB` free, `ingest` refuses before storing anything: `507 {code: storage_full, retriable: false}` (an IMAP mail stays unread, a WhatsApp download is retried).
 
 **Refused files** answer `422 {code, message, retriable: false}` with a per-cause code (`unsupported_type` naming the detected type, `empty`, `too_large`, `too_many_pixels`, `corrupt_pdf`, `encrypted_pdf`, `too_many_pages`, `active_content`); every 413 is JSON with `code: too_large`.
 
@@ -136,17 +139,26 @@ Every waiting document carries `explanation_code` (stable, from `app/explanation
 
 The owner is the one identifier found in the document that is an `owner_identifier` of a requirement, or a client identifier, in the candidate cases (`owner_basis=identifier_in_document`). None or several means no owner. Any 9-digit token counts here, whatever its label. A `new_client` suggestion is stricter: only an identifier labelled as a personal ID (`person_id` context) with a valid check digit.
 
-### Identity check
+### Identity rules (who a document belongs to)
 
-A document that names another person cannot be filed or approved under someone else without a recorded override. `triage.check_identity` compares the document's personal IDs (`person_id` context, from the stored analysis) with the line owner: when the document has personal IDs and the owner is not among them, `assign` and approval answer `409 identity_mismatch {identifiers}` unless `override_reason` is sent, which is audited as `identity_override`. A document without readable IDs is not blocked. When a document names a known client other than the one it came in for (case, chosen line, staff hint or sender contact), the suggestion is `choose_client`, low confidence, with the named client first in `candidates`, and the detail carries `identity_warning {text, identifiers}`. The portal client only sees a neutral sentence and never the other client.
+These are what the code checks; a person can override most of them with a recorded reason. They are not a guarantee that nothing is misfiled.
+
+- **Evidence** (`app/identity.py`, `evidence`): every 9-digit number found in the document, whatever its label, that is a client's identifier or the owner of any requirement in the office, plus numbers labelled as a personal ID with a valid check digit even when nobody knows them. A scan whose ID label OCR could not read still counts when the number is known. A document with no evidence is not blocked; staff see `identity_note: "no_id_found"` ("no ID found, check by eye").
+- **When a reason is required.** Filing (`assign`, a line chosen at upload) and approval check the line owner against the evidence (`triage.check_identity`). If the document has evidence and the owner is not in it, the answer is `409 identity_mismatch {identifiers}` unless `override_reason` (5–500 characters) is sent. The override is audited (`identity_override`), stored in `analysis.identity_override`, and shown in `identity_warning.override {reason, by, by_name, at}` after filing and after approval. Automatic filing never overrides.
+- **Lines in another person's name.** Creating a new line whose owner is not the case's client (for example a spouse's 106 in the client's case) needs `other_owner_reason`, otherwise `409 other_owner`; it is audited as `other_owner_line`. A line that already exists with that owner files without a question, automatically too. A line owner makes a client only a `line_owner` hint, and only for the same kind and year.
+- **Candidates and hints.** `suggestion.candidates` are only clients whose own ID is in the document; "several clients" is said only for two or more. Sender, staff hint, line owner and a name in the text are `hints` (with `only_hints` when there is no candidate). A joint document can be filed for one client only.
+- **What a client can see and open** (`serializers.client_may_open`): its own uploads, and documents filed to a line, **approved**, in a case where the contact's grant has `can_view_documents`. Nothing else appears in the case lists, and `/content` and `/preview` answer 403. A line's `document_id` is `null` in the client view unless the client may open that document (the line's status is still shown). Staff-only data (`suggestion`, `analysis`, `meta`, `sender`, `proposal`, `identity_warning`, the dismissal reason) never reaches a client session.
+- **Moving a portal upload** to another client's case needs `move_reason` (5–500 characters), otherwise `409 move_needs_reason`; the identity check still applies and the move is audited as `document_moved`. The uploader's portal keeps a neutral receipt (status `moved`).
+- **Undoing a filing that created a line**: the detail shows `created_line` while the line holds nothing else; `unassign` with `remove_created_line: true` deletes it (`409 line_in_use` otherwise; audited `requirement_removed`).
+- **Reasons** (override, other owner, move, dismiss, reopen, review override) need at least 5 characters.
 
 ### Issuer rule and the choice staff get
 
-Automatic filing, suggestions and `assign` share `filing.issuer_compatible`: a requirement without an issuer accepts any document; otherwise the issuers must be equal after Hebrew normalisation, **or** the requirement's issuer text (at least 3 characters, normalised) must appear in the document's own text. When the list has the same kind only from another issuer, nothing is created silently: the suggestion carries `requirement_options` and the document's issuer, and `assign` answers `409 choose_requirement {options}` until staff pick a line (`requirement_id`; the line's issuer is recorded as a staff correction so approval sees no contradiction) or ask for `new_line: true` (a second employer). The seeded demo 106 lines expect `EMPLOYER-A`; `fixtures/he/106-maya-2025-employer-a.pdf` files automatically against them, `106-maya-2025.pdf` gets the choice. **Known defect:** the approval contradiction check (`_contradicts` in `app/api/documents.py`) still compares issuers exactly, so approving the `employer-a` sample needs an `override_reason` ([NEXT_STEPS.md](NEXT_STEPS.md) §3).
+Automatic filing, suggestions, `assign` **and approval** share `filing.issuer_compatible`: a requirement without an issuer accepts any document; otherwise the issuers must be equal after Hebrew normalisation, or the requirement's issuer text (at least 3 characters, normalised) must appear in the document's own text. Filing records how it matched in `analysis.issuer_match {requirement_id, basis: exact | in_text | staff}`; approval honours a recorded match only for the same requirement, so a document moved to another line is judged again. When the list has the same kind only from another issuer, nothing is created silently: the suggestion carries `requirement_options` and the document's issuer, and `assign` answers `409 choose_requirement {options}` until staff pick a line (`requirement_id`) or ask for `new_line: true` (a second employer). The seeded demo 106 lines expect `EMPLOYER-A`; `fixtures/he/106-maya-2025-employer-a.pdf` is filed automatically and approved without a reason, `106-maya-2025.pdf` gets the choice.
 
 ### A line that already holds a document
 
-When the slot is taken the suggestion is `slot_taken` with `existing {document_id, filename, status, created_at}`. `assign` then needs `replace: true` (an unapproved earlier document is `superseded` at once; an approved one stays approved, the new one waits in review on that line and approving it supersedes the old one; the answer carries `replaced`) or `new_line: true`. Without either, `409 slot_taken`.
+Suggestions are read against the line's current state (`serializers.live_suggestion`): a line another document now holds shows `slot_taken` with `existing {document_id, filename, status, created_at}`; a line that became free shows `assign` (`explanation_code: line_free`). On a taken line `assign` needs `replace: true` (an unapproved earlier document is `superseded` at once; an approved one stays approved, the new one waits in review on that line and approving it supersedes the old one; the answer carries `replaced`) or `new_line: true`. Without either, `409 slot_taken`.
 
 ### Reopening an approval
 
@@ -162,11 +174,11 @@ A document with `source == 'whatsapp'` (the connector, and the test simulator) w
 
 ### Suggestions
 
-When a document is not filed it gets a `suggestion`: `assign`, `add_requirement`, `open_case`, `choose_client`, `new_client` or `slot_taken`, with `high`/`medium`/`low` confidence, Hebrew reasons and `candidates` (client briefs) when there is a choice. High means identifier in the document plus kind and year. A sender or a name in the text alone is `low` and never files. A joint document (two clients' IDs) gets `choose_client`; it can be filed for one client only. `suggestion`, `analysis`, `meta`, `sender`, `proposal`, `identity_warning` and the dismissal reason are never sent to a client session. Staff actions: `assign` (from `needs_matching`, `restricted`, `review`, `needs_completion`, `dismissed`; may create the case or requirement), `unassign`, `dismiss` (keeps the original; the reason is staff-only in `meta.dismiss_reason`, the client sees a fixed neutral sentence), `restore`, `reopen`, `reanalyze`.
+When a document is not filed it gets a `suggestion`: `assign`, `add_requirement`, `open_case`, `choose_client`, `new_client` or `slot_taken`, with `high`/`medium`/`low` confidence, Hebrew reasons, `candidates` and `hints` (see the identity rules). High means identifier in the document plus kind and year. A sender or a name in the text alone is `low` and never files. Staff actions: `assign` (from `needs_matching`, `restricted`, `review`, `needs_completion`, `dismissed`; may create the case or requirement), `unassign`, `dismiss` (keeps the original; the reason is staff-only in `meta.dismiss_reason`, the client sees a fixed neutral sentence), `restore`, `reopen`, `reanalyze`.
 
 ### What a portal contact sees
 
-A contact whose grant has `can_view_documents` sees every document of the case; without it, only the documents that contact uploaded. Downloading originals and previews needs `can_view_documents`.
+See "What a client can see and open" under the identity rules above. A contact without `can_view_documents` sees only its own uploads.
 
 ### The gate (`routing.decide_route`)
 
@@ -218,7 +230,7 @@ After acceptance, use [the Hebrew Liram scope](LIRAM_CUSTOM_INTERFACE_SOW_HE.md)
 
 | Owner | Decision/input |
 | --- | --- |
-| Office | Whether one joint document (a joint bank 867) should be filed for both clients; whether the site is restricted to office addresses or a trial password during the trial; which channels and documents go into staging; verified contacts and viewing grants; spouse/representative relationships; who approves; whether dismissal reasons may be visible to clients |
+| Office | Whether one joint document (a joint bank 867) should be filed for both clients; whether the site is restricted to office addresses or a trial password during the trial; where backups are copied off the server and for how long they are kept; whether and how the office asks clients for missing documents beyond copying a message; who may write identity overrides and how they are reviewed; which channels and documents go into staging; verified contacts and viewing grants; spouse/representative relationships; who approves; whether dismissal reasons may be visible to clients |
 | Accountant | Catalog wording and hints; the analyzer rules on authorised real samples (106 layouts, pension 106, 806 vs 857, Bituach Leumi titles, combined insurance statements); which suggestions are safe; tax-year mappings; books-readiness criteria |
 | Product/client | Definition and provenance of annual profit, license meaning, acceptance measurements, correction workflows |
 | IT | The staging host and its location; DNS and TLS; restore targets and the drill; who reads certificate mail and logs; whether `/api/ready` stays public |

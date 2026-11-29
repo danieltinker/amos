@@ -131,7 +131,7 @@ You are asked for a password (at least 12 characters; it is not shown while you 
 typed it yourself, this account is **not** asked to change it at first sign-in. The other
 management commands (`reset-password`, `list-users`, ...) are listed by
 `tik exec app python -m app.manage --help`. Further staff
-accounts are created by the administrator in the app under הגדרות וכלים → משתמשים.
+accounts are created by the administrator in the app under הגדרות וכלים → משתמשי המשרד.
 
 (Alternative: `TIK_BOOTSTRAP_ADMIN_USERNAME`/`_PASSWORD` in `.env.staging` create the first admin
 automatically at start-up. That admin must change the password at first sign-in. If you use them,
