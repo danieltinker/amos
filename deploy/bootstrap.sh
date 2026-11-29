@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# From a fresh Ubuntu 24.04 server to a running Tik staging stack. Safe to run again: a second run
+# updates the code to the requested branch or tag, takes a backup first, rebuilds and restarts.
+#
+#   sudo apt-get update && sudo apt-get install -y git
+#   sudo git clone --branch deploy-readiness https://github.com/danieltinker/amos.git /srv/tik
+#   sudo bash /srv/tik/deploy/bootstrap.sh --ref deploy-readiness
+#
+# Options:
+#   --ref NAME        branch or tag to run (default: deploy-readiness)
+#   --dir PATH        where the repository lives (default: /srv/tik)
+#   --repo URL        repository to clone when --dir does not exist yet
+#   --backups PATH    where the pre-update backup goes (default: /srv/tik-backups)
+#   --skip-firewall   leave the firewall alone (for a server that already has its own rules)
+#   --no-update       use the code in --dir as it is (no clone, fetch or checkout)
+#
+# What it does, in order (see docs/GO_LIVE.md):
+#   1. checks the machine (Ubuntu, memory, disk);
+#   2. installs Docker Engine and the Compose plugin from Docker's own apt repository (skipped when
+#      `docker compose` already works);
+#   3. firewall (ufw): allows SSH, 80 and 443 only, then enables it;
+#   4. clones or fast-forwards the repository to --ref; it stops if the checkout has local changes;
+#   5. creates .env.staging with scripts/make_env.py if there is none (asks for the server name);
+#   6. backs up the running stack (only when one is running), then builds and starts it;
+#   7. waits until https://<TIK_DOMAIN>/api/ready answers, and prints the next steps.
+#
+# It never deletes data, volumes, files or users, never prints a secret, and never overwrites
+# .env.staging.
+set -euo pipefail
+
+invocation="$0 $*"
+ref="deploy-readiness"
+dir="/srv/tik"
+repo="https://github.com/danieltinker/amos.git"
+backups="/srv/tik-backups"
+firewall=1
+update=1
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --ref) ref="${2:?--ref needs a value}"; shift 2 ;;
+        --dir) dir="${2:?--dir needs a value}"; shift 2 ;;
+        --repo) repo="${2:?--repo needs a value}"; shift 2 ;;
+        --backups) backups="${2:?--backups needs a value}"; shift 2 ;;
+        --skip-firewall) firewall=0; shift ;;
+        --no-update) update=0; shift ;;
+        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        *) echo "unknown option: $1 (see --help)" >&2; exit 64 ;;
+    esac
+done
+
+say() { printf '\n==> %s\n' "$*"; }
+warn() { printf 'WARNING: %s\n' "$*" >&2; }
+die() { printf 'STOPPED: %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "run it with sudo: sudo bash $invocation"
+
+# ------------------------------------------------------------------------------ 1. the machine
+say "Checking the machine"
+# shellcheck source=/dev/null
+. /etc/os-release
+if [ "${ID:-}" != "ubuntu" ] || [ "${VERSION_ID:-}" != "24.04" ]; then
+    warn "this script is written for Ubuntu 24.04; found ${PRETTY_NAME:-unknown}. Continuing."
+fi
+memory_mb=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 ))
+disk_free_gb=$(( $(df --output=avail -k / | tail -1) / 1024 / 1024 ))
+echo "memory: ${memory_mb} MB, free disk: ${disk_free_gb} GB"
+[ "$memory_mb" -ge 3500 ] || warn "less than 4 GB of memory; document reading may be slow or fail."
+[ "$disk_free_gb" -ge 20 ] || warn "less than 20 GB free disk; the build and the documents need room."
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -y -q ca-certificates curl git openssl python3 ufw
+
+# ------------------------------------------------------------------------------ 2. Docker
+if docker compose version >/dev/null 2>&1; then
+    say "Docker with the Compose plugin is already installed: $(docker compose version --short)"
+else
+    if dpkg -s docker.io >/dev/null 2>&1; then
+        die "Ubuntu's own docker.io package is installed without the Compose plugin. Remove it yourself (sudo apt-get remove docker.io) or install the plugin, then run this again."
+    fi
+    say "Installing Docker Engine and the Compose plugin from Docker's repository"
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+    chmod a+r /etc/apt/keyrings/docker.asc
+    codename="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${codename} stable" \
+        > /etc/apt/sources.list.d/docker.list
+    apt-get update -q
+    apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    systemctl enable --now docker
+    docker compose version
+fi
+
+# ------------------------------------------------------------------------------ 3. firewall
+if [ "$firewall" -eq 1 ]; then
+    say "Firewall: allowing only SSH, 80 and 443"
+    # Keep the SSH port that is actually in use, so enabling the firewall cannot lock you out.
+    ssh_port="$(sshd -T 2>/dev/null | awk '/^port / {print $2; exit}' || true)"
+    ssh_port="${ssh_port:-22}"
+    ufw allow "${ssh_port}/tcp" comment 'SSH'
+    ufw allow 80/tcp comment 'HTTP (certificate and redirect)'
+    ufw allow 443/tcp comment 'HTTPS'
+    ufw allow 443/udp comment 'HTTPS (HTTP/3)'
+    ufw default deny incoming
+    ufw default allow outgoing
+    ufw --force enable
+    ufw status verbose
+    # Docker publishes container ports through its own iptables rules, outside ufw. In this stack
+    # only Caddy publishes ports (80 and 443), so that matches the rules above.
+else
+    say "Firewall: skipped (--skip-firewall)"
+fi
+
+# ------------------------------------------------------------------------------ 4. the code
+if [ "$update" -eq 0 ]; then
+    say "Using the code in $dir as it is (--no-update)"
+    [ -f "$dir/compose.staging.yaml" ] || die "$dir does not contain compose.staging.yaml"
+    cd "$dir"
+elif [ -d "$dir/.git" ]; then
+    say "Updating $dir to $ref"
+    cd "$dir"
+    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+        die "$dir has local changes to tracked files (git status). Keep or undo them yourself, then run this again."
+    fi
+    git fetch --tags --prune origin
+    if git rev-parse -q --verify "refs/remotes/origin/$ref" >/dev/null; then
+        if git rev-parse -q --verify "refs/heads/$ref" >/dev/null; then
+            git checkout -q "$ref"
+            git merge -q --ff-only "origin/$ref" || die "$ref has local commits that are not on GitHub; not touching them."
+        else
+            git checkout -q -b "$ref" "origin/$ref"
+        fi
+    elif git rev-parse -q --verify "refs/tags/$ref" >/dev/null; then
+        git checkout -q --detach "refs/tags/$ref"
+    else
+        die "no branch or tag named $ref on $repo"
+    fi
+else
+    [ ! -e "$dir" ] || die "$dir exists but is not a git checkout; choose another --dir."
+    say "Cloning $repo ($ref) into $dir"
+    git clone -q --branch "$ref" "$repo" "$dir"
+    cd "$dir"
+fi
+echo "code at $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+
+compose=(docker compose --env-file "$dir/.env.staging" -f "$dir/compose.staging.yaml")
+
+# ------------------------------------------------------------------------------ 5. settings
+if [ -f .env.staging ]; then
+    say "Using the existing .env.staging (not changed)"
+    chmod 600 .env.staging
+else
+    say "Creating .env.staging (fresh random secrets)"
+    [ -t 0 ] || die "no .env.staging yet and no terminal to ask questions; run this from an interactive SSH session."
+    python3 scripts/make_env.py
+fi
+domain="$(grep -E '^TIK_DOMAIN=' .env.staging | tail -1 | cut -d= -f2)"
+[ -n "$domain" ] || die "TIK_DOMAIN is empty in .env.staging"
+
+# The certificate can only be issued when the name points at this server.
+resolved="$(getent ahostsv4 "$domain" 2>/dev/null | awk 'NR==1 {print $1}' || true)"
+if [ -z "$resolved" ]; then
+    warn "$domain does not resolve yet. HTTPS will start working a few minutes after its DNS record points here."
+elif ! hostname -I | tr ' ' '\n' | grep -qx "$resolved"; then
+    warn "$domain points to $resolved, which is not an address of this machine (fine behind a provider's NAT; otherwise fix the DNS record)."
+fi
+
+# ------------------------------------------------------------------------------ 6. backup, build, start
+if [ -n "$("${compose[@]}" ps -q app 2>/dev/null)" ]; then
+    say "A stack is running: backing it up before the update"
+    deploy/backup-staging.sh "$backups"
+fi
+say "Building and starting the stack (the first build takes several minutes)"
+"${compose[@]}" up -d --build --wait --wait-timeout 600 || {
+    "${compose[@]}" ps -a
+    "${compose[@]}" logs --tail 80 --no-color
+    die "the stack did not become healthy; the log lines above say why (docs/DEPLOYMENT.md section 11)."
+}
+"${compose[@]}" ps
+
+# ------------------------------------------------------------------------------ 7. readiness
+say "Waiting for https://$domain/api/ready (the first certificate can take a minute or two)"
+# A *.localhost name (a local rehearsal or CI) gets Caddy's own local certificate, which no
+# browser or curl trusts by default; every real name gets a public certificate and is verified.
+curl_tls=()
+case "$domain" in
+    localhost|*.localhost) curl_tls=(--insecure) ;;
+esac
+ready=0
+for _ in $(seq 1 60); do
+    if curl -fsS "${curl_tls[@]}" --max-time 10 "https://$domain/api/ready" >/dev/null 2>&1; then
+        ready=1
+        break
+    fi
+    sleep 5
+done
+if [ "$ready" -eq 1 ]; then
+    echo "ready: https://$domain/api/ready answers 200"
+else
+    warn "https://$domain/api/ready did not answer within 5 minutes."
+    echo "Inside the server the app says:"
+    "${compose[@]}" exec -T app python -c 'import json,urllib.request as u
+try:
+    print(u.urlopen("http://127.0.0.1:8000/api/ready", timeout=5).read().decode())
+except Exception as e:
+    print("not ready:", getattr(e, "read", lambda: str(e).encode())().decode()[:500])' || true
+    echo "Caddy (certificate) log:"
+    "${compose[@]}" logs --tail 30 --no-color caddy || true
+    die "check that $domain points at this server and that ports 80 and 443 are open at your provider too."
+fi
+
+cat <<EOF
+
+Done. The stack runs at https://$domain
+
+Next steps (docs/GO_LIVE.md):
+  cd $dir
+  alias tik='docker compose --env-file $dir/.env.staging -f $dir/compose.staging.yaml'
+  1. First admin:      tik exec app python -m app.manage create-admin --username YOUR.NAME --display-name "Your name"
+  2. API key:          nano .env.staging   (ANTHROPIC_API_KEY=...), then:  tik up -d
+  3. Reader self-test: tik exec app python -m app.manage check-reader
+  4. Sign in:          https://$domain
+  5. Nightly backups:  see docs/DEPLOYMENT.md section 9.1
+EOF

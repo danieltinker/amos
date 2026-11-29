@@ -44,7 +44,7 @@ class SmokeFailure(Exception):
 class Client:
     """Tiny HTTP client that keeps the session cookie itself (also over http://localhost)."""
 
-    def __init__(self, base_url: str, insecure: bool, timeout: float = 30):
+    def __init__(self, base_url: str, insecure: bool, cafile: str | None = None, timeout: float = 30):
         parsed = urllib.parse.urlsplit(base_url)
         if parsed.scheme not in ('http', 'https') or not parsed.hostname:
             raise SmokeFailure(f'not a base URL: {base_url}')
@@ -52,7 +52,7 @@ class Client:
         self.host = parsed.hostname
         self.port = parsed.port or (443 if self.scheme == 'https' else 80)
         self.timeout = timeout
-        self.context = ssl.create_default_context()
+        self.context = ssl.create_default_context(cafile=cafile)
         if insecure:
             self.context.check_hostname = False
             self.context.verify_mode = ssl.CERT_NONE
@@ -219,11 +219,12 @@ def main(argv=None) -> int:
     parser.add_argument('--password-stdin', action='store_true', help='read the password from standard input')
     parser.add_argument('--insecure', action='store_true',
                         help='do not verify the TLS certificate (only for a local test certificate)')
+    parser.add_argument('--cafile', help='trust this CA certificate (for example Caddy\'s local CA in CI)')
     parser.add_argument('--wait', type=int, default=180, help='seconds to wait for /api/ready (default 180)')
     parser.add_argument('--upload', action='append', default=[], type=parse_upload, metavar='FILE:EXPECT')
     parser.add_argument('--read-timeout', type=int, default=180, help='seconds to wait per document')
     args = parser.parse_args(argv)
-    client = Client(args.base_url.rstrip('/'), args.insecure)
+    client = Client(args.base_url.rstrip('/'), args.insecure, args.cafile)
     try:
         step(f'waiting for {args.base_url}/api/ready')
         ready = wait_ready(client, args.wait)
