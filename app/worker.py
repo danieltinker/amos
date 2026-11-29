@@ -22,7 +22,7 @@ from .db import ConnectorState, database
 from .extraction import extractor_for, external_from_settings
 from .pipeline import process_job
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger('app.worker')  # stable name also under python -m
 HEARTBEAT_KEY = 'worker'
 HEARTBEAT_SECONDS = 15
 JOB_BATCH = 20

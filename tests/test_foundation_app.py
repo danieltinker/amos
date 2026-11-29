@@ -118,7 +118,7 @@ def test_staging_has_no_test_routes_or_docs(staging):
     _, c = staging
     for method, path in [('post', '/api/test/staff-login'), ('post', '/api/test/process-jobs'),
                          ('post', '/api/test/whatsapp'), ('get', '/api/test/fixtures')]:
-        assert getattr(c, method)(path).status_code in (404, 405)
+        assert getattr(c, method)(path).status_code == 404
     for path in ['/docs', '/redoc', '/openapi.json']:
         assert c.get(path).status_code == 404
 

@@ -2,7 +2,7 @@ import logging
 import time
 import uuid
 from pathlib import Path
-from sqlalchemy import create_engine, event, inspect, text, String, Integer, Float, Text, JSON, UniqueConstraint, ForeignKey
+from sqlalchemy import create_engine, event, inspect, text, String, Integer, Float, JSON, UniqueConstraint, ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 logger = logging.getLogger(__name__)
