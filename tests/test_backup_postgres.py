@@ -83,11 +83,23 @@ def test_restore_refuses_existing_directory_and_non_empty_database(tmp_path, emp
     data, _ = populated(tmp_path)
     archive = tmp_path / 'backup.tar'
     pgbackup.backup(os.environ['DATABASE_URL'], data, archive, pg_bin())
-    with pytest.raises(pgbackup.BackupError, match='must not exist'):
+    with pytest.raises(pgbackup.BackupError, match='new or empty'):
         pgbackup.restore(archive, empty_database, data, pg_bin())
     with pytest.raises(pgbackup.BackupError, match='not empty'):
         pgbackup.restore(archive, os.environ['DATABASE_URL'], tmp_path / 'new', pg_bin())
     assert not (tmp_path / 'new').exists()
+
+
+def test_restore_into_an_existing_empty_directory(tmp_path, empty_database):
+    # A rebuilt server: the /data volume exists but is empty.
+    data, _ = populated(tmp_path)
+    archive = tmp_path / 'backup.tar'
+    manifest = pgbackup.backup(os.environ['DATABASE_URL'], data, archive, pg_bin())
+    volume = tmp_path / 'volume'
+    volume.mkdir()
+    pgbackup.restore(archive, empty_database, volume, pg_bin())
+    assert sorted(p.name for p in volume.iterdir()) == ['objects']
+    assert [p.name for p in (volume / 'objects').iterdir()] == [manifest['objects'][0]['sha256']]
 
 
 def test_restore_rejects_a_tampered_original(tmp_path, empty_database):

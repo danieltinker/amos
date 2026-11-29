@@ -13,8 +13,8 @@ before their document row is committed, so every row in the snapshot has its fil
 Rows of `sessions`, `challenges` (portal login codes) and `auth_events` (login throttling) are left
 out of the dump. A restored system therefore starts with nobody signed in.
 
-Restore refuses to overwrite anything: the target data directory must not exist and the target
-database must exist and be empty. Every hash is checked before anything is written, and the
+Restore refuses to overwrite anything: the target data directory must not exist or be empty, and
+the target database must exist and be empty. Every hash is checked before anything is written, and the
 restored documents table is checked against the manifest afterwards.
 
 Usage (inside the app container, where DATABASE_URL and TIK_DATA_DIR are already set):
@@ -119,7 +119,9 @@ def backup(database_url: str, data_dir: Path, output: Path, pg_bin: str | None =
     target, password = libpq_target(database_url)
     pg_dump = tool_path('pg_dump', pg_bin)
 
-    with tempfile.TemporaryDirectory(prefix='tik-backup-') as work:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Work next to the output, not in /tmp: in the container /tmp is a small in-memory tmpfs.
+    with tempfile.TemporaryDirectory(prefix='.tik-backup-', dir=output.parent) as work:
         dump_path = Path(work) / 'database.dump'
         # Hold one repeatable-read transaction open: its exported snapshot is what pg_dump dumps and
         # what the object list is read from.
@@ -243,16 +245,21 @@ def database_is_empty(target: str, password: str | None) -> bool:
 
 
 def restore(archive_path: Path, database_url: str, data_dir: Path, pg_bin: str | None = None) -> dict:
-    if data_dir.exists():
-        raise BackupError(f'Restore data directory must not exist yet: {data_dir}')
+    # The data directory may be new, or an existing EMPTY directory (for example the fresh /data
+    # volume of a rebuilt server). Anything inside it means it is in use: refuse.
+    existing = data_dir.exists()
+    if existing and (not data_dir.is_dir() or any(data_dir.iterdir())):
+        raise BackupError(f'Restore data directory must be new or empty: {data_dir}')
     target, password = libpq_target(database_url)
     if not database_is_empty(target, password):
         raise BackupError('Restore target database is not empty; create a new empty database first')
     pg_restore = tool_path('pg_restore', pg_bin)
 
-    data_dir.parent.mkdir(parents=True, exist_ok=True)
+    # Stage on the same filesystem as the destination so the final step is an atomic rename.
+    staging_root = data_dir if existing else data_dir.parent
+    staging_root.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive_path, 'r:') as archive, \
-            tempfile.TemporaryDirectory(prefix='.tik-restore-', dir=data_dir.parent) as work:
+            tempfile.TemporaryDirectory(prefix='.tik-restore-', dir=staging_root) as work:
         manifest = read_manifest(archive)
         staged = Path(work) / 'data'
         objects_dir = staged / 'objects'
@@ -276,7 +283,10 @@ def restore(archive_path: Path, database_url: str, data_dir: Path, pg_bin: str |
             raise BackupError('Restored documents do not match the backed-up originals')
         if leftovers:
             raise BackupError('Restored database unexpectedly contains sessions or login codes')
-        os.replace(staged, data_dir)
+        if existing:
+            os.replace(objects_dir, data_dir / 'objects')
+        else:
+            os.replace(staged, data_dir)
     return manifest
 
 
@@ -295,7 +305,7 @@ def main(argv=None):
     parser.add_argument('--database-url', default=os.getenv('DATABASE_URL'),
                         help='defaults to DATABASE_URL; for restore, an EMPTY database')
     parser.add_argument('--data-dir', type=Path, default=os.getenv('TIK_DATA_DIR'),
-                        help='defaults to TIK_DATA_DIR; for restore, a directory that does not exist yet')
+                        help='defaults to TIK_DATA_DIR; for restore, a new or empty directory')
     parser.add_argument('--pg-bin', default=None, help='folder containing pg_dump/pg_restore (default: PATH)')
     args = parser.parse_args(argv)
     if not args.database_url or not args.data_dir:
