@@ -133,13 +133,14 @@ erDiagram
         string kind
         string owner_identifier
         string issuer
+        int occurrence
         string status
         string client_request
         int version
     }
 ```
 
-`(client_id, year)` is unique for Case and `(contact_id, case_id)` for Grant. A requirement's unique tuple is `(case_id, kind, owner_identifier, issuer)`. Contact phone and email are each optional and unique; `client_id` is the client the contact was enrolled for. Company/couple values in `entity_type` do not create relationship records.
+`(client_id, year)` is unique for Case and `(contact_id, case_id)` for Grant. A requirement's unique tuple is `(case_id, kind, owner_identifier, issuer, occurrence)` (migration `0006`), so one case can hold two lines of one kind from one issuer. Contact phone and email are each optional and unique; `client_id` is the client the contact was enrolled for. Company/couple values in `entity_type` do not create relationship records.
 
 ### Material and execution records
 

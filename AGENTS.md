@@ -34,6 +34,6 @@ This repository is Amos, branded **תיק / Tik** in the Hebrew UI. It is a CRM 
 - For frontend changes also run `npm run typecheck` and `npm run build`. The checked-in `dist/` directory supports the quickstart. Rebuild it from source; do not edit it directly.
 - Do not modify `tests/test_system.py` or `tests/test_backup.py` (the 49 v0.1.0 baseline tests) unless a decision changes the behaviour they assert.
 - Synthetic fixture hashes are in `fixtures/manifest.json`. Do not change a fixture PDF without deliberately updating its expected hash and evidence. New synthetic samples go in new files (`fixtures/he/`, `fixtures/email/`).
-- Tests use synthetic data and no network. Logs carry exception types, never document text, codes or secrets.
+- Tests use synthetic data and no network. Logs carry exception types (and a request id), never document text, codes, secrets or SQL values. No bare 500: unexpected errors become `500 {code: server_error, message, request_id}`. Keep `hide_parameters=True` on the engine, and tracebacks only in `test` (PostgreSQL's own error text quotes row values).
 - Do not commit `.data/`, `.venv/`, `.env.staging`, credentials, actual customer exports, uploads or database backups.
 - Keep the documentation's implemented/simulated/unverified distinction accurate. A failed connector must leave a visible exception and preserve the original.

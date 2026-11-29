@@ -1,6 +1,6 @@
 # Test evidence — release 0.2.0
 
-29 November 2026, release candidate `2c01d0c` (the release plus four fix rounds and three UI rounds after two independent verifications, section 8). Scope: the independent application with synthetic clients and documents, in the `test` environment and in a `staging` rehearsal without containers. No office database, customer mailbox, WhatsApp number, SMS or SMTP service, Claude account, ClamAV daemon or Liram installation was connected. The 0.1.0 record is [TEST_REPORT.md](TEST_REPORT.md); it is kept unchanged as history.
+29 November 2026, final commit `4dd2e0f` (the release plus five fix rounds and the UI rounds after three independent verifications, section 8). Scope: the independent application with synthetic clients and documents, in the `test` environment and in a `staging` rehearsal without containers. No office database, customer mailbox, WhatsApp number, SMS or SMTP service, Claude account, ClamAV daemon or Liram installation was connected. The 0.1.0 record is [TEST_REPORT.md](TEST_REPORT.md); it is kept unchanged as history.
 
 Every claim below names the test, the rehearsal step or the report it comes from. "Not run" means not run.
 
@@ -42,8 +42,12 @@ npm ci && npm run typecheck && npm run build
 | PostgreSQL 16.2, by the integrator after fix round 3 | after `a0670c5` | 910 passed, 2 skipped |
 | SQLite, by the integrator after fix round 4 and its follow-up | `2c01d0c` | 929 passed, 7 skipped |
 | PostgreSQL 16.2, by the integrator after fix round 4 and its follow-up | `2c01d0c` | 934 passed, 2 skipped |
-| **SQLite, documentation pass, final** | `2c01d0c` | **929 passed, 7 skipped**, 3 warnings, 187 s |
-| **PostgreSQL 16.2, documentation pass, final** | `2c01d0c` | **934 passed, 2 skipped**, 4 warnings, 349 s |
+| SQLite, documentation pass | `2c01d0c` | 929 passed, 7 skipped, 3 warnings, 187 s |
+| PostgreSQL 16.2, documentation pass | `2c01d0c` | 934 passed, 2 skipped, 4 warnings, 349 s |
+| SQLite, by the integrator after fix round 5 | `4dd2e0f` | 939 passed, 7 skipped |
+| PostgreSQL 16.2, by the integrator after fix round 5 | `4dd2e0f` | 944 passed, 2 skipped |
+| **SQLite, documentation pass, final** | `4dd2e0f` | SQ5 |
+| **PostgreSQL 16.2, documentation pass, final** | `4dd2e0f` | PG5 |
 | `npm run typecheck`, `npm run build`, by the documentation pass | `c8931b3` | passed; the rebuilt `dist/` was byte-identical to the committed one (`git status` clean) |
 
 The rows for `c8931b3` are the release as first integrated; the two bold rows are the state to rely on. The UI merge `c8931b3` changed only `frontend/`, `dist/`, `package*.json`, `scripts/build.mjs`, `tsconfig.json`, `.gitignore` and `docs/USER_GUIDE_HE.md`, so the backend results above apply to it.
@@ -54,7 +58,7 @@ The rows for `c8931b3` are the release as first integrated; the two bold rows ar
 
 **Baseline.** The 49 tests of 0.1.0 (`tests/test_system.py` 47, `tests/test_backup.py` 2) are unmodified: `git diff 3fb82a2 -- tests/test_system.py tests/test_backup.py` is empty, and `tests/test_auth_admin_tools.py::test_baseline_tests_are_untouched` checks it.
 
-### What the 936 tests cover (at `2c01d0c`)
+### What the 946 tests cover (at `4dd2e0f`)
 
 | Area | Files (tests) | What they exercise |
 | --- | --- | --- |
@@ -70,7 +74,7 @@ The rows for `c8931b3` are the release as first integrated; the two bold rows ar
 | Malware and backup | `test_malware.py` (9), `test_backup_postgres.py` (6) | clamd protocol against a fake daemon; PostgreSQL backup and restore, refusal to overwrite, tamper detection |
 | End to end | `test_e2e_upload.py` (24), `test_e2e_channels.py` (7), `test_e2e_gate.py` (11), `test_e2e_staging.py` (3) | Section 3 below |
 | Security fixes | `test_integration_security.py` (16) | Section 6 below |
-| Fix rounds | `test_integration_fixround.py` (16), `test_integration_round2.py` (47), `test_integration_round3.py` (8), `test_integration_round4.py` (24) | Section 8 below |
+| Fix rounds | `test_integration_fixround.py` (16), `test_integration_round2.py` (47), `test_integration_round3.py` (8), `test_integration_round4.py` (24), `test_integration_round5.py` (10) | Section 8 below |
 
 ## 3. What the end-to-end tests prove, against spec §13
 
@@ -140,7 +144,7 @@ The integrator checked every route's caller (public, any session, client with gr
 | S7 | The malware scan ran after our parsers had read the bytes | Scan first, on every channel | `tests/test_intake_malware.py` |
 | S8 | `httpx` logged media URLs at INFO | `httpx`/`httpcore` loggers at WARNING | `test_httpx_request_lines_are_not_logged` |
 
-Later fixed: the page preview now renders in the isolated child in staging, and a staff dismissal reason is staff-only (fix round 1, section 8). Accepted and not fixed: no rate limit on the webhook itself (unsigned requests are refused after a constant-time check over at most 1 MiB, without a database write); `/api/ready` is public (booleans, schema revision, worker age, queue depth); staff sign-in and portal code endpoints rely on `SameSite=Strict`, the `Sec-Fetch-Site` check and JSON content type instead of a CSRF token.
+Later fixed: unexpected errors no longer reach the user or the log as a bare 500 with a traceback (fix round 5: `server_error` with a request id, `hide_parameters`, no tracebacks outside `test`; section 8); the page preview now renders in the isolated child in staging, and a staff dismissal reason is staff-only (fix round 1, section 8). Accepted and not fixed: no rate limit on the webhook itself (unsigned requests are refused after a constant-time check over at most 1 MiB, without a database write); `/api/ready` is public (booleans, schema revision, worker age, queue depth); staff sign-in and portal code endpoints rely on `SameSite=Strict`, the `Sec-Fetch-Site` check and JSON content type instead of a CSRF token.
 
 ## 7. Explicitly unproven
 
@@ -200,4 +204,36 @@ Against the commit before each round, the new tests failed first: round 2, 45 of
 
 Still open after round 4, by design or by decision: the account-wide lockout backstop at 50 failures (the verifier estimated about 4,800 guesses a day from many addresses; see the trial restriction in [DEPLOYMENT.md](DEPLOYMENT.md) §3.7); no alert on low disk (readiness and the 507 refusal only); after a staff filing, "why" names only who filed; a joint document is filed for one client only. These are in [NEXT_STEPS.md](NEXT_STEPS.md).
 
-**Third pass (`2c01d0c`): result pending.**
+**Third pass (`2c01d0c`).** Verdict: **a protected staging trial with test documents, yes; nothing found blocks it. Real client documents: not yet.**
+
+Confirmed fixed, in every route the verifier tried in staging-equivalent conditions:
+- **Identity (V1 / N3).** `409 identity_mismatch` and a reason of at least 5 characters for: the unlabelled-ID scan `867-maya-2025-scan.png` filed to Dana; an unlabelled ID on another client's line via `requirement_id`; direct approval through `review`; `replace: true`; approval after a reasoned filing; re-approval after reopen. A 4-character reason is refused; typing the document's own ID as owner gives `409 other_owner`; the recorded reason stays visible after filing. No false blocking: the joint 867 files to one client without a prompt, and a document without an ID files with `identity_note: no_id_found`.
+- **Client visibility (N2).** A staff hint is not in the hinted client's list, and `/content` and `/preview` answer 403; a staff-filed unapproved document answers 403; the other client sees a moved document only after approval.
+- **Copies and moving (N1).** A client's portal upload no longer blocks the office copy; a later copy is a duplicate of the office copy; a client re-uploading a file approved in another case learns nothing; moving needs `move_reason`.
+- N4–N7 fixed; V11, V13, V14, V17 and V18 (partly fixed in the second pass) now fixed; the `employer-a` approval fixed. V8 was "partly fixed" because the documents at `2c01d0c` still carried two stale lines; both were corrected in the documentation delta merged after that commit.
+
+Found:
+
+| id | sev | What |
+| --- | --- | --- |
+| F1 | major | "מסמך נוסף" for a second document from the **same issuer** (a second 867 from the same bank) ended in HTTP 500, shown to the clerk as English "Internal Server Error"; the unique key on requirements refused the second line, and the server log's traceback printed the SQL parameters, including the client's ID number |
+| F2 | minor, test environment only | Documents read by the test-only fixture extractor stored no ID numbers, so the identity check did not apply to them (a simulator sample of Maya's was filed and approved under Noam without a reason). Staging does not run that extractor |
+| F3 | minor | A completion request on a document filed under an identity override reaches the client named in the case (who is then asked to complete another person's document), without a warning to staff |
+| F4 | polish | "זוהי תמונת GIF … אפשר לשמור **אותו** כ־PDF" |
+
+The verifier's owner-only list: a real mailbox test (IMAP, and OAuth where needed); a Meta WhatsApp test number with a real media download; SMTP code delivery if the portal is on; the Docker, Caddy and TLS build on the target server with PostgreSQL 17 and a real backup and restore drill; the accountant's review of the catalog, the employer and issuer rules and the profit rule; a decision on who may see what in the portal; a trial with the four staff and real phones. Not verified by that pass: Docker, Caddy, TLS, PostgreSQL in the rehearsal, backup and restore, real connectors, the WhatsApp connector with mocked media outside the test suite, real phones and assistive technology.
+
+**Fix round 5 (`4dd2e0f`)**, in answer to the third pass:
+
+| Finding | Change | Test (`tests/test_integration_round5.py` unless named) |
+| --- | --- | --- |
+| F1 second line from one issuer | Migration `0006`: `requirements.occurrence` (existing rows 1); the unique key becomes `(case_id, kind, owner_identifier, issuer, occurrence)`; `new_line` takes the next number and the label shows it from 2 on (`אישור בנק 867 (2)`); copying a case keeps every line and occurrence; `occurrence` is in every requirement view and option | `test_a_second_line_from_the_same_issuer_is_allowed_and_numbered`, `test_copying_a_case_keeps_both_lines`, `test_every_requirement_view_carries_occurrence`; `test_migrations.py` on both databases |
+| F1 no bare 500 | An outermost middleware turns any unexpected exception into `500 {code: server_error, message: <Hebrew>, request_id}` and logs only `Request <id> failed (<ExceptionType>)` | `test_unexpected_errors_are_contained` |
+| F1 no values in logs | The engine is created with `hide_parameters=True`; tracebacks at DEBUG only in the test environment, because PostgreSQL's own error text quotes the failing row, which `hide_parameters` cannot remove | `test_the_engine_hides_parameters`, `test_database_errors_never_print_values`, `test_no_tracebacks_in_logs_outside_the_test_environment` |
+| F2 fixture readings | A fixture-read document uses its proposal's `owner_identifier` as identity evidence | `test_a_fixture_reading_counts_as_identity_evidence` |
+| F4 Hebrew | Feminine agreement for images; archives say to extract the files | `test_gif_refusal_uses_feminine_agreement` |
+| `.env` comment | `TIK_MIN_FREE_MB` says uploads and incoming files are refused below it | `test_min_free_comment_says_uploads_are_refused` |
+
+F3 has no backend change. The UI touches reported for this stage (a Hebrew fallback for any error, and a warning before asking a client to complete a document filed with an override) are **not part of commit `4dd2e0f`**: its `frontend/` and `dist/` are those of the UI final check (`672390e`). At `4dd2e0f` the UI already shows a generic Hebrew message for errors without a Hebrew `message`, and the server's new `server_error` body carries a Hebrew message.
+
+**Round 5 was checked by the builders' tests and the documentation pass's own run of both suites (section 2), not by the independent verifier.** The nine original round-5 tests failed against the commit before the round; the tenth (no tracebacks outside the test environment) was added afterwards.

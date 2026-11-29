@@ -1,12 +1,12 @@
 # Prioritized implementation backlog
 
-This is the execution queue for a fresh agent, updated for release 0.2.0 (29 November 2026) including four fix rounds after two independent verifications (release candidate `2c01d0c`). Continue the existing implementation; do not restart from screenshots or rebuild an unrelated demo. Scope and owner inputs are in [AGENT_HANDOFF.md](AGENT_HANDOFF.md); evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md).
+This is the execution queue for a fresh agent, updated for release 0.2.0 (29 November 2026) including five fix rounds after three independent verifications (final commit `4dd2e0f`). Continue the existing implementation; do not restart from screenshots or rebuild an unrelated demo. Scope and owner inputs are in [AGENT_HANDOFF.md](AGENT_HANDOFF.md); evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md).
 
 ## 1. Done in 0.2.0 (from the 0.1.0 backlog)
 
 | Old item | Done | Evidence |
 | --- | --- | --- |
-| A1 migrations | Alembic `0001`–`0005`; a populated 0.1.0 database upgrades | `test_migrations.py` on SQLite and PostgreSQL |
+| A1 migrations | Alembic `0001`–`0006`; a populated 0.1.0 database upgrades | `test_migrations.py` on SQLite and PostgreSQL |
 | A1 PostgreSQL path | Full suite on PostgreSQL 16.2, including concurrency and idempotency | [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §2 |
 | A1 separate worker | `python -m app.worker` with heartbeat, `/api/ready`, SIGTERM handling, logging by exception type | `test_foundation_worker.py`; rehearsal step 4 |
 | A1 coordinated backup/restore | `scripts/backup.py` (PostgreSQL dump plus originals, hashes, refuses to overwrite) | `test_backup_postgres.py`; rehearsal steps 8–10 (on the build machine) |
@@ -20,32 +20,39 @@ This is the execution queue for a fresh agent, updated for release 0.2.0 (29 Nov
 | New | Local analyzer (PDF text, Hebrew OCR, rules); email intake (`.eml` and IMAP); suggestions with one-click filing; deployment package and CI workflow | See the test report |
 | Verifier V1–V19 (fix rounds 1 and 2) | Identity check with recorded override; issuer choice and issuer-in-text rule; replace or new line for a taken line; reopen an approval; office-wide duplicates; reasons kept after filing; unclassified documents stay local; a model-only kind never files; isolated previews; staff-only dismissal reasons; true explanation sentences; problem codes and acknowledge; per-cause upload errors; one meaning for card counts; free-space readiness; streamed backups; lockout per account and address; one HSTS value; a seeded-case Hebrew 106 sample | `tests/test_integration_fixround.py`, `tests/test_integration_round2.py`; [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §8 |
 | Second verification (fix rounds 3 and 4) | One issuer rule for filing and approval; suggestions read against the line's current state; identity evidence includes unlabelled known numbers (scans); a reason for a new line in another person's name; clients open only their own uploads and approved filed documents; staff hints held out of the case until filed; a client's wrong upload no longer blocks the office's copy; moving a portal upload with a reason; removing a line created by a mistaken filing; reasons of at least 5 characters; candidates versus hints; uploads refused when storage is low; UI for all of these | `tests/test_integration_round3.py`, `tests/test_integration_round4.py`; UI final check |
+| Third verification (fix round 5) | A second line of one kind from one issuer (`occurrence`, migration `0006`); no bare 500 (`server_error` with a request id); no values or tracebacks in logs outside `test`; fixture readings count as identity evidence; Hebrew agreement in refusals | `tests/test_integration_round5.py`; not yet independently verified |
 
 ## 2. Gates before real client documents go in
 
-Nothing below has been done. Each needs a named person, a date and a written result. Until all are passed, staging holds synthetic documents only.
+The third independent verification (`2c01d0c`) found the system fit for a protected staging trial with test documents, and not yet for real client documents. Its remaining gates split into software work and owner-only work.
 
-### 2a. Owner and operator gates (decisions and real accounts; no code)
+### 2a. Software (what is left)
 
-1. **Independent verification of the release candidate.** The third pass on `2c01d0c` ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §8) must report no open major finding about identity or visibility.
-2. **The Docker image built and run** on the staging host: build the `staging` image (CI defines it; it has never been built), start `compose.staging.yaml` with a real domain, and go through [DEPLOYMENT.md](DEPLOYMENT.md) §3.6: certificate, `/api/ready` 200 including `disk`, test routes 404, the read-only filesystem and dropped capabilities working, the worker reading a scan with OCR inside the container, PostgreSQL 17.
-3. **Backups off the host and a restore drill there.** Nightly backups running, copied off the server encrypted to a target the office chose, with an agreed retention; one drill of [DEPLOYMENT.md](DEPLOYMENT.md) §9.2 passed, counts compared.
-4. **Access during the trial.** The office decides between an office IP allow-list and a shared trial password (both are commented in `deploy/Caddyfile`, [DEPLOYMENT.md](DEPLOYMENT.md) §3.7), or decides in writing to go without; the chosen block is enabled and tried from outside. Without it the account-wide lockout backstop (50 failures from many addresses) is the only limit on guessing.
-5. **A real mailbox test.** A dedicated test mailbox at a provider with IMAP and app passwords; synthetic PDFs, an unsupported attachment, a forwarded message and an oversize message from real mail clients (Outlook, Gmail, a phone app); check the inbox, the problems list, the "מייל" card and that mail is only marked read.
-6. **A Meta test number.** A separate WhatsApp Business test number and app ([WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md) §3): real handshake and signature behind Caddy, a PDF and a photo downloaded, a text message shown as "no file", a revoked token shown on the card. Confirm the media host and the 7-day media window from Meta's current pages.
-7. **The accountant's review of the catalog and the analyzer** on **authorised real samples** in a controlled setting: catalog labels and client hints (`app/contracts.py`), kind rules (`app/analysis/rules.py`), and the open points in [DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md) (payroll 106 layouts, pension 106, 806 versus 857, Bituach Leumi titles, combined insurance statements); results per document type, with critical misfiles and identity-check misses counted separately from coverage.
-8. **The privacy decision about the external reader**: whether it may be used at all, for which channels and kinds, under which written provider terms. Until then `TIK_EXTERNAL_EXTRACTOR=none`; if yes, measure it on the same samples first.
-9. **Device tests with the four employees**, each on their own machine and browser, with the authenticator app on their phone; clients' portal on their phones if the portal is enabled (needs SMTP). Record what confused them.
-10. **Virus scanning on, or declined in writing**, a person named to watch `/api/ready` (disk) and the certificate mail, and the rest of the checklist in [DEPLOYMENT.md](DEPLOYMENT.md) §13.
+1. **Independent check of fix round 5** (`4dd2e0f`): the second line from one issuer, the `server_error` answer and the log rule were checked only by the builders' tests and the documentation pass's test run.
+2. **F3, a completion request on a document filed under an identity override.** It reaches the client named in the case, who is asked to complete another person's document; staff get no warning first. No change in `4dd2e0f` (a UI warning was reported for this stage but is not in that commit).
+
+### 2b. Owner-only (decisions, accounts and infrastructure; no code)
+
+Each needs a named person, a date and a written result. Until all are passed, staging holds synthetic documents only.
+
+1. **A real mailbox test**: a dedicated test mailbox; synthetic PDFs, an unsupported attachment, a forwarded and an oversize message from real mail clients; inbox, problems list and "מייל" card checked, mail only marked read. If the office's provider refuses passwords, this waits for OAuth (§3).
+2. **A Meta WhatsApp test number** with a real handshake, signature behind Caddy, and a real media download ([WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md) §3); the media host and the 7-day window confirmed from Meta's pages.
+3. **SMTP code delivery**, if the portal is to be on, tested against the real server.
+4. **The Docker, Caddy and TLS build on the target server, with PostgreSQL 17**, through [DEPLOYMENT.md](DEPLOYMENT.md) §3.6 (certificate, `/api/ready` 200 including `disk`, test routes 404, OCR inside the container), backups copied off the host, and **a real backup and restore drill** there (§9.2); and the trial access decision (§3.7).
+5. **The accountant's review** of the catalog, the employer and issuer rules, the reading rules and the profit rule, on **authorised real samples** in a controlled setting, with results per document type and identity-check misses counted separately ([DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md)).
+6. **The portal visibility policy**: who may see what (today: own uploads, and approved filed documents with `can_view_documents`), and whether a staff identity override should change that.
+7. **A trial with the four staff on their own devices and phones**, including the authenticator app; record what confused them.
+8. Also before real documents: the privacy decision about the external reader (until then `TIK_EXTERNAL_EXTRACTOR=none`), virus scanning on or declined in writing, and the rest of [DEPLOYMENT.md](DEPLOYMENT.md) §13.
 
 ## 3. Software work, re-prioritised
 
 ### Priority 1 — helps the gates above
 
-- **Real-sample evaluation harness.** Run the analyzer and the identity evidence over an authorised folder outside the repository and produce a per-type table (kind, year, identifiers, issuer, identity evidence found) without storing page text or committing samples.
-- **Alerting on low disk.** `/api/ready` reports `disk` and uploads are refused with `507 storage_full` below `TIK_MIN_FREE_MB`, but nothing alerts by itself; an uptime monitor or a small script that mails the operator is needed.
-- **The "why" after a person files.** For automatic filing `filed_reasons` lists the evidence; after a staff filing it says only who filed it. Keep the analyzer's evidence beside the staff action.
-- **A hostile file through the isolated preview** in staging (intake refuses malformed files first, so this was never exercised end to end).
+- **Real-sample evaluation harness.** Run the analyzer and the identity evidence over an authorised folder outside the repository and produce a per-type table without storing page text or committing samples.
+- **Alerting on low disk.** `/api/ready` and `507 storage_full` exist; nothing alerts by itself.
+- **The "why" after a person files.** After a staff filing, `filed_reasons` says only who filed it; keep the analyzer's evidence beside it.
+- **One reason prompt per mismatch.** A clerk is asked for a reason at filing and again at approval for the same identity mismatch; correct but repetitive.
+- **A hostile file through the isolated preview** in staging.
 
 ### Priority 2 — before a wider trial
 
