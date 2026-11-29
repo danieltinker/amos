@@ -362,14 +362,14 @@ database and folder next to the live ones and checks every hash; the live system
 ```bash
 B=tik-20260101T021700Z.tar            # the backup file to test, in /srv/tik-backups
 tik exec db sh -c 'createdb -U "$POSTGRES_USER" tik_restore_drill'
-tik run --rm --no-deps -T -v /srv/tik-backups:/restore:ro app sh -c \
-    'python /app/scripts/backup.py restore "/restore/$1" --database-url "postgresql+psycopg://$POSTGRES_USER:$POSTGRES_PASSWORD@db:5432/tik_restore_drill" --data-dir /backups/restore-drill' \
-    sh "$B"
+sudo cat "/srv/tik-backups/$B" | tik run --rm --no-deps -T app sh -c \
+    'cat > /backups/drill.tar && python /app/scripts/backup.py restore /backups/drill.tar --database-url "postgresql+psycopg://$POSTGRES_USER:$POSTGRES_PASSWORD@db:5432/tik_restore_drill" --data-dir /backups/restore-drill; status=$?; rm -f /backups/drill.tar; exit $status'
 ```
 
 (The single quotes matter: the database password is filled in inside the container, so it never
-appears on the server's command line. The backup folder is mounted read-only, so the drill cannot
-change it.) It ends with `restore verified: database + N original files`. Compare N with the number
+appears on the server's command line. The backup file is readable only by its owner on the server,
+so it is streamed into the container's `backups` volume for the drill and removed afterwards; the
+original in `/srv/tik-backups` is only read. For a moment the volume needs room for one more copy.) It ends with `restore verified: database + N original files`. Compare N with the number
 of documents you expect. Then clean up:
 
 ```bash
@@ -388,8 +388,8 @@ manager), then, instead of `tik up -d`:
 
 ```bash
 tik up -d db                                   # only the database: empty, freshly created
-tik run --rm --no-deps -v /srv/tik-backups:/restore:ro app \
-    backup restore /restore/tik-20260101T021700Z.tar --data-dir /data
+sudo cat /srv/tik-backups/tik-20260101T021700Z.tar | tik run --rm --no-deps -T app sh -c \
+    'cat > /backups/restore.tar && python /app/scripts/backup.py restore /backups/restore.tar --data-dir /data; status=$?; rm -f /backups/restore.tar; exit $status'
 tik up -d                                       # now the rest
 ```
 

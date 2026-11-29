@@ -232,9 +232,11 @@ jobs:
         run: |
           backup="$(basename "$(find "$RUNNER_TEMP/backups" -name 'tik-*.tar')")"
           docker compose exec -T db sh -c 'createdb -U "$POSTGRES_USER" tik_restore_drill'
-          docker compose run --rm --no-deps -T -v "$RUNNER_TEMP/backups:/restore:ro" app sh -c \
-            'python /app/scripts/backup.py restore "/restore/$1" --database-url "postgresql+psycopg://$POSTGRES_USER:$POSTGRES_PASSWORD@db:5432/tik_restore_drill" --data-dir /backups/restore-drill' \
-            sh "$backup" | tee "$RUNNER_TEMP/restore.txt"
+          # The backup file is readable only by its owner on the host, so it is streamed into the
+          # container's /backups volume (owned by the app user) rather than bind-mounted.
+          docker compose run --rm --no-deps -T app sh -c \
+            'cat > /backups/drill.tar && python /app/scripts/backup.py restore /backups/drill.tar --database-url "postgresql+psycopg://$POSTGRES_USER:$POSTGRES_PASSWORD@db:5432/tik_restore_drill" --data-dir /backups/restore-drill; status=$?; rm -f /backups/drill.tar; exit $status' \
+            < "$RUNNER_TEMP/backups/$backup" | tee "$RUNNER_TEMP/restore.txt"
           grep -q 'restore verified: database + 2 original files' "$RUNNER_TEMP/restore.txt"
           docker compose exec -T db sh -c 'dropdb -U "$POSTGRES_USER" tik_restore_drill'
           docker compose exec -T app rm -rf /backups/restore-drill
