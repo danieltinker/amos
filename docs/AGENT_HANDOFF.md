@@ -71,7 +71,7 @@ The 0.1.0 test report is [TEST_REPORT.md](TEST_REPORT.md) and the repository-imp
 | Path | Responsibility |
 | --- | --- |
 | `app/config.py` | Every setting (`Settings`), environment checks in `prepare()`; `APP_VERSION` |
-| `app/main.py` | App factory: settings, runtime, seed, bootstrap admin, optional in-process worker thread, body-size limit, security headers, routers, static UI |
+| `app/main.py` | App factory: settings, runtime (migrates to head), seed, bootstrap admin, optional in-process worker thread, body-size limit, security headers, routers, static UI |
 | `app/api/` | Routers: `auth` (portal code, staff sign-in, password, authenticator), `staff` (user admin), `cases`, `clients`, `documents` (detail, preview, review, triage), `intake` (add documents, inbox), `email` (`.eml` upload), `whatsapp` (webhook), `health` (health, ready, config, capabilities, catalog), `connections`, `history`, `imports`, `packets`, `testing` (test only); `deps.py`, `serializers.py` |
 | `app/db.py` | SQLAlchemy models, `run_migrations`, engine and session factory, audit helper |
 | `migrations/` | Alembic: `0001_baseline` (the 0.1.0 schema), `0002_v0_2`, `0003_client_request`, `0004_totp_last_step` |
@@ -84,7 +84,7 @@ The 0.1.0 test report is [TEST_REPORT.md](TEST_REPORT.md) and the repository-imp
 | `app/senders.py`, `app/contacts.py` | Sender normalisation and resolution; contact grants |
 | `app/connectors/email.py`, `app/connectors/whatsapp.py` | Connectors: parse/ingest/poll/status; media fetch/status |
 | `app/worker.py` | Worker loop (jobs, email poll, WhatsApp fetch, heartbeat); `python -m app.worker` |
-| `app/manage.py` | `python -m app.manage migrate | seed-demo | create-admin | reset-password | list-users` |
+| `app/manage.py` | `python -m app.manage` with `migrate`, `seed-demo`, `create-admin`, `reset-password`, `list-users` |
 | `app/security.py`, `app/otp_delivery.py` | Sessions, CSRF, passwords, authenticator, forced steps, grants; portal codes by SMTP |
 | `app/malware.py`, `app/storage.py` | ClamAV client; content checks and hash-addressed originals |
 | `app/warnings_he.py` | Hebrew `notes` for staff from analyzer warning codes |
