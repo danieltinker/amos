@@ -5,6 +5,7 @@
     python -m app.manage create-admin --username NAME [--display-name "..."]
     python -m app.manage reset-password --username NAME [--reset-mfa]
     python -m app.manage list-users
+    python -m app.manage check-reader [--file PATH] [--channel CHANNEL]   # live check of reading with Claude
 
 Passwords are never taken from the command line. They are prompted without echo, or read from
 the first line of standard input when it is not a terminal (for scripted setups).
@@ -151,6 +152,17 @@ def cmd_list_users(args, settings) -> int:
     return 0
 
 
+def configure_check_reader(parser):
+    parser.add_argument('--file', help='read this file instead of the built-in synthetic sample')
+    parser.add_argument('--channel', choices=['paper', 'email', 'portal', 'whatsapp'],
+                        help='the channel the gate should assume (default: the first allowed of paper, email, portal)')
+
+
+def cmd_check_reader(args, settings) -> int:
+    from .selftest import run
+    return run(settings, file=args.file, channel=args.channel)
+
+
 # name -> (handler(args, settings) -> int, help, configure(parser) or None)
 COMMANDS = {
     'migrate': (cmd_migrate, 'Apply database migrations (and create the bootstrap admin when configured).', None),
@@ -160,6 +172,8 @@ COMMANDS = {
     'reset-password': (cmd_reset_password, 'Set a new password for a user, who must change it at sign-in.',
                        configure_reset_password),
     'list-users': (cmd_list_users, 'List staff users.', None),
+    'check-reader': (cmd_check_reader, 'Send one synthetic sample (or --file) to the external reader and report '
+                     'PASS or FAIL. Never prints the key.', configure_check_reader),
 }
 
 

@@ -18,8 +18,9 @@ from fastapi.testclient import TestClient
 from app import pipeline
 from app.connectors import email as mail
 from app.connectors import whatsapp as wa_connector
-from app.contracts import Proposal
 from app.extraction import ClaudeExtractor
+from reader_support import reading_result
+from test_claude_reader import claude_message, reply
 from e2e_support import detail, he_bytes, make_app, mime_of, process, staff_client, upload
 from test_email_poll import FakeIMAP, Mailbox
 from test_whatsapp_support import (ACCESS_TOKEN, APP_SECRET, GRAPH_VERSION, PHONE_NUMBER_ID, FakeMeta, event,
@@ -37,10 +38,11 @@ class Recorder:
     def __init__(self, log):
         self.log = log
 
-    def extract(self, sha256, data, mime):
-        assert hashlib.sha256(data).hexdigest() == sha256
-        self.log.append(('external', sha256))
-        return Proposal(kind='provident', year=2025, pages_covered=[1], provider='claude')
+    model = 'synthetic-model'
+
+    def read(self, data, mime, pages=None):
+        self.log.append(('external', hashlib.sha256(data).hexdigest()))
+        return reading_result(kind='provident', year=2025)
 
 
 @pytest.fixture
@@ -215,8 +217,7 @@ def test_the_real_adapter_is_reached_only_through_the_gate(tmp_path, monkeypatch
 
     def handler(request):
         sent.append(json.loads(request.content))
-        answer = Proposal(kind='pension', year=2025, pages_covered=[1], provider='claude').model_dump_json()
-        return httpx.Response(200, json={'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': answer}]})
+        return httpx.Response(200, json=claude_message(reply(kind='pension', tax_year=2025)))
 
     app.state.runtime.external = ClaudeExtractor('synthetic-api-key', 'synthetic-model', True,
                                                  transport=httpx.MockTransport(handler))
@@ -225,7 +226,8 @@ def test_the_real_adapter_is_reached_only_through_the_gate(tmp_path, monkeypatch
     refused = upload(client, '106-maya-2025.pdf', 'whatsapp')
     process(client)
     assert len(sent) == 1
-    assert detail(client, allowed)['analysis']['external'] == {'called': True, 'ok': True}
+    external = detail(client, allowed)['analysis']['external']
+    assert external['called'] is True and external['ok'] is True and external['outcome'] == 'ok'
     assert 'external' not in detail(client, refused)['analysis']
 
 

@@ -13,7 +13,7 @@ from .contracts import KINDS
 from .explanations import TEXT as EXPLANATIONS, explain
 from .db import Case, Client, Document, Intake, Job, Requirement, audit
 from .filing import Facts, build_suggestion, is_restricted, issuer_compatible
-from .identity import evidence
+from .identity import identity_against
 from .pipeline import record_issuer_match, touch_case
 from .senders import resolve_sender
 
@@ -180,8 +180,8 @@ MIN_REASON = 5
 def check_identity(db, doc, req, override_reason, actor):
     """Filing or approving under a line whose owner the document does not name needs an explicit,
     audited override (principle A: labelled or not, typed or scanned). No evidence, no block."""
-    people = evidence(db, doc.analysis, doc.proposal)
-    if not people or req.owner_identifier in people:
+    people = identity_against(db, doc.analysis, req.owner_identifier, doc.proposal)
+    if not people:
         return
     if not override_reason or len(override_reason.strip()) < MIN_REASON:
         raise HTTPException(409, {'code': 'identity_mismatch',

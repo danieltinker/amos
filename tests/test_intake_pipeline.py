@@ -17,6 +17,7 @@ from app.main import create_app
 from app.pipeline import ingest, process_job
 from app.routing import decide_route
 from app.senders import normalize_sender, resolve_sender
+from reader_support import FixedReader, reading_result
 
 CASE = 'demo-maya-2025'
 MAYA = '000000001'
@@ -51,24 +52,15 @@ def fake_analyzer(kind=None, year=None, ids=(), issuer=None, pages=1, texts=None
     return run
 
 
-class RecordingExternal:
-    """Records every call; answers with a fixed Proposal or raises."""
-    def __init__(self, proposal=None, error=None, calls=None):
-        self.proposal = proposal
-        self.error = error
-        self.calls = calls if calls is not None else []
-
-    def extract(self, sha256, data, mime):
-        self.calls.append('external')
-        if self.error:
-            raise self.error
-        return self.proposal
+class RecordingExternal(FixedReader):
+    """Records every call; answers with a fixed reading or raises."""
+    def __init__(self, result=None, error=None, calls=None):
+        super().__init__(result, error, calls)
 
 
 def external_proposal(**values):
-    base = dict(kind='106', year=2025, owner_identifier=None, issuer=None, pages_covered=[1], complete=True,
-                fields=[], provider='claude')
-    return Proposal(**(base | values))
+    base = dict(kind='106', year=2025, owner_identifier=None, issuer=None)
+    return reading_result(**(base | values))
 
 
 @pytest.fixture
@@ -578,8 +570,9 @@ def test_external_failure_keeps_the_local_result(gated):
     run(app, full_106(), recorder)
     d = document(app, doc_id)
     assert recorder.calls == ['external'] and d.status == 'review' and d.proposal['provider'] == 'local'
-    assert 'external extraction failed; local result kept' in d.proposal['warnings']
-    assert d.analysis['external'] == {'called': True, 'ok': False}
+    assert 'external reading failed' in d.analysis['warnings']
+    assert d.analysis['external']['called'] is True and d.analysis['external']['ok'] is False
+    assert d.analysis['external']['outcome'] == 'error'
 
 
 def test_external_cannot_override_local_kind(gated):
@@ -594,51 +587,12 @@ def test_external_cannot_override_local_kind(gated):
 
 # ---------------------------------------------------------------- the Claude adapter, offline
 
-def _claude_response(proposal, stop_reason='end_turn'):
-    return {'stop_reason': stop_reason, 'content': [{'type': 'text', 'text': proposal.model_dump_json()}]}
-
-
 def test_external_from_settings_requires_every_gate_setting(tmp_path):
     assert external_from_settings(Settings(data_dir=tmp_path)) is None
     for missing in ['anthropic_api_key', 'claude_model', 'provider_privacy_approved']:
         assert external_from_settings(Settings(data_dir=tmp_path, **(GATE | {missing: ''}))) is None
     assert external_from_settings(Settings(data_dir=tmp_path, **(GATE | {'external_channels': frozenset()}))) is None
     assert isinstance(external_from_settings(Settings(data_dir=tmp_path, **GATE)), ClaudeExtractor)
-
-
-def test_claude_adapter_is_tool_less_and_schema_limited():
-    seen = []
-
-    def handler(request):
-        seen.append(request)
-        return httpx.Response(200, json=_claude_response(external_proposal()))
-    adapter = ClaudeExtractor('test-key', 'test-model', privacy_approved=True, transport=httpx.MockTransport(handler))
-    result = adapter.extract('sha', b'%PDF-synthetic', 'application/pdf')
-    assert result.provider == 'claude' and result.kind == '106'
-    body = __import__('json').loads(seen[0].content)
-    assert seen[0].url == 'https://api.anthropic.com/v1/messages'
-    assert body['model'] == 'test-model' and 'tools' not in body and 'tool_choice' not in body
-    assert body['messages'][0]['content'][0]['type'] == 'document'
-    assert seen[0].headers['x-api-key'] == 'test-key'
-
-
-@pytest.mark.parametrize('response', [
-    _claude_response(external_proposal(), stop_reason='max_tokens'),
-    _claude_response(external_proposal(provider='local')),
-    {'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': '{"kind": "106", "execute": "x"}'}]},
-])
-def test_claude_adapter_rejects_bad_output(response):
-    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=response)))
-    adapter = ClaudeExtractor('k', 'm', privacy_approved=True, client=client)
-    with pytest.raises(Exception):
-        adapter.extract('sha', b'data', 'image/png')
-
-
-def test_claude_adapter_rejects_target_codes():
-    proposal = external_proposal(fields=[{'label': 'x', 'page': 1, 'evidence': 'e', 'target_code': '999'}])
-    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=_claude_response(proposal))))
-    with pytest.raises(ValueError):
-        ClaudeExtractor('k', 'm', privacy_approved=True, client=client).extract('sha', b'data', 'image/png')
 
 
 def test_claude_adapter_refuses_without_approval():

@@ -239,13 +239,11 @@ def test_v6_reasons_name_the_person_who_filed(office):
 # ---------------------------------------------------------------- V9: model-only kind
 
 def test_v9_a_kind_only_the_model_supplied_never_files(tmp_path, monkeypatch):
-    from app.contracts import Proposal
     from app import analysis
+    from reader_support import FixedReader, reading_result
 
-    class Model:
-        def extract(self, sha256, data, mime):
-            return Proposal(kind='provident', year=2025, owner_identifier=DANA, pages_covered=[1], complete=True,
-                            provider='claude')
+    def Model():
+        return FixedReader(reading_result(kind='provident', year=2025, owner_identifier=DANA))
 
     app = make_app(tmp_path, external_extractor='claude', anthropic_api_key='k', claude_model='m',
                    provider_privacy_approved='yes', external_channels=frozenset({'paper'}),

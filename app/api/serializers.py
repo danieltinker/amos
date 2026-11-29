@@ -10,7 +10,7 @@ from sqlalchemy import select
 from ..contracts import KINDS
 from ..db import Case, Client, Contact, Document, Grant, Requirement
 from ..filing import issuer_compatible
-from ..identity import evidence
+from ..identity import evidence, identity_against
 from ..security import staff_profile
 
 SYSTEM_NAME = 'המערכת'
@@ -327,11 +327,12 @@ def _target_owner(db, d):
 def identity_warning(db, d):
     """`{text, identifiers: [{value, client}]}` when the document's own ID numbers do not include
     the owner of the line it is filed under or suggested for (V1); otherwise None."""
-    people = evidence(db, d.analysis, d.proposal)
-    if not people:
-        return None
     owner, name = _target_owner(db, d)
-    if owner is None or owner in people:
+    if owner is None:
+        return None
+    # Local evidence and the external reader's numbers are judged separately (app/identity.py).
+    people = identity_against(db, d.analysis, owner, d.proposal)
+    if not people:
         return None
     identifiers = []
     for value in people:

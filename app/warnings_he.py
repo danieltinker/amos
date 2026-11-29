@@ -12,6 +12,7 @@ from .contracts import KINDS
 
 GENERIC = 'הקריאה האוטומטית לא הייתה מלאה; כדאי לבדוק את המסמך בעיון.'
 FAILED = 'לא הצלחנו לקרוא את המסמך. אפשר לשייך אותו ידנית.'
+EXTERNAL_FAILED = 'קריאה נוספת לא הצליחה כרגע; נשארה הקריאה מהשרת.'
 HEBREW = re.compile('[֐-׿]')
 
 
@@ -47,7 +48,13 @@ RULES = [
      lambda m: f'נקראו רק {m[2]} העמודים הראשונים מתוך {m[1]}.'),
     (r'^empty file', lambda m: 'הקובץ ריק.'),
     (r'^declared type', lambda m: 'סוג הקובץ אינו תואם את התוכן שלו.'),
-    (r'^external extraction failed', lambda m: 'הקריאה הנוספת נכשלה; נשארה הקריאה מהשרת.'),
+    (r'^external extraction failed', lambda m: EXTERNAL_FAILED),
+    (r'^external reading failed', lambda m: EXTERNAL_FAILED),
+    (r'^external reading paused', lambda m: 'קריאה נוספת מושהית כרגע; נשארה הקריאה מהשרת.'),
+    (r'^external reading skipped: skipped_(size|pages)',
+     lambda m: 'הקובץ גדול מדי לקריאה נוספת; נשארה הקריאה מהשרת.'),
+    (r'^external reading skipped', lambda m: 'אי אפשר לשלוח את הקובץ הזה לקריאה נוספת; נשארה הקריאה מהשרת.'),
+    (r'^external kind not in catalog', None),
     (r'^external \w+ disagrees', lambda m: 'הקריאה הנוספת לא התאימה לקריאה בשרת; נשארה הקריאה מהשרת.'),
     (r'(analysis failed|analysis stopped|analysis could not start|analysis process failed|'
      r'analysis output|engine is not installed|local analysis failed|could not be opened|'
