@@ -94,7 +94,7 @@ Run by the integrator on 29 November 2026 on ports 8161 and 8162, synthetic data
 
 Also checked by the integrator, without Docker: `sh -n deploy/entrypoint.sh`; `docker compose config -q` for `compose.yaml`, `compose.staging.yaml` and `compose.staging.yaml --profile clamav`. `shellcheck` was run by the deployment package (0.11.0, clean), not by the integrator.
 
-The documentation pass separately ran the test-environment quick start (`python3 scripts/start_test.py --port 8181` from a fresh checkout): it installed the pinned packages, `/api/ready` reported revision `0004` and a live worker, and four `fixtures/he/` files uploaded as email gave a filed provident scan (OCR), `new_client`, `add_requirement` (the Hebrew 106 against the seeded `EMPLOYER-A` requirement) and an unrecognised flyer.
+The documentation pass repeated steps 1–9 with three uploads (see [RUNBOOK.md](RUNBOOK.md) §3 for the results), and separately ran the test-environment quick start (`python3 scripts/start_test.py --port 8181` from a fresh checkout): it installed the pinned packages, `/api/ready` reported revision `0004` and a live worker, and four `fixtures/he/` files uploaded as email gave a filed provident scan (OCR), `new_client`, `add_requirement` (the Hebrew 106 against the seeded `EMPLOYER-A` requirement) and an unrecognised flyer.
 
 ## 5. Browser walkthrough
 

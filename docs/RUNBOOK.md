@@ -63,7 +63,7 @@ Fixtures: `fixtures/*.pdf` are hash-pinned in `fixtures/manifest.json` (do not r
 
 ## 3. Staging rehearsal without containers
 
-This runs what the container entrypoint runs, directly on a machine, against a local PostgreSQL. It is how 0.2.0 was rehearsed ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4); the documentation pass repeated steps 1–7 on 29 November 2026 with the same results. Use synthetic data only.
+This runs what the container entrypoint runs, directly on a machine, against a local PostgreSQL. It is how 0.2.0 was rehearsed ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4); the documentation pass repeated steps 1–9 on 29 November 2026 (pgserver PostgreSQL 16.2, port 8183) with the same results: revision `0004`, 503 then 200 from `/api/ready`, `Secure` cookie and HSTS, 404 for the test routes, a Hebrew 106 → `add_requirement`, an unknown ID → `new_client`, the flyer unrecognised, `backup verified` with 3 files, `restore verified`, a second restore refused, and clean logs. Use synthetic data only.
 
 1. A PostgreSQL with two empty databases, `tik` and `tik_restore` (for example from `pgserver`, or any local server).
 2. Settings (a throwaway secret; never reuse it):
