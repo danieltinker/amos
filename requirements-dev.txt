@@ -1,0 +1,2 @@
+reportlab==5.1.2
+python-bidi==0.6.12

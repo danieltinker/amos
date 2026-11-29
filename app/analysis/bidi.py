@@ -12,6 +12,7 @@ import re
 HEBREW_LETTER = '[א-ת]'
 FINAL_FORMS = set('ךםןףץ')
 PLAIN_FORMS = set('כמנפצ')
+MIRRORED = str.maketrans('()[]{}<>', ')(][}{><')
 # Frequent words of office documents. A reversed copy of one of them is a strong reversed vote.
 COMMON_WORDS = frozenset("""
 של את על עם או גם לא כל זה זו אשר בין לפי עד מס המס שנת לשנת שנה תאריך מספר שם סכום סך הכל
@@ -25,7 +26,8 @@ _HEBREW = re.compile(HEBREW_LETTER)
 _LATIN = re.compile('[A-Za-z]')
 _HEBREW_WORD = re.compile(HEBREW_LETTER + '{2,}')
 # A left-to-right token: letters/digits, with joiners such as . , : / - inside it.
-_LTR_TOKEN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9@_%+.,:/'\-]*[A-Za-z0-9])?")
+# A leading % belongs to a reversed number such as "%81" (18%).
+_LTR_TOKEN = re.compile(r"%?[A-Za-z0-9](?:[A-Za-z0-9@_%+.,:/'\-]*[A-Za-z0-9])?")
 _HEBREW_RUN = re.compile(HEBREW_LETTER + '(?:[א-ת"\'\\s.\\-]*' + HEBREW_LETTER + ')?')
 
 
@@ -76,9 +78,10 @@ def _ltr_runs(text: str) -> list[tuple[int, int]]:
 def visual_to_logical_rtl(line: str) -> str:
     """Convert one right-to-left line from visual to logical order (and back: it is an involution).
 
-    Brackets are not swapped: a visual text layer already holds the mirrored glyph.
+    Brackets are swapped: a correctly displayed right-to-left "(x)" sits on the page as "(x)" read
+    left to right, so after reversal it would read ")x(".
     """
-    flipped = line[::-1]
+    flipped = line[::-1].translate(MIRRORED)
     pieces = []
     cursor = 0
     for start, end in _ltr_runs(flipped):
