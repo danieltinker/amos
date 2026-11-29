@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 import hashlib
 import logging
 import time
+import unicodedata
 from pathlib import Path
 from sqlalchemy import select, update, or_, and_
 from fastapi import HTTPException
@@ -31,6 +32,15 @@ def _clean_meta(meta):
     if 'body_preview' in meta:
         meta['body_preview'] = str(meta['body_preview'])[:META_PREVIEW_LIMIT]
     return meta
+
+
+def safe_filename(raw: str) -> str:
+    """The last path component, without control or invisible formatting characters (bidi
+    overrides could disguise `fdp.exe` as `exe.pdf`), trimmed to 180 characters."""
+    name = Path((raw or '').replace('\\', '/')).name
+    name = ''.join(ch for ch in name if unicodedata.category(ch) not in ('Cc', 'Cf'))
+    name = name.strip().lstrip('.')
+    return name[:180] or 'document'
 
 
 def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, actor,
@@ -64,7 +74,7 @@ def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, ac
         audit(db, actor, 'duplicate_received', same.id, source=source)
         db.commit()
         return same, True
-    name = Path(filename.replace('\\','/')).name[:180] or 'document'
+    name = safe_filename(filename)
     doc = Document(id=uid(),case_id=case_id,contact_id=contact_id,filename=name,sha256=sha,
                    mime=mime,byte_count=len(data),pages=pages,source=source,
                    channel=channel or CHANNEL_FOR_SOURCE.get(source, ''),

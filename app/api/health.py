@@ -6,7 +6,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, text
 
+from .. import malware
 from ..config import APP_VERSION
+from ..connectors import whatsapp as whatsapp_connector
 from ..contracts import CATALOG, KINDS
 from ..db import ConnectorState, Job, current_revision, head_revision
 from ..worker import HEARTBEAT_KEY
@@ -37,11 +39,17 @@ def capabilities(request: Request):
     return {'environment': cfg.environment, 'storage': 'persistent local private objects',
             'database': runtime_of(request).engine.dialect.name,
             'sms': 'test_outbox' if cfg.is_test else 'none',
-            'whatsapp': 'signed_webhook + simulator; live media disabled',
+            'whatsapp': _whatsapp_capability(cfg),
             'extraction': 'exact synthetic fixtures; other files require manual review' if cfg.is_test
                           else 'local analysis; other files require manual review',
             'liram': 'contract simulator only', 'production_enabled': False, 'heic': False,
-            'malware_scanner': 'not configured'}
+            'malware_scanner': 'clamav' if malware.configured(cfg) else 'not configured'}
+
+
+def _whatsapp_capability(cfg):
+    if whatsapp_connector.configured(cfg):
+        return 'cloud api: signed webhook and media download'
+    return 'manual upload only' + (' + test simulator' if cfg.is_test else '')
 
 
 @router.get('/api/catalog')

@@ -43,12 +43,36 @@ def _portal_guard(cfg):
         raise error(404, 'portal_disabled', 'הכניסה ללקוחות אינה פעילה כרגע')
 
 
+# Per-address limits for the public portal endpoints, on top of the per-phone and per-challenge
+# limits: one address may not spray code requests over many phone numbers or guess codes at scale.
+OTP_ADDRESS_WINDOW = 15 * 60
+OTP_REQUESTS_PER_ADDRESS = 30
+OTP_FAILURES_PER_ADDRESS = 30
+OTP_THROTTLED = 'יותר מדי ניסיונות מהמחשב הזה. נסו שוב מאוחר יותר'
+
+
+def _otp_address_key(cfg, request):
+    return security.keyed_digest(cfg, 'otp-address', client_address(request))
+
+
+def _otp_throttle(db, key, kind, limit, now):
+    security.prune_events(db, now)
+    if security.count_events(db, key, kind, now - OTP_ADDRESS_WINDOW) >= limit:
+        db.commit()
+        raise error(429, 'throttled', OTP_THROTTLED)
+
+
 @router.post('/api/auth/request-code')
 def request_code(payload:LoginRequest,request:Request):
     cfg,factory=settings_of(request),factory_of(request)
     _portal_guard(cfg)
     normalized=phone(payload.phone)
+    now=time.time()
+    address_key=_otp_address_key(cfg,request)
     with factory() as db:
+        _otp_throttle(db,address_key,'otp_request',OTP_REQUESTS_PER_ADDRESS,now)
+        db.add(AuthEvent(key_digest=address_key,kind='otp_request',created_at=now))
+        db.commit()
         recent=db.scalar(select(func.count()).select_from(Challenge).where(
             Challenge.phone_digest==digest(normalized),Challenge.expires_at>time.time()-300))
         if recent>=5: raise HTTPException(429,'המתינו מעט לפני בקשת קוד נוסף')
@@ -70,7 +94,10 @@ def request_code(payload:LoginRequest,request:Request):
 def verify(payload:VerifyRequest,request:Request,response:Response):
     cfg,factory=settings_of(request),factory_of(request)
     _portal_guard(cfg)
+    now=time.time()
+    address_key=_otp_address_key(cfg,request)
     with factory() as db:
+        _otp_throttle(db,address_key,'otp_failure',OTP_FAILURES_PER_ADDRESS,now)
         c=db.get(Challenge,payload.challenge_id)
         valid=c and not c.used and c.attempts<5 and c.expires_at>time.time()
         if not valid: raise HTTPException(401,'הקוד אינו תקף או שפג תוקפו')
@@ -78,6 +105,7 @@ def verify(payload:VerifyRequest,request:Request,response:Response):
             Challenge.used==False).values(attempts=Challenge.attempts+1))
         if not changed.rowcount: raise HTTPException(409,'נסו שוב')
         if not c.contact_id or not hmac.compare_digest(c.code_digest,digest(cfg.secret+payload.code)):
+            db.add(AuthEvent(key_digest=address_key,kind='otp_failure',created_at=now))
             db.commit();raise HTTPException(401,'הקוד אינו תקף או שפג תוקפו')
         c.used=True
         token,csrf=issue_session(db,cfg,'client',c.contact_id)

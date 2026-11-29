@@ -141,6 +141,10 @@ class Settings:
         self.workers = int(self.workers)
         if self.environment == 'staging':
             self._check_staging()
+        elif self.public_url.startswith('https://'):
+            # A public https address means a real deployment: never run the test back doors there.
+            raise RuntimeError('TIK_PUBLIC_URL is a public https address but TIK_ENV is test; '
+                               'set TIK_ENV=staging for a deployment')
         self._check_choices()
         self._resolve_defaults()
         self._make_dirs()

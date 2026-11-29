@@ -1,7 +1,7 @@
 """FastAPI application factory. `app.main:app` is what uvicorn serves."""
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import security
@@ -15,11 +15,74 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
 HSTS = 'max-age=31536000; includeSubDomains'
 
 
+WEBHOOK_PATH = '/api/whatsapp/webhook'
+WEBHOOK_MAX_BYTES = 1024 * 1024     # Meta's webhook events are small JSON documents
+
+
+class BodyTooLarge(HTTPException):
+    """Raised from `receive`; an HTTPException so the request parser passes it on as a 413."""
+
+    def __init__(self):
+        super().__init__(413, 'הבקשה גדולה מדי')
+
+
+class BodyLimit:
+    """Refuse request bodies over the limit, whether or not they declare a Content-Length.
+
+    A declared length over the limit is refused at once. A chunked body is counted as it streams
+    in and stopped the moment it passes the limit, so nothing large is ever spooled to disk.
+    """
+
+    def __init__(self, app, limit: int):
+        self.app = app
+        self.limit = limit
+
+    def _limit_for(self, scope) -> int:
+        return WEBHOOK_MAX_BYTES if scope.get('path') == WEBHOOK_PATH else self.limit
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        limit = self._limit_for(scope)
+        declared = dict(scope.get('headers') or []).get(b'content-length', b'')
+        if declared.isdigit() and int(declared) > limit:
+            return await self._refuse(send)
+        seen = 0
+        started = False
+
+        async def counted_receive():
+            nonlocal seen
+            message = await receive()
+            if message['type'] == 'http.request':
+                seen += len(message.get('body', b''))
+                if seen > limit:
+                    raise BodyTooLarge()
+            return message
+
+        async def tracked_send(message):
+            nonlocal started
+            if message['type'] == 'http.response.start':
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, counted_receive, tracked_send)
+        except BodyTooLarge:
+            if not started:
+                await self._refuse(send)
+
+    @staticmethod
+    async def _refuse(send):
+        body = 'File too large'.encode()
+        await send({'type': 'http.response.start', 'status': 413,
+                    'headers': [(b'content-type', b'text/plain; charset=utf-8'),
+                                (b'content-length', str(len(body)).encode())]})
+        await send({'type': 'http.response.body', 'body': body})
+
+
 def _install_security_headers(app, cfg):
     @app.middleware('http')
     async def security_headers(request,call_next):
-        if request.headers.get('content-length','').isdigit() and int(request.headers['content-length'])>max(cfg.max_bytes,cfg.email_max_bytes)+2_000_000:
-            return Response('File too large',status_code=413)
         if request.method not in ['GET','HEAD','OPTIONS'] and request.headers.get('sec-fetch-site')=='cross-site':
             return Response('Cross-site request blocked',status_code=403)
         response=await call_next(request)
@@ -60,6 +123,9 @@ def create_app(settings=None):
     app.state.runtime = runtime
     app.state.factory = runtime.factory
     app.state.extractor = runtime.extractor
+    # Added first, so it sits inside the header middleware and wraps the endpoint's own `receive`:
+    # the limit is the largest upload (an .eml) plus room for the multipart envelope.
+    app.add_middleware(BodyLimit, limit=max(cfg.max_bytes, cfg.email_max_bytes) + 2_000_000)
     _install_security_headers(app, cfg)
     register_routes(app, cfg)
     static = ROOT / 'dist'
