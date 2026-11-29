@@ -51,8 +51,9 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
-      # scram-sha-256 for every connection, including from other containers.
-      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
+      # The image's default for network connections (from app and worker) is scram-sha-256
+      # passwords. Inside the container, the socket is trusted: only people who can run
+      # `docker compose exec` on the server reach it, and the restore drill relies on it.
     volumes:
       - postgres:/var/lib/postgresql/data
     healthcheck:
