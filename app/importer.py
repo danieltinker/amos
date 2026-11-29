@@ -6,6 +6,7 @@ from openpyxl import load_workbook
 from sqlalchemy import select
 from .db import Client, Case, ImportBatch, audit
 from .integration import fingerprint
+from .contacts import grant_enrolled_contacts
 
 def baseline(db):
     return fingerprint(sorted((c.id,c.version) for c in db.scalars(select(Client))))
@@ -60,7 +61,9 @@ def apply(db,batch,actor):
         elif client.name!=row['name']:
             client.name=row['name'];client.version+=1
         if not db.scalar(select(Case).where(Case.client_id==client.id,Case.year==batch.year)):
-            db.add(Case(client_id=client.id,year=batch.year))
+            case=Case(client_id=client.id,year=batch.year)
+            db.add(case);db.flush()
+            grant_enrolled_contacts(db,case)
     batch.status='applied'
     audit(db,actor,'import_applied',batch.id,added=len(batch.diff['added']),absent_retained=len(batch.diff['absent']))
     db.commit()

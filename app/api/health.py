@@ -1,0 +1,99 @@
+"""Liveness, readiness, public configuration and the document catalog (spec §4, §7)."""
+import os
+import time
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import func, select, text
+
+from ..config import APP_VERSION
+from ..contracts import CATALOG, KINDS
+from ..db import ConnectorState, Job, current_revision, head_revision
+from ..worker import HEARTBEAT_KEY
+from .deps import factory_of, runtime_of, settings_of
+
+router = APIRouter()
+HEARTBEAT_MAX_AGE = 120
+
+
+@router.get('/api/health')
+def health(request: Request):
+    cfg = settings_of(request)
+    environment = 'isolated_test' if cfg.is_test else cfg.environment
+    return {'status': 'ok', 'environment': environment, 'live_connections': False, 'version': APP_VERSION}
+
+
+@router.get('/api/config')
+def public_config(request: Request):
+    cfg = settings_of(request)
+    return {'environment': cfg.environment, 'product': 'תיק', 'version': APP_VERSION,
+            'test_login': cfg.is_test, 'portal_enabled': bool(cfg.portal_enabled),
+            'mfa_required': bool(cfg.require_mfa)}
+
+
+@router.get('/api/capabilities')
+def capabilities(request: Request):
+    cfg = settings_of(request)
+    return {'environment': cfg.environment, 'storage': 'persistent local private objects',
+            'database': runtime_of(request).engine.dialect.name,
+            'sms': 'test_outbox' if cfg.is_test else 'none',
+            'whatsapp': 'signed_webhook + simulator; live media disabled',
+            'extraction': 'exact synthetic fixtures; other files require manual review' if cfg.is_test
+                          else 'local analysis; other files require manual review',
+            'liram': 'contract simulator only', 'production_enabled': False, 'heic': False,
+            'malware_scanner': 'not configured'}
+
+
+@router.get('/api/catalog')
+def catalog():
+    return KINDS
+
+
+@router.get('/api/catalog/details')
+def catalog_details():
+    return CATALOG
+
+
+def _check_database(db):
+    db.execute(text('SELECT 1'))
+    current = current_revision(db.connection())
+    head = head_revision()
+    return {'ok': current == head, 'revision': current, 'head': head}
+
+
+def _check_storage(cfg):
+    probe = cfg.data_dir / 'objects' / f'.ready-{os.getpid()}'
+    probe.write_bytes(b'ok')
+    probe.unlink()
+    return {'ok': True}
+
+
+def _check_worker(db):
+    row = db.get(ConnectorState, HEARTBEAT_KEY)
+    if not row:
+        return {'ok': False, 'age_seconds': None}
+    age = time.time() - float(row.value.get('last_beat_at', 0))
+    return {'ok': age <= HEARTBEAT_MAX_AGE, 'age_seconds': round(age, 1)}
+
+
+def _guarded(check, *args):
+    try:
+        return check(*args)
+    except Exception as exc:
+        return {'ok': False, 'error': type(exc).__name__}
+
+
+@router.get('/api/ready')
+def ready(request: Request):
+    cfg = settings_of(request)
+    with factory_of(request)() as db:
+        checks = {'database': _guarded(_check_database, db),
+                  'storage': _guarded(_check_storage, cfg),
+                  'worker': _guarded(_check_worker, db)}
+        try:
+            depth = db.scalar(select(func.count()).select_from(Job).where(Job.status.in_(['pending', 'processing'])))
+        except Exception:
+            depth = None
+    ok = all(item.get('ok') for item in checks.values())
+    body = {'ready': ok, 'checks': checks, 'queue_depth': depth}
+    return JSONResponse(body, status_code=200 if ok else 503)

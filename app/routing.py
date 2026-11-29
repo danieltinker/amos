@@ -1,0 +1,38 @@
+"""The pre-extraction gate (spec §6.2).
+
+Decides, before any external call, whether a document's bytes may go to the external
+extractor. It reads only deployment settings, the document's channel and the *local*
+classification — never model output or anything the document itself says.
+"""
+from dataclasses import dataclass, asdict
+
+
+@dataclass(frozen=True)
+class Route:
+    external: bool
+    reason: str
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+def provider_configured(settings) -> bool:
+    """Rule 1: an extractor, key and model are configured and privacy is approved."""
+    return (settings.external_extractor != 'none'
+            and bool(settings.anthropic_api_key)
+            and bool(settings.claude_model)
+            and settings.provider_privacy_approved == 'yes')
+
+
+def decide_route(document, local, settings) -> Route:
+    if not provider_configured(settings):
+        return Route(False, 'external_not_configured')
+    channel = document.channel or ''
+    if channel not in settings.external_channels:
+        return Route(False, 'channel_not_allowed')
+    kind = local.kind if local is not None else None
+    if channel == 'whatsapp' and (kind is None or kind in settings.whatsapp_restricted_kinds):
+        return Route(False, 'whatsapp_restricted')
+    if kind == 'id':
+        return Route(False, 'identity_document')
+    return Route(True, 'allowed')

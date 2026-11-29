@@ -1,10 +1,17 @@
+from dataclasses import dataclass, field
 import hashlib
-import json
+import logging
 import time
 from pathlib import Path
 from sqlalchemy import select, update, or_, and_
 from fastapi import HTTPException
+from . import analysis
+from .analysis.types import LocalAnalysis, normalize
+from .contracts import ExtractedField, Proposal
 from .db import Document, Intake, Job, Requirement, Case, Grant, Packet, audit, uid
+from .filing import AUTO_OWNER_BASES, Facts, build_suggestion, find_slot, is_restricted, known_identifiers, resolve_owner, scope_for
+from .routing import Route, decide_route
+from .senders import resolve_sender
 from .storage import inspect, save_original, read_original
 
 def touch_case(db, case_id):
@@ -12,7 +19,21 @@ def touch_case(db, case_id):
     db.execute(update(Packet).where(Packet.case_id==case_id, Packet.status.in_(['prepared','approved']))
                .values(status='stale'))
 
-def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, actor):
+# Defaults for the v0.2 columns, from the delivering authority (spec §3 backfill rules).
+CHANNEL_FOR_SOURCE = {'portal': 'portal', 'office': 'paper', 'whatsapp': 'whatsapp', 'email': 'email'}
+ENTRY_FOR_SOURCE = {'portal': 'portal', 'office': 'manual', 'whatsapp': 'test', 'email': 'connector'}
+META_PREVIEW_LIMIT = 500
+
+
+def _clean_meta(meta):
+    meta = dict(meta or {})
+    if 'body_preview' in meta:
+        meta['body_preview'] = str(meta['body_preview'])[:META_PREVIEW_LIMIT]
+    return meta
+
+
+def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, actor,
+           channel=None, entry=None, sender='', meta=None):
     existing_event = db.scalar(select(Intake).where(Intake.key==key))
     if existing_event:
         if existing_event.document_id:
@@ -33,106 +54,283 @@ def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, ac
         matches = list(db.scalars(select(Document).where(Document.sha256==sha,Document.case_id.in_(allowed))))
         if len(matches)==1: same=matches[0]
     if same:
-        db.add(Intake(key=key,document_id=same.id,source=source,status='duplicate',payload=context))
+        db.add(Intake(key=key,document_id=same.id,source=source,status='duplicate',payload=context,
+                      sender=sender or '',message_id=str((meta or {}).get('message_id',''))[:300]))
         audit(db, actor, 'duplicate_received', same.id, source=source)
         db.commit()
         return same, True
     name = Path(filename.replace('\\','/')).name[:180] or 'document'
     doc = Document(id=uid(),case_id=case_id,contact_id=contact_id,filename=name,sha256=sha,
-                   mime=mime,byte_count=len(data),pages=pages,source=source)
+                   mime=mime,byte_count=len(data),pages=pages,source=source,
+                   channel=channel or CHANNEL_FOR_SOURCE.get(source, ''),
+                   entry=entry or ENTRY_FOR_SOURCE.get(source, 'direct'),
+                   sender=sender or '', meta=_clean_meta(meta))
     db.add(doc)
     db.flush()
-    db.add(Intake(key=key,document_id=doc.id,source=source,status='stored',payload=context))
+    db.add(Intake(key=key,document_id=doc.id,source=source,status='stored',payload=context,
+                  sender=sender or '',message_id=str((meta or {}).get('message_id',''))[:300]))
     db.add(Job(document_id=doc.id))
     if case_id: touch_case(db, case_id)
-    audit(db, actor, 'document_stored', doc.id, source=source, pages=pages)
+    audit(db, actor, 'document_stored', doc.id, source=source, pages=pages, channel=doc.channel, entry=doc.entry)
     db.commit()
     return doc, False
 
-def match(db, doc, proposal):
-    if any(f.page>doc.pages or f.target_code for f in proposal.fields):
-        return None, 'הפניית מקור או מיפוי יעד לא תקינים; נדרשת בדיקה'
-    if not proposal.complete or sorted(set(proposal.pages_covered)) != list(range(1,doc.pages+1)):
-        return None, 'חסרים עמודים או שנדרשת בדיקת שלמות'
-    if not proposal.owner_identifier or not proposal.year:
-        return None, 'לא זוהו בוודאות בעל המסמך או שנת המס'
-    if doc.case_id:
-        cases = [db.get(Case, doc.case_id)]
-    elif doc.contact_id:
-        cases = list(db.scalars(select(Case).join(Grant,Grant.case_id==Case.id)
-                                .where(Grant.contact_id==doc.contact_id)))
-    else:
-        return None, 'השולח אינו מזוהה; נדרש שיוך במשרד'
-    candidates = []
-    for case in cases:
-        if not case or case.closed or case.year != proposal.year: continue
-        reqs = db.scalars(select(Requirement).where(Requirement.case_id==case.id,
-            Requirement.kind==proposal.kind,Requirement.owner_identifier==proposal.owner_identifier))
-        for req in reqs:
-            if req.issuer and req.issuer != proposal.issuer: continue
-            if req.status=='not_required': continue
-            candidates.append(req)
-    if len(candidates)!=1:
-        return None, 'נדרש בירור של תיק, שנה, בעל מסמך או מנפיק'
-    req = candidates[0]
-    if req.document_id and req.document_id != doc.id:
-        return None, 'כבר קיים מסמך לדרישה; ייתכן שזהו תיקון או מסמך נוסף'
-    return req, ''
 
-def process_job(factory, settings, extractor):
-    now = time.time()
+
+# ---------------------------------------------------------------- processing (spec §6.3)
+
+logger = logging.getLogger(__name__)
+MAX_ATTEMPTS = 3
+LEASE_SECONDS = 180
+MSG_RESTRICTED = 'חומר רגיש או לא מזוהה: טיפול במשרד והעלאה דרך הפורטל'
+MSG_UNRECOGNISED = 'הקובץ נשמר. לא זיהינו את סוג המסמך; אפשר לשייך ידנית'
+MSG_SUGGESTION_ONLY = 'השולח אינו איש קשר מורשה; נדרש אישור המשרד לשיוך'
+MSG_MODEL_OWNER = 'בעל המסמך שהוצע אינו מופיע בטקסט המסמך; נדרש שיוך במשרד'
+MSG_SLOT_CHANGED = 'דרישה זו השתנתה; נדרשת בדיקה'
+MSG_FAILED = 'העיבוד נכשל; הקובץ נשמר לבדיקה ידנית'
+PERSON_CONTEXTS = ('person_id', 'unknown')
+
+
+@dataclass
+class Outcome:
+    """Everything the processing step decided for one document, before it is written."""
+    proposal: Proposal | None = None
+    provider: str = 'none'
+    owner_basis: str = 'none'
+    owner_blocked: bool = False
+    facts: Facts = field(default_factory=Facts)
+    analysis: dict = field(default_factory=dict)
+    route: Route = field(default_factory=lambda: Route(False, 'not_evaluated'))
+    external_called: bool = False
+
+
+def default_analyzer(settings):
+    """`analyze_isolated` in a child process for staging; inline for tests."""
+    if settings.analysis_isolation == 'process':
+        return analysis.analyze_isolated
+    return analysis.analyze
+
+
+def _claim(factory, now):
+    """Claim one due job with a compare-and-set lease. Returns (job_id, doc_id) or None."""
     with factory() as db:
         eligible = or_(Job.status=='pending', and_(Job.status=='processing',Job.lease_until<now))
-        exhausted=list(db.scalars(select(Job).where(eligible,Job.attempts>=3).limit(20)))
+        exhausted=list(db.scalars(select(Job).where(eligible,Job.attempts>=MAX_ATTEMPTS).limit(20)))
         for item in exhausted:
             item.status='failed';item.error='Retry budget exhausted; original retained.'
             original=db.get(Document,item.document_id)
             original.status='needs_matching';original.explanation='ניסיונות העיבוד הסתיימו; נדרשת בדיקה ידנית'
         if exhausted: db.commit()
-        job = db.scalar(select(Job).where(eligible,Job.attempts<3).limit(1))
-        if not job: return False
+        job = db.scalar(select(Job).where(eligible,Job.attempts<MAX_ATTEMPTS).limit(1))
+        if not job: return None
         taken = db.execute(update(Job).where(Job.id==job.id,eligible).values(
-                    status='processing',lease_until=now+180,attempts=Job.attempts+1))
+                    status='processing',lease_until=now+LEASE_SECONDS,attempts=Job.attempts+1))
         if taken.rowcount != 1:
             db.rollback()
-            return False
-        job_id, doc_id = job.id, job.document_id
+            return None
         db.commit()
+        return job.id, job.document_id
+
+
+def process_job(factory, settings, extractor, analyzer=None, external=None):
+    """Process one queued document. Returns False when there was nothing to do.
+
+    Any exception leaves the original stored and the document in `needs_matching`.
+    """
+    claimed = _claim(factory, time.time())
+    if not claimed:
+        return False
+    job_id, doc_id = claimed
     try:
         with factory() as db:
             doc = db.get(Document, doc_id)
-            proposal = extractor.extract(doc.sha256,read_original(doc,settings),doc.mime)
-            # Sensitive WhatsApp content stays out of automatic matching/external extraction.
-            if doc.source=='whatsapp' and (proposal is None or proposal.kind in ['106','867','id']):
-                doc.status,doc.explanation = 'restricted','חומר רגיש או לא מזוהה: טיפול במשרד והעלאה דרך הפורטל'
-            elif proposal is None:
-                doc.status,doc.explanation = 'needs_matching','הקובץ נשמר. חילוץ חי טרם הוגדר; אפשר לשייך ולבדוק ידנית'
-            else:
-                doc.proposal = proposal.model_dump()
-                req, reason = match(db,doc,proposal)
-                if req:
-                    # Compare-and-set prevents two concurrent documents taking the same slot.
-                    updated = db.execute(update(Requirement).where(Requirement.id==req.id,
-                        Requirement.version==req.version,Requirement.document_id.is_(None))
-                        .values(document_id=doc.id,status='received',version=Requirement.version+1))
-                    if updated.rowcount:
-                        doc.case_id,doc.requirement_id,doc.status = req.case_id,req.id,'review'
-                        touch_case(db,req.case_id)
-                    else:
-                        doc.status,doc.explanation = 'needs_matching','דרישה זו השתנתה; נדרשת בדיקה'
-                else:
-                    doc.status,doc.explanation = 'needs_matching',reason
-            doc.version += 1
-            db.get(Job,job_id).status='done'
-            audit(db,'worker','document_processed',doc.id,status=doc.status,provider='fixture' if proposal else 'none')
+            data = read_original(doc, settings)
+            outcome = _evaluate(db, settings, doc, data, extractor, analyzer, external)
+            _apply(db, settings, doc, outcome)
+            db.get(Job, job_id).status = 'done'
+            audit(db, 'worker', 'document_processed', doc.id, status=doc.status,
+                  provider=outcome.provider,
+                  engine=outcome.analysis.get('engine', 'none'),
+                  engine_version=outcome.analysis.get('engine_version'),
+                  route=outcome.route.as_dict(), owner_basis=outcome.owner_basis,
+                  external_called=outcome.external_called)
             db.commit()
         return True
-    except Exception:
+    except Exception as exc:
+        # Never log document contents: the exception type is enough to find the cause.
+        logger.warning('Processing failed for document %s (%s); original retained', doc_id, type(exc).__name__)
+        logger.debug('Processing failure detail', exc_info=True)
         with factory() as db:
             job = db.get(Job,job_id)
             job.status='failed'
             job.error='Processing failed; original retained. Review manually.'
             doc = db.get(Document,doc_id)
-            doc.status,doc.explanation='needs_matching','העיבוד נכשל; הקובץ נשמר לבדיקה ידנית'
+            doc.status,doc.explanation='needs_matching',MSG_FAILED
+            doc.version += 1
             db.commit()
         return True
+
+
+def _evaluate(db, settings, doc, data, extractor, analyzer, external) -> Outcome:
+    """Steps 2–4 of §6.3: fixture lookup, local analysis, owner, gate, external call."""
+    outcome = Outcome()
+    scope = scope_for(db, doc)
+    fixture = extractor.extract(doc.sha256, data, doc.mime) if extractor else None
+    if fixture is not None:
+        outcome.proposal = fixture
+        outcome.provider = 'fixture'
+        outcome.owner_basis = 'fixture' if fixture.owner_identifier else 'none'
+        outcome.facts = Facts(kind=fixture.kind, year=fixture.year, issuer=fixture.issuer,
+                              identifiers=[fixture.owner_identifier] if fixture.owner_identifier else [])
+        outcome.route = Route(False, 'fixture')
+        outcome.analysis = {'engine': 'fixture', 'engine_version': None}
+        return outcome
+
+    local = _run_analyzer(analyzer or default_analyzer(settings), data, doc, settings)
+    outcome.facts = _facts_from_local(local)
+    owner, found = resolve_owner(db, scope, outcome.facts.identifiers)
+    if owner:
+        outcome.owner_basis = 'identifier_in_document'
+    if local.kind:
+        outcome.proposal = _local_proposal(doc, local, owner)
+        outcome.provider = 'local'
+    outcome.analysis = local.summary()
+    outcome.route = decide_route(doc, local, settings)
+    if outcome.route.external and external is not None:
+        _call_external(outcome, external, doc, data, local, owner, db, scope)
+    return outcome
+
+
+def _run_analyzer(analyzer, data, doc, settings) -> LocalAnalysis:
+    try:
+        result = analyzer(data, doc.mime, doc.filename, settings)
+    except Exception as exc:
+        logger.warning('Local analysis failed for document %s (%s)', doc.id, type(exc).__name__)
+        return LocalAnalysis(engine='none', warnings=['local analysis failed'])
+    return result if result is not None else LocalAnalysis(engine='none')
+
+
+def _facts_from_local(local) -> Facts:
+    identifiers = [hit.value for hit in local.identifiers]
+    valid = [hit.value for hit in local.identifiers if hit.checksum_valid and hit.context in PERSON_CONTEXTS]
+    text = ' '.join(normalize(page.text) for page in local.pages)
+    return Facts(kind=local.kind, year=local.year, issuer=local.issuer,
+                 identifiers=list(dict.fromkeys(identifiers)), valid_identifiers=list(dict.fromkeys(valid)),
+                 text=text)
+
+
+def _local_complete(doc, local) -> bool:
+    readable = set(local.readable_pages())
+    if readable != set(range(1, doc.pages + 1)):
+        return False
+    return local.declared_pages is None or local.declared_pages == doc.pages
+
+
+def _local_fields(doc, local):
+    fields = []
+    for hit in local.fields:
+        if hit.page < 1 or hit.page > doc.pages:
+            continue
+        fields.append(ExtractedField(label=hit.label[:200], source_code=hit.source_code, value=hit.value,
+                                     page=hit.page, evidence=hit.evidence[:500]))
+    return fields
+
+
+def _local_proposal(doc, local, owner) -> Proposal:
+    return Proposal(kind=local.kind, year=local.year, owner_identifier=owner, issuer=local.issuer,
+                    pages_covered=sorted(p for p in local.readable_pages() if 1 <= p <= doc.pages),
+                    complete=_local_complete(doc, local), fields=_local_fields(doc, local),
+                    provider='local', warnings=list(local.warnings[:10]))
+
+
+def _call_external(outcome, external, doc, data, local, owner, db, scope):
+    """Only reached after `decide_route` allowed it. On failure the local result stands."""
+    outcome.external_called = True
+    try:
+        result = external.extract(doc.sha256, data, doc.mime)
+    except Exception as exc:
+        logger.warning('External extraction failed for document %s (%s)', doc.id, type(exc).__name__)
+        outcome.analysis['external'] = {'called': True, 'ok': False}
+        if outcome.proposal is not None:
+            outcome.proposal.warnings.append('external extraction failed; local result kept')
+        return
+    outcome.analysis['external'] = {'called': True, 'ok': True}
+    warnings = []
+    kind = local.kind or result.kind
+    if local.kind and result.kind != local.kind:
+        warnings.append('external kind disagrees with local analysis; local kept')
+    year = local.year or result.year
+    if local.year and result.year and result.year != local.year:
+        warnings.append('external year disagrees with local analysis; local kept')
+    final_owner = owner
+    if not owner and result.owner_identifier:
+        final_owner = result.owner_identifier
+        known = known_identifiers(db, scope.case_ids, [final_owner])
+        if local.contains(final_owner) and known:
+            outcome.owner_basis = 'identifier_in_document'
+        else:
+            # A model-proposed owner that the local text does not contain blocks automatic filing.
+            outcome.owner_basis = 'model'
+            outcome.owner_blocked = True
+    elif owner and result.owner_identifier and result.owner_identifier != owner:
+        warnings.append('external owner disagrees with the identifier in the document; local kept')
+    fields = [f for f in result.fields if 1 <= f.page <= doc.pages and not f.target_code]
+    outcome.proposal = Proposal(kind=kind, year=year, owner_identifier=final_owner,
+                                issuer=local.issuer or result.issuer,
+                                pages_covered=sorted(p for p in local.readable_pages() if 1 <= p <= doc.pages),
+                                complete=_local_complete(doc, local), fields=fields, provider='claude',
+                                warnings=list(local.warnings[:10]) + result.warnings[:10] + warnings)
+    outcome.provider = 'claude'
+    outcome.facts.kind = kind
+    outcome.facts.year = year
+    if final_owner and final_owner not in outcome.facts.identifiers and not outcome.owner_blocked:
+        outcome.facts.identifiers.append(final_owner)
+
+
+def _apply(db, settings, doc, outcome: Outcome):
+    """Step 5: file automatically, or leave a suggestion. Sets status and explanation."""
+    proposal = outcome.proposal
+    scope = scope_for(db, doc)
+    doc.proposal = proposal.model_dump() if proposal else {}
+    doc.analysis = {**outcome.analysis, 'route': outcome.route.as_dict(), 'owner_basis': outcome.owner_basis}
+    doc.suggestion = {}
+    kind = proposal.kind if proposal else None
+    restricted = is_restricted(doc, kind, settings)
+    filed = False
+    if proposal is None:
+        reason = MSG_UNRECOGNISED
+    elif restricted:
+        reason = MSG_RESTRICTED
+    elif not scope.automatic:
+        reason = MSG_SUGGESTION_ONLY
+    elif outcome.owner_blocked:
+        reason = MSG_MODEL_OWNER
+    elif outcome.owner_basis not in AUTO_OWNER_BASES:
+        reason = 'לא זוהו בוודאות בעל המסמך או שנת המס'
+    else:
+        filed, reason = _file_automatically(db, doc, proposal, scope)
+    if filed:
+        doc.status = 'review'
+        doc.assigned_by = 'auto'
+        doc.explanation = ''
+    else:
+        doc.status = 'restricted' if restricted else 'needs_matching'
+        doc.explanation = reason
+        sender_clients = resolve_sender(db, doc.sender).client_ids if doc.sender else []
+        doc.suggestion = build_suggestion(db, doc, outcome.facts, sender_clients)
+    doc.version += 1
+
+
+def _file_automatically(db, doc, proposal, scope):
+    req, reason = find_slot(db, doc, proposal, scope.case_ids)
+    if not req:
+        return False, reason
+    # Compare-and-set prevents two concurrent documents taking the same slot.
+    updated = db.execute(update(Requirement).where(Requirement.id==req.id,
+        Requirement.version==req.version,Requirement.document_id.is_(None))
+        .values(document_id=doc.id,status='received',version=Requirement.version+1))
+    if not updated.rowcount:
+        return False, MSG_SLOT_CHANGED
+    doc.case_id, doc.requirement_id = req.case_id, req.id
+    touch_case(db, req.case_id)
+    return True, ''

@@ -1,0 +1,195 @@
+"""Documents: list, original, preview, review and the v0.2 triage actions."""
+import time
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import select, update
+
+from .. import analysis
+from .. import triage
+from ..contracts import Review
+from ..db import Audit, Case, Document, Requirement, audit
+from ..pipeline import touch_case
+from ..security import staff, allowed_case
+from ..storage import read_original
+from .deps import auth, error, factory_of, require_staff, settings_of
+from .serializers import case_data, inbox_item, requirement_brief, serialize_doc
+
+router = APIRouter()
+
+
+class AssignRequest(BaseModel):
+    version: int
+    client_id: str
+    year: int = Field(ge=2000, le=2100)
+    kind: str
+    owner_identifier: str | None = Field(default=None, pattern=r'^\d{9}$')
+    issuer: str | None = Field(default=None, max_length=100)
+    requirement_id: str | None = None
+    create_case: bool = False
+    create_requirement: bool = True
+
+
+class VersionRequest(BaseModel):
+    version: int
+
+
+class DismissRequest(BaseModel):
+    version: int
+    reason: str = Field(min_length=2, max_length=500)
+
+
+@router.get('/api/documents')
+def documents(request:Request):
+    with factory_of(request)() as db:
+        a=auth(request,db);staff(a)
+        return [serialize_doc(d) for d in db.scalars(select(Document).order_by(Document.created_at.desc()))]
+
+
+def _history(db, document_id):
+    rows = db.scalars(select(Audit).where(Audit.object_id == document_id).order_by(Audit.created_at))
+    return [{'actor': r.actor, 'action': r.action, 'details': r.details, 'time': r.created_at} for r in rows]
+
+
+def document_detail(db, d):
+    """The inbox item shape plus the staff-only evidence (spec §7)."""
+    return inbox_item(db, d) | {'proposal': d.proposal, 'analysis': d.analysis, 'sha256': d.sha256,
+                                'byte_count': d.byte_count, 'supersedes': d.supersedes,
+                                'history': _history(db, d.id)}
+
+
+@router.get('/api/documents/{document_id}')
+def get_document(document_id: str, request: Request):
+    with factory_of(request)() as db:
+        require_staff(auth(request, db))
+        d = db.get(Document, document_id)
+        if not d:
+            raise error(404, 'not_found', 'המסמך לא נמצא')
+        return document_detail(db, d)
+
+
+def _viewable(db, a, d):
+    if d.case_id: allowed_case(db,a,d.case_id,view_document=True)
+    else: staff(a)
+
+
+@router.get('/api/documents/{document_id}/content')
+def content(document_id:str,request:Request):
+    cfg=settings_of(request)
+    with factory_of(request)() as db:
+        a=auth(request,db);d=db.get(Document,document_id)
+        if not d: raise HTTPException(404,'המסמך לא נמצא')
+        _viewable(db,a,d)
+        return Response(read_original(d,cfg),media_type=d.mime,headers={'Content-Disposition':'inline'})
+
+
+@router.get('/api/documents/{document_id}/preview')
+def preview(document_id: str, request: Request, page: int = 1):
+    cfg = settings_of(request)
+    with factory_of(request)() as db:
+        a = auth(request, db)
+        d = db.get(Document, document_id)
+        if not d:
+            raise error(404, 'not_found', 'המסמך לא נמצא')
+        _viewable(db, a, d)
+        if page < 1 or page > d.pages:
+            raise error(422, 'bad_page', 'אין עמוד כזה במסמך')
+        data = read_original(d, cfg)
+    try:
+        png = analysis.render_page(data, d.mime, page)
+    except ImportError:
+        raise error(501, 'preview_unavailable', 'תצוגה מקדימה אינה זמינה בשרת זה')
+    except Exception:
+        raise error(422, 'preview_failed', 'לא הצלחנו להציג את העמוד; אפשר לפתוח את הקובץ המקורי')
+    return Response(png, media_type='image/png')
+
+
+def _contradicts(p, case, r):
+    """A proposal value of null is not a contradiction; staff corrections win over observations."""
+    values = {**p, **{k: v for k, v in (p.get('staff_correction') or {}).items() if v is not None}}
+    def differs(key, expected):
+        return values.get(key) is not None and values.get(key) != expected
+    return (differs('year', case.year) or differs('owner_identifier', r.owner_identifier)
+            or differs('kind', r.kind) or (bool(r.issuer) and differs('issuer', r.issuer)))
+
+
+@router.post('/api/documents/{document_id}/review')
+def review(document_id:str,payload:Review,request:Request):
+    with factory_of(request)() as db:
+        a=auth(request,db);staff(a);d=db.get(Document,document_id);r=db.get(Requirement,payload.requirement_id)
+        if not d or not r: raise HTTPException(404,'מסמך או דרישה לא נמצאו')
+        if d.status=='queued': raise HTTPException(409,'העיבוד עדיין בתור; המתינו לסיומו')
+        if d.status in ['approved','superseded','dismissed']: raise HTTPException(409,'המסמך כבר אושר או הוחלף')
+        if d.case_id and d.case_id!=r.case_id: raise HTTPException(409,'המסמך הגיע לתיק אחר; נדרש בירור הרשאה נפרד')
+        case=db.get(Case,r.case_id)
+        if case.closed: raise HTTPException(409,'התיק סגור')
+        p=d.proposal
+        if payload.decision=='approve' and p and not payload.override_reason and _contradicts(p,case,r):
+            raise HTTPException(409,'השיוך סותר את המסמך; יש לתקן את החומר לפני אישור')
+        changed=db.execute(update(Document).where(Document.id==d.id,Document.version==payload.version)
+                           .values(version=Document.version+1))
+        if not changed.rowcount: raise HTTPException(409,'עובדת אחרת עדכנה את המסמך; רעננו')
+        if payload.decision=='request_completion':
+            if not payload.reason: raise HTTPException(422,'נדרש הסבר להשלמה')
+            d.status,r.status,d.explanation='needs_completion','needs_completion',payload.reason
+        else:
+            complete=payload.confirm_complete or (p.get('complete') and set(p.get('pages_covered',[]))==set(range(1,d.pages+1)))
+            if p and not complete:
+                raise HTTPException(409,'לא אושרה שלמות המסמך')
+            if r.document_id and r.document_id!=d.id:
+                previous=db.get(Document,r.document_id)
+                previous.status='superseded';previous.version+=1;d.supersedes=previous.id
+            d.status,r.status='approved','approved'
+            values=[f.model_dump() for f in payload.fields] if payload.fields is not None else p.get('fields',[])
+            if any(f.get('target_code') for f in values): raise HTTPException(422,'מיפוי לירם טרם אומת; אין קוד יעד מאושר')
+            if any(f.get('page',0)<1 or f.get('page',0)>d.pages for f in values):
+                raise HTTPException(422,'הפניית מקור לעמוד שאינו קיים')
+            d.proposal={**p,'approved_fields':values,'reviewed_by':a.actor_id,'reviewed_at':time.time()}
+            r.document_id=d.id
+        d.case_id,d.requirement_id=r.case_id,r.id
+        r.version+=1;touch_case(db,r.case_id)
+        audit(db,a.actor_id,'document_'+payload.decision,d.id,requirement_id=r.id,
+              override_reason=payload.override_reason,confirm_complete=payload.confirm_complete)
+        db.commit();return serialize_doc(d)
+
+
+@router.post('/api/documents/{document_id}/assign')
+def assign(document_id: str, payload: AssignRequest, request: Request):
+    with factory_of(request)() as db:
+        a = auth(request, db)
+        require_staff(a)
+        doc, case, req, created = triage.assign(db, document_id, payload, a.actor_id)
+        return {'document': document_detail(db, doc), 'case': case_data(db, case),
+                'requirement': requirement_brief(req), 'created': created}
+
+
+@router.post('/api/documents/{document_id}/unassign')
+def unassign(document_id: str, payload: VersionRequest, request: Request):
+    with factory_of(request)() as db:
+        a = auth(request, db)
+        require_staff(a)
+        return document_detail(db, triage.unassign(db, document_id, payload.version, a.actor_id))
+
+
+@router.post('/api/documents/{document_id}/dismiss')
+def dismiss(document_id: str, payload: DismissRequest, request: Request):
+    with factory_of(request)() as db:
+        a = auth(request, db)
+        require_staff(a)
+        return document_detail(db, triage.dismiss(db, document_id, payload.version, payload.reason, a.actor_id))
+
+
+@router.post('/api/documents/{document_id}/reanalyze')
+def reanalyze(document_id: str, payload: VersionRequest, request: Request):
+    with factory_of(request)() as db:
+        a = auth(request, db)
+        require_staff(a)
+        return document_detail(db, triage.reanalyze(db, document_id, payload.version, a.actor_id))
+
+
+@router.get('/api/audit')
+def audit_list(request:Request):
+    with factory_of(request)() as db:
+        a=auth(request,db);staff(a)
+        return [{'id':r.id,'actor':r.actor,'action':r.action,'object_id':r.object_id,'details':r.details,'time':r.created_at}
+                for r in db.scalars(select(Audit).order_by(Audit.created_at.desc()).limit(100))]
