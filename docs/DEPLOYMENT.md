@@ -76,7 +76,8 @@ chmod 600 .env.staging
 nano .env.staging
 ```
 
-The file explains every setting in plain language. At minimum replace:
+The file explains every setting in plain language; the complete settings table with defaults is in
+[RUNBOOK.md](RUNBOOK.md) §4. At minimum replace:
 
 - `TIK_DOMAIN` and `TIK_PUBLIC_URL` (same name, the second with `https://`);
 - `TIK_ACME_EMAIL`;
@@ -86,8 +87,8 @@ The file explains every setting in plain language. At minimum replace:
 Leave everything else as it is for the first start. Mailbox, WhatsApp, Claude and virus scanning are
 added later (sections 5 to 8).
 
-> **Important.** `.env.staging` holds passwords. The repository's `.gitignore` covers `.env` but, at
-> the time of writing, **not** `.env.staging`. Never run `git add .` in `/srv/tik`; check
+> **Important.** `.env.staging` holds passwords. The repository's `.gitignore` ignores `.env` and
+> `.env.*` (except the `.example` files), but still never run `git add .` in `/srv/tik`; check
 > `git status` shows nothing to commit after editing. Keep a copy of this file in the office's
 > password manager: without `TIK_SECRET_KEY` and `POSTGRES_PASSWORD` a backup is much harder to use.
 
@@ -126,13 +127,15 @@ Migrations can also be run on their own (for example before an update): `tik run
 tik exec app python -m app.manage create-admin --username dana --display-name "Dana"
 ```
 
-You are asked for a password (at least 12 characters; it is not shown while you type). The other
+You are asked for a password (at least 12 characters; it is not shown while you type). Because you
+typed it yourself, this account is **not** asked to change it at first sign-in. The other
 management commands (`reset-password`, `list-users`, ...) are listed by
 `tik exec app python -m app.manage --help`. Further staff
 accounts are created by the administrator in the app under הגדרות וכלים → משתמשים.
 
 (Alternative: `TIK_BOOTSTRAP_ADMIN_USERNAME`/`_PASSWORD` in `.env.staging` create the first admin
-automatically at start-up. If you use them, remove the password line again after the first sign-in.)
+automatically at start-up. That admin must change the password at first sign-in. If you use them,
+remove the password line again after the first sign-in.)
 
 ### 3.6 Check it is ready
 
@@ -146,8 +149,8 @@ curl -fsS https://tik-staging.example.invalid/api/ready
 `/api/health` only says the web process answers. `/api/ready` checks the database, that migrations
 are at the latest version, that originals can be written, and the worker's heartbeat; it answers
 HTTP 503 with the failing part named when something is wrong. Then open
-`https://tik-staging.example.invalid` in a browser, sign in as the administrator, change the
-password when asked, and, ideally, set up the authenticator app under "my account".
+`https://tik-staging.example.invalid` in a browser, sign in as the administrator (a bootstrap admin is asked to change
+the password first) and, ideally, set up the authenticator app under "my account".
 
 Also check that the test shortcuts are really gone (each should say 404 or 405, never 200):
 
@@ -169,7 +172,8 @@ internet ──443──▶ caddy ──(edge network)──▶ app ──┐
 - Only Caddy publishes ports. The database is never reachable from outside.
 - Originals are stored in the `objects` volume, named by their SHA-256 hash, and never changed.
 - Database and `objects` volume belong together: back up and restore them together (section 9).
-- The image contains local OCR (tesseract with Hebrew and English) and the PostgreSQL 17 client tools.
+- The image contains local OCR (tesseract with Hebrew, English and orientation data) and the PostgreSQL 17
+  client tools.
   The staging image contains **no** synthetic test fixtures; those exist only in the `test` image
   built by `compose.yaml`.
 
@@ -211,10 +215,11 @@ In the Meta developer dashboard (an app of type "Business" with the WhatsApp pro
 | App settings → Basic → **App secret** | `WHATSAPP_APP_SECRET` |
 | A **system user access token** with the WhatsApp messaging permission (Business settings → System users) | `WHATSAPP_ACCESS_TOKEN` |
 | WhatsApp → API setup → **Phone number ID** (a long number, not the phone number itself) | `WHATSAPP_PHONE_NUMBER_ID` |
+| The Graph API version shown in your Meta app, like `vNN.N` (there is **no default**; without it nothing is downloaded) | `WHATSAPP_GRAPH_VERSION` |
 
 Then:
 
-1. Put the four values in `.env.staging` and run `tik up -d`.
+1. Put the five values in `.env.staging` and run `tik up -d`.
 2. In the Meta dashboard, WhatsApp → Configuration → Webhook, enter the **Callback URL**
    `https://tik-staging.example.invalid/api/whatsapp/webhook` and the same verify token, and press
    verify. Meta calls the server; the app answers only if the token matches.
@@ -422,7 +427,7 @@ Tick every line, and keep the list with the date and your name.
 
 ## 14. What was verified when this package was written, and what was not
 
-This deployment package was written in a build environment **without a Docker daemon** and without
+This deployment package was written, and the release integrated, in a build environment **without a Docker daemon** and without
 internet access to most hosts. Be precise about what that means:
 
 | Item | Status |
@@ -432,10 +437,10 @@ internet access to most hosts. Be precise about what that means:
 | `scripts/backup.py` backup + restore, hash checks, refusal to overwrite, tamper detection | **Verified** against that PostgreSQL 16 with its `pg_dump`/`pg_restore`. |
 | `app/malware.py` protocol handling (clean, infected, unreachable, size limit, timeout) | **Verified** against a fake clamd in the tests. **Not verified** against a real ClamAV. |
 | `compose.staging.yaml` and `compose.yaml` syntax and variable substitution | **Verified** with `docker compose config` and a throwaway env file. |
-| `deploy/*.sh` | **Verified** with `sh -n` and `shellcheck`; the entrypoint's refusal of an unset `TIK_ENV` was run. |
-| Building the image (`docker build`), starting any container | **Not executed** (no Docker daemon). Package names (`tesseract-ocr-heb`, `postgresql-client-17` on Debian trixie) are from documentation, not from a build. CI builds both images. |
+| `deploy/*.sh` | **Verified** with `sh -n` and `shellcheck` 0.11.0 (deployment package); the entrypoint's refusal of an unset `TIK_ENV` was run. |
+| Building the image (`docker build`), starting any container | **Not executed** (no Docker daemon). Package names (`tesseract-ocr-heb`, `tesseract-ocr-osd`, `postgresql-client-17` on Debian trixie) are from documentation, not from a build. CI builds both images. |
 | Caddy configuration, certificate issuance, headers, log filtering | **Not executed**. Syntax checked against the Caddy documentation only. |
-| Migrations (`app.manage migrate`), `create-admin`, `app.worker`, `/api/ready`, `TIK_ENV=staging` behaviour | **Not executed here**: these are delivered by other work packages and were not present in this checkout. They must be re-verified after integration. |
+| Migrations (`app.manage migrate`), `create-admin`, `list-users`, `app.worker`, `/api/ready`, `TIK_ENV=staging` behaviour, `scripts/backup.py` round trip | **Executed after integration, outside containers**: the staging rehearsal ran these commands directly on the build machine against PostgreSQL 16.2 ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4). Not executed inside the image. |
 | Read-only container filesystem, dropped capabilities, private networks in practice | **Not executed**. If a component needs to write somewhere unexpected, its log will say "Read-only file system". |
 | Real mailbox, real WhatsApp number, real Claude API | **Not executed**, by design. |
 | A managed platform or Supabase | **Not executed**; section 12 is guidance. |
