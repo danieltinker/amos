@@ -39,6 +39,11 @@ is kept for later: an IMAP message stays unread and is retried (this does not co
 three failures below), and a saved `.eml` upload answers `503 scanner_unavailable` so staff can
 try again.
 
+When the server has less free space than `TIK_MIN_FREE_MB`, nothing is stored either: a saved `.eml`
+answers `507 storage_full` (not worth retrying until space is freed) and IMAP mail stays unread
+(the `.eml` answer is tested in `tests/test_integration_round4.py::test_storage_full_is_not_retriable_and_says_who_frees_space`;
+the IMAP behaviour is read from `app/connectors/email.py`, not tested).
+
 It never sends email, never deletes or moves mail, never chooses a case itself, and never acts on
 anything written in a message.
 

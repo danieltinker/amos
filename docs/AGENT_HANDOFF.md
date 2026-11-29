@@ -196,7 +196,7 @@ For a real staff user, `security.session_for` enforces, after the CSRF check: `m
 
 ### Previews and readiness
 
-`GET /api/documents/{id}/preview` renders the page in the same isolated child process as the analysis when `TIK_ANALYSIS_ISOLATION=process` (the staging default), with a 30 s limit (`504 preview_timeout`, `422 preview_failed`); the test environment renders inline. `/api/ready` also fails when the data directory has less than `TIK_MIN_FREE_MB` free (default 1024).
+`GET /api/documents/{id}/preview` renders the page in the same isolated child process as the analysis when `TIK_ANALYSIS_ISOLATION=process` (the staging default), with a 30 s limit (`504 preview_timeout`, `422 preview_failed`); the test environment renders inline. `/api/ready` also fails when the data directory has less than `TIK_MIN_FREE_MB` free (default 1024), and below that limit uploads are refused with `507 storage_full`. Nothing alerts by itself.
 
 ### Client and import limitations
 

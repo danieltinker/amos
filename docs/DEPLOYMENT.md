@@ -149,8 +149,10 @@ curl -fsS https://tik-staging.example.invalid/api/ready
 `/api/health` only says the web process answers. `/api/ready` checks the database, that migrations
 are at the latest version, that originals can be written, that the data disk has at least
 `TIK_MIN_FREE_MB` free (default 1024 MiB; the `disk` part shows `free_mb`), and the worker's
-heartbeat; it answers HTTP 503 with the failing part named when something is wrong. Point your
-uptime monitor at it: a full disk then shows up before uploads start failing. Then open
+heartbeat; it answers HTTP 503 with the failing part named when something is wrong. Below the same
+limit, uploads are refused (`507`, "not enough free space"; nothing is stored, an e-mail stays unread
+in the mailbox and a WhatsApp download is retried; the upload and `.eml` answers are tested, the connector paths are read from the code). Nothing sends an alert by itself: point your
+uptime monitor at `/api/ready`, so a full disk shows up before staff see refused uploads. Then open
 `https://tik-staging.example.invalid` in a browser, sign in as the administrator (a bootstrap admin is asked to change
 the password first) and, ideally, set up the authenticator app under "my account".
 
