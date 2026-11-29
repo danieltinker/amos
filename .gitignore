@@ -9,3 +9,5 @@ test-results/
 *.sqlite*
 *.log
 dist-mock/
+.env.*
+!.env*.example
