@@ -14,6 +14,9 @@ pytestmark = pytest.mark.skipif(os.getenv('TIK_TEST_POSTGRES') != '1', reason='n
 
 
 def pg_bin():
+    """pg_dump/pg_restore: TIK_PG_BIN or PATH when testing against an external server, else pgserver's."""
+    if os.getenv('TIK_PG_BIN') or os.getenv('TIK_TEST_POSTGRES_URL'):
+        return os.getenv('TIK_PG_BIN') or None
     import pgserver
     return str(Path(pgserver.__file__).parent / 'pginstall' / 'bin')
 

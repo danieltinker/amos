@@ -5,7 +5,9 @@ By default this file does nothing and every test uses its own SQLite file, as in
 With TIK_TEST_POSTGRES=1 the whole suite runs against a real PostgreSQL server:
 
 - one server is started for the session from the `pgserver` wheel (it bundles the PostgreSQL
-  binaries, so no system installation or Docker is needed; see requirements-dev.txt);
+  binaries, so no system installation or Docker is needed; see requirements-dev.txt), or, when
+  TIK_TEST_POSTGRES_URL is set (CI with a PostgreSQL service container), that existing server is
+  used instead, for example postgresql://postgres:postgres@localhost:5432/postgres;
 - every test gets a brand-new, empty database through the DATABASE_URL environment variable,
   which `Settings.database_url` reads as its default;
 - the database is dropped after the test, so tests cannot leak state into each other.
@@ -45,6 +47,10 @@ def postgres_server(tmp_path_factory):
     if not USING_POSTGRES:
         yield None
         return
+    external = os.getenv('TIK_TEST_POSTGRES_URL')
+    if external:
+        yield ExternalServer(external)
+        return
     try:
         import pgserver
     except ImportError:
@@ -55,6 +61,16 @@ def postgres_server(tmp_path_factory):
         yield server
     finally:
         server.cleanup()
+
+
+class ExternalServer:
+    """An already running PostgreSQL, given by a superuser URL. Same interface as pgserver's."""
+
+    def __init__(self, url):
+        self.url = url
+
+    def get_uri(self, database=None):
+        return self.url
 
 
 def _admin_url(server):

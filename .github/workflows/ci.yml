@@ -1,0 +1,130 @@
+# Continuous integration: tests, frontend build and image build. No secrets, no deployment.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-sqlite:
+    name: Python tests (SQLite)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      # Local OCR (Hebrew + English), as in the image, so analysis tests run the real path.
+      - name: Install OCR
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-heb tesseract-ocr-eng
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run tests
+        run: python -m pytest -q --junitxml=test-results/sqlite.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results-sqlite
+          path: test-results/
+
+  python-postgres:
+    name: Python tests (PostgreSQL 17)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          # Throwaway credentials of a disposable CI container, not a secret.
+          POSTGRES_PASSWORD: ci-only-throwaway
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      TIK_TEST_POSTGRES: "1"
+      # tests/conftest.py creates and drops one database per test on this server.
+      TIK_TEST_POSTGRES_URL: postgresql://postgres:ci-only-throwaway@localhost:5432/postgres
+      # The backup tests need pg_dump/pg_restore of the server's major version.
+      TIK_PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install OCR and PostgreSQL 17 client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-client-17 tesseract-ocr tesseract-ocr-heb tesseract-ocr-eng
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run tests
+        run: python -m pytest -q --junitxml=test-results/postgres.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results-postgres
+          path: test-results/
+
+  frontend:
+    name: Frontend typecheck and build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run build
+
+  deployment-files:
+    name: Compose, shell and image build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell scripts
+        run: |
+          sh -n deploy/entrypoint.sh
+          sh -n deploy/backup-staging.sh
+          shellcheck deploy/entrypoint.sh deploy/backup-staging.sh
+      - name: Validate compose files with placeholder values
+        run: |
+          cp .env.staging.example .env.staging
+          docker compose --env-file .env.staging -f compose.staging.yaml config --quiet
+          docker compose --env-file .env.staging -f compose.staging.yaml --profile clamav config --quiet
+          TIK_TEST_DB_PASSWORD=placeholder docker compose -f compose.yaml config --quiet
+          rm .env.staging
+      - uses: docker/setup-buildx-action@v3
+      - name: Build staging image
+        run: docker buildx build --target staging --tag tik:staging --load .
+      - name: Build test image
+        run: docker buildx build --target test --tag tik:test --load .
+      - name: Staging image refuses to start without TIK_ENV
+        run: |
+          if docker run --rm tik:staging web; then
+            echo "expected the staging image to refuse an unset TIK_ENV" >&2
+            exit 1
+          fi
+      - name: Staging image contains no test fixtures
+        run: |
+          if docker run --rm --entrypoint sh tik:staging -c 'test -e /app/fixtures'; then
+            echo "fixtures found in the staging image" >&2
+            exit 1
+          fi
+      - name: Image tools are present
+        run: docker run --rm --entrypoint sh tik:staging -c 'tesseract --list-langs && pg_dump --version'
