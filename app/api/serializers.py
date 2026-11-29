@@ -22,12 +22,29 @@ def serialize_doc(d, client=False):
     return out
 
 
+REQUIREMENT_FIELDS = ['id', 'kind', 'label', 'issuer', 'status', 'reason', 'document_id', 'version']
+
+
+def pending_client_request(r):
+    if not r.client_request:
+        return None
+    return {'text': r.client_request, 'at': r.client_request_at}
+
+
+def requirement_view(r, client_view=False):
+    """A requirement inside case data. The owner identifier is staff-only."""
+    out = {k: getattr(r, k) for k in REQUIREMENT_FIELDS}
+    if not client_view:
+        out['owner_identifier'] = r.owner_identifier
+    out['pending_client_request'] = pending_client_request(r)
+    return out
+
+
 def case_data(db,c,client_view=False):
     customer=db.get(Client,c.client_id)
     reqs=list(db.scalars(select(Requirement).where(Requirement.case_id==c.id)))
     docs=list(db.scalars(select(Document).where(Document.case_id==c.id).order_by(Document.created_at.desc())))
-    requirements=[{k:getattr(r,k) for k in ['id','kind','label','issuer','status','reason','document_id','version']} |
-                  ({} if client_view else {'owner_identifier':r.owner_identifier}) for r in reqs]
+    requirements=[requirement_view(r,client_view) for r in reqs]
     result={'id':c.id,'client_id':c.client_id,'name':customer.name,'year':c.year,'version':c.version,'closed':c.closed,
             'requirements':requirements,'documents':[serialize_doc(d,client_view) for d in docs],
             'missing':sum(r.status in ['missing','needs_completion'] for r in reqs),
@@ -49,8 +66,8 @@ def client_brief(client):
 
 
 def requirement_brief(r):
-    return {k: getattr(r, k) for k in ['id', 'case_id', 'kind', 'label', 'owner_identifier', 'issuer',
-                                       'status', 'reason', 'document_id', 'version']}
+    """Staff view of one requirement with its case id."""
+    return {'case_id': r.case_id} | requirement_view(r)
 
 
 def contact_data(contact, grants=None):

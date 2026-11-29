@@ -75,6 +75,9 @@ class Requirement(Base):
     reason: Mapped[str] = mapped_column(String, default='')
     document_id: Mapped[str | None] = mapped_column(String, nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
+    # v0.2 (0003): the client's pending "I don't have this" text, until staff decide.
+    client_request: Mapped[str] = mapped_column(String, default='')
+    client_request_at: Mapped[float] = mapped_column(Float, default=0)
 
 class Document(Base):
     __tablename__ = 'documents'

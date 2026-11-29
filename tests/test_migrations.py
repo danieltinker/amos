@@ -211,7 +211,7 @@ def test_legacy_create_all_database_is_stamped_and_upgraded(tmp_path):
         assert (intake.status, intake.message_id, intake.sender, intake.attempts, intake.next_attempt_at,
                 intake.error, intake.payload) == ('awaiting_media', '', '', 0, 0.0, '', {'media_id': 'm1'})
         req = db.get(Requirement, 'r1')
-        assert (req.status, req.document_id) == ('received', 'd1')
+        assert (req.status, req.document_id, req.client_request, req.client_request_at) == ('received', 'd1', '', 0.0)
         assert db.execute(sa.text('SELECT created_at FROM sessions')).scalar() == 0.0
         assert db.execute(sa.text('SELECT count(*) FROM grants')).scalar() == 1
 
