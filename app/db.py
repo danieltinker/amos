@@ -106,6 +106,8 @@ class Document(Base):
     analysis: Mapped[dict] = mapped_column(JSON, default=dict)
     suggestion: Mapped[dict] = mapped_column(JSON, default=dict)
     assigned_by: Mapped[str] = mapped_column(String, default='')
+    # v0.2 (0005): a stable code for `explanation` (app/explanations.py).
+    explanation_code: Mapped[str] = mapped_column(String, default='')
 
 class Intake(Base):
     __tablename__ = 'intakes'
@@ -121,6 +123,8 @@ class Intake(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_attempt_at: Mapped[float] = mapped_column(Float, default=0)
     error: Mapped[str] = mapped_column(String, default='')
+    # v0.2 (0005): when staff marked this problem as handled (0 = still open).
+    acknowledged_at: Mapped[float] = mapped_column(Float, default=0)
 
 class Job(Base):
     __tablename__ = 'jobs'

@@ -24,6 +24,10 @@ CLIENT_PUBLIC_FIELDS = ['id', 'name', 'identifier', 'entity_type', 'sector', 'oc
 from ..triage import DISMISSED_EXPLANATION as PORTAL_DISMISSED
 
 
+PORTAL_NEUTRAL_CODES = {'identity_conflict', 'several_candidates'}
+PORTAL_UNDER_REVIEW = 'הקובץ התקבל, והמשרד יבדוק אותו'
+
+
 def dismiss_reason(d):
     return (d.meta or {}).get('dismiss_reason') if d.status == 'dismissed' else None
 
@@ -33,9 +37,13 @@ def serialize_doc(d, client=False):
     if client and d.status == 'dismissed':
         # Rows dismissed before v0.2 integration carried the staff reason in `explanation`.
         out['explanation'] = PORTAL_DISMISSED
+    elif client and d.explanation_code in PORTAL_NEUTRAL_CODES:
+        # These would tell the client the file names someone else.
+        out['explanation'] = PORTAL_UNDER_REVIEW
     if not client:
         out.update(proposal=d.proposal, sha256=d.sha256, byte_count=d.byte_count, supersedes=d.supersedes,
-                   channel=d.channel, entry=d.entry, assigned_by=d.assigned_by)
+                   channel=d.channel, entry=d.entry, assigned_by=d.assigned_by,
+                   explanation_code=d.explanation_code)
     return out
 
 
@@ -57,10 +65,21 @@ def requirement_view(r, client_view=False):
     return out
 
 
-def case_data(db,c,client_view=False):
+def visible_documents(db, case_id, viewer=None):
+    """The case's documents for staff; for a client contact, all of them only when its grant
+    allows viewing documents, otherwise just the files that contact uploaded itself (V11)."""
+    query = select(Document).where(Document.case_id == case_id).order_by(Document.created_at.desc())
+    if viewer is not None:
+        grant = db.scalar(select(Grant).where(Grant.contact_id == viewer, Grant.case_id == case_id))
+        if not (grant and grant.can_view_documents):
+            query = query.where(Document.contact_id == viewer)
+    return list(db.scalars(query))
+
+
+def case_data(db,c,client_view=False,viewer=None):
     customer=db.get(Client,c.client_id)
     reqs=list(db.scalars(select(Requirement).where(Requirement.case_id==c.id)))
-    docs=list(db.scalars(select(Document).where(Document.case_id==c.id).order_by(Document.created_at.desc())))
+    docs=visible_documents(db,c.id,viewer if client_view else None)
     requirements=[requirement_view(r,client_view) for r in reqs]
     result={'id':c.id,'client_id':c.client_id,'name':customer.name,'year':c.year,'version':c.version,'closed':c.closed,
             'requirements':requirements,'documents':[serialize_doc(d,client_view) for d in docs],
@@ -114,6 +133,15 @@ def actor_name(db, actor):
         return contact.name
     name = staff_profile(db, SimpleNamespace(role='staff', actor_id=actor))['display_name']
     return name or actor
+
+
+def document_sender_label(db, d):
+    """Who sent it: the portal contact's name for a portal upload (V11b), else from the address."""
+    if d.contact_id and not d.sender:
+        contact = db.get(Contact, d.contact_id)
+        if contact:
+            return contact.name
+    return sender_label(db, d.sender)
 
 
 def sender_label(db, address):
@@ -178,7 +206,86 @@ def suggestion_view(db, suggestion, issuer=None):
             'owner_identifier': suggestion.get('owner_identifier'),
             'reasons': list(suggestion.get('reasons', [])),
             'document_issuer': issuer,
-            'requirement_options': requirement_options(db, suggestion, client, issuer)}
+            'requirement_options': requirement_options(db, suggestion, client, issuer),
+            'candidates': candidate_briefs(db, suggestion.get('candidates') or []),
+            'existing': suggestion.get('existing')}
+
+
+def candidate_briefs(db, client_ids):
+    """`[{id, name, identifier}]` for the clients a suggestion leaves to choose from, in order."""
+    out = []
+    for client_id in client_ids:
+        client = db.get(Client, client_id)
+        if client:
+            out.append(client_brief(client))
+    return out
+
+
+def person_identifiers(d):
+    hits = (d.analysis or {}).get('identifiers') or []
+    return list(dict.fromkeys(h['value'] for h in hits if h.get('context') == 'person_id' and h.get('value')))
+
+
+def _line_owner(db, requirement_id):
+    req = db.get(Requirement, requirement_id) if requirement_id else None
+    if not req:
+        return None
+    case = db.get(Case, req.case_id)
+    client = db.get(Client, case.client_id) if case else None
+    return req.owner_identifier, client.name if client else req.owner_identifier
+
+
+def _target_owner(db, d):
+    """(owner identifier, display name) to check the document's ID numbers against: the line it is
+    filed under; else the line staff chose at upload; else, when it names someone other than the
+    client it came in for, that client; else what the suggestion points to."""
+    filed = _line_owner(db, d.requirement_id)
+    if filed:
+        return filed
+    hinted = _line_owner(db, (d.meta or {}).get('hint_requirement_id'))
+    if hinted:
+        return hinted
+    suggestion = d.suggestion or {}
+    if suggestion.get('identity_conflict'):
+        from ..filing import arrival_client
+        arrival = db.get(Client, arrival_client(db, d) or '')
+        if arrival:
+            return arrival.identifier, arrival.name
+    suggested = _line_owner(db, suggestion.get('requirement_id'))
+    if suggested:
+        return suggested
+    client = db.get(Client, suggestion['client_id']) if suggestion.get('client_id') else None
+    if client:
+        return suggestion.get('owner_identifier') or client.identifier, client.name
+    return None, None
+
+
+def identity_warning(db, d):
+    """`{text, identifiers: [{value, client}]}` when the document's own ID numbers do not include
+    the owner of the line it is filed under or suggested for (V1); otherwise None."""
+    people = person_identifiers(d)
+    if not people:
+        return None
+    owner, name = _target_owner(db, d)
+    if owner is None or owner in people:
+        return None
+    identifiers = []
+    for value in people:
+        client = db.scalar(select(Client).where(Client.identifier == value))
+        identifiers.append({'value': value, 'client': {'id': client.id, 'name': client.name} if client else None})
+    text = f'במסמך מופיעה ת״ז {", ".join(people)}, ולא ת״ז של {name} ({owner})'
+    return {'text': text, 'identifiers': identifiers}
+
+
+def filed_reasons(db, d) -> list[str]:
+    """Why a filed document is where it is (V6): the analyzer's reasons, or who filed it."""
+    if not d.requirement_id or d.status not in ('review', 'needs_completion', 'approved'):
+        return []
+    if d.assigned_by == 'auto':
+        return list((d.analysis or {}).get('filed_reasons') or [])
+    if d.assigned_by:
+        return [f'שויך לתיק על ידי {actor_name(db, d.assigned_by)}']
+    return []
 
 
 def effective_kind_year(d):
@@ -198,11 +305,12 @@ def inbox_item(db, d):
         year = case.year
     return {'id': d.id, 'filename': d.filename, 'pages': d.pages, 'mime': d.mime, 'status': d.status,
             'version': d.version, 'channel': d.channel, 'source': d.source, 'entry': d.entry,
-            'sender': d.sender, 'sender_label': sender_label(db, d.sender), 'created_at': d.created_at,
+            'sender': d.sender, 'sender_label': document_sender_label(db, d), 'created_at': d.created_at,
             'kind': kind, 'kind_label': KINDS.get(kind) if kind else None, 'year': year,
             'client': client_brief(client), 'case_id': d.case_id, 'requirement_id': d.requirement_id,
             'requirement_label': requirement.label if requirement else None, 'assigned_by': d.assigned_by,
             'suggestion': suggestion_view(db, d.suggestion, document_issuer(d)), 'explanation': d.explanation,
-            'meta': d.meta or {}, 'dismiss_reason': dismiss_reason(d), 'assigned_by_name': actor_name(db, d.assigned_by),
+            'meta': d.meta or {}, 'dismiss_reason': dismiss_reason(d), 'explanation_code': d.explanation_code,
+            'identity_warning': identity_warning(db, d), 'filed_reasons': filed_reasons(db, d), 'assigned_by_name': actor_name(db, d.assigned_by),
             'reviewed_by_name': actor_name(db, (d.proposal or {}).get('reviewed_by')),
             'readable_pages': (d.analysis or {}).get('readable_pages')}

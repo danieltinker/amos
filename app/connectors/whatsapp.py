@@ -474,13 +474,20 @@ def _document_meta(claim) -> dict:
     return meta
 
 
+def detail_text(detail) -> str:
+    """The Hebrew message of an HTTPException detail, whether a string or `{code, message}`."""
+    if isinstance(detail, dict):
+        return str(detail.get('message') or detail.get('code') or '')
+    return str(detail)
+
+
 def _scan(data, settings):
     try:
         malware.scan(data, settings)
     except HTTPException as exc:
         if exc.status_code == 503:
             raise Transient(REASON_SCANNER)
-        raise Rejected(MSG_REJECTED.format(detail=str(exc.detail)[:300]))
+        raise Rejected(MSG_REJECTED.format(detail=detail_text(exc.detail)[:300]))
 
 
 def _store(factory, settings, claim, data, mime):
@@ -510,7 +517,7 @@ def _existing_or_raise(db, media_key, exc):
         if earlier is not None and earlier.document_id:
             return earlier.document_id, True
         raise Transient(REASON_BUSY)
-    raise Rejected(MSG_REJECTED.format(detail=str(exc.detail)[:300]))
+    raise Rejected(MSG_REJECTED.format(detail=detail_text(exc.detail)[:300]))
 
 
 # ---------------------------------------------------------------- outcomes

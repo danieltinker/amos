@@ -14,7 +14,7 @@ import warnings
 
 from PIL import Image, ImageFilter, ImageOps
 
-from .bidi import COMMON_WORDS, repair_reversed_lines, visual_line_to_logical
+from .bidi import COMMON_WORDS, page_direction, repair_reversed_lines, visual_line_to_logical
 
 PDF_MIME = 'application/pdf'
 IMAGE_MIMES = ('image/jpeg', 'image/png')
@@ -136,11 +136,9 @@ def pdf_page_text(page) -> tuple[str, int]:
         records = _char_records(textpage.raw, raw)
     finally:
         textpage.close()
-    logical_lines = []
-    for chars in _group_lines(records):
-        visual = _visual_string(chars)
-        if visual:
-            logical_lines.append(visual_line_to_logical(visual))
+    visual_lines = [line for line in (_visual_string(chars) for chars in _group_lines(records)) if line]
+    direction = page_direction(visual_lines)
+    logical_lines = [visual_line_to_logical(line, direction) for line in visual_lines]
     return repair_reversed_lines('\n'.join(logical_lines))
 
 

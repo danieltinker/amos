@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from .analysis.types import normalize
 from .contracts import KINDS
-from .db import Case, Client, Contact, Grant, Requirement
+from .db import Case, Client, Contact, Document, Grant, Requirement
 
 AUTO_OWNER_BASES = ('identifier_in_document', 'fixture')
 MIN_NAME_LENGTH = 4
@@ -74,44 +74,64 @@ def is_restricted(doc, kind, settings) -> bool:
     return doc.source == 'whatsapp' and (kind is None or kind in settings.whatsapp_restricted_kinds)
 
 
-def issuer_compatible(expected: str | None, found: str | None) -> bool:
-    """A requirement without an issuer accepts any; otherwise the document must name the same
-    issuer (compared after Hebrew normalisation: quotes, dashes, niqqud, case and spacing)."""
+def issuer_compatible(expected: str | None, found: str | None, text: str = '') -> bool:
+    """A requirement without an issuer accepts any. Otherwise the document must name the same
+    issuer (after Hebrew normalisation: quotes, dashes, niqqud, case and spacing), or the
+    requirement's issuer text must appear in the document's own text."""
     if not expected:
         return True
-    if not found:
-        return False
-    return normalize(expected) == normalize(found)
+    wanted = normalize(expected)
+    if found and wanted == normalize(found):
+        return True
+    return bool(text) and len(wanted) >= 3 and wanted in text
 
 
-def find_slot(db, doc, proposal, case_ids):
-    """The one requirement this proposal may fill automatically, or (None, Hebrew reason)."""
+def pages_code(doc) -> str:
+    """Why a document is not complete: fewer pages than declared, more, or unreadable pages."""
+    declared = (doc.analysis or {}).get('declared_pages')
+    if declared and declared > doc.pages:
+        return 'pages_missing'
+    if declared and declared < doc.pages:
+        return 'pages_extra'
+    return 'pages_unreadable'
+
+
+def find_slot(db, doc, proposal, case_ids, text=''):
+    """The one requirement this proposal may fill automatically, or (None, explanation code)."""
     if any(f.page > doc.pages or f.target_code for f in proposal.fields):
-        return None, 'הפניית מקור או מיפוי יעד לא תקינים; נדרשת בדיקה'
+        return None, 'bad_source_reference'
     if not proposal.complete or sorted(set(proposal.pages_covered)) != list(range(1, doc.pages + 1)):
-        return None, 'חסרים עמודים או שנדרשת בדיקת שלמות'
-    if not proposal.owner_identifier or not proposal.year:
-        return None, 'לא זוהו בוודאות בעל המסמך או שנת המס'
+        return None, pages_code(doc)
+    if not proposal.owner_identifier:
+        return None, 'owner_unknown'
+    if not proposal.year:
+        return None, 'year_unknown'
     if not case_ids:
-        return None, 'השולח אינו מזוהה; נדרש שיוך במשרד'
+        return None, 'sender_not_authorised'
     candidates = []
-    cases = db.scalars(select(Case).where(Case.id.in_(case_ids), Case.closed == False,  # noqa: E712
-                                          Case.year == proposal.year))
+    other_issuer = False
+    cases = list(db.scalars(select(Case).where(Case.id.in_(case_ids), Case.closed == False,  # noqa: E712
+                                               Case.year == proposal.year)))
     for case in cases:
         reqs = db.scalars(select(Requirement).where(
             Requirement.case_id == case.id, Requirement.kind == proposal.kind,
             Requirement.owner_identifier == proposal.owner_identifier))
         for req in reqs:
-            if not issuer_compatible(req.issuer, proposal.issuer):
-                continue
             if req.status == 'not_required':
                 continue
+            if not issuer_compatible(req.issuer, proposal.issuer, text):
+                other_issuer = True
+                continue
             candidates.append(req)
-    if len(candidates) != 1:
-        return None, 'נדרש בירור של תיק, שנה, בעל מסמך או מנפיק'
+    if not candidates:
+        if not cases:
+            return None, 'no_case'
+        return None, 'other_issuer' if other_issuer else 'not_on_list'
+    if len(candidates) > 1:
+        return None, 'several_lines'
     req = candidates[0]
     if req.document_id and req.document_id != doc.id:
-        return None, 'כבר קיים מסמך לדרישה; ייתכן שזהו תיקון או מסמך נוסף'
+        return None, 'slot_taken'
     return req, ''
 
 
@@ -121,41 +141,50 @@ def _kind_reason(kind):
     return f'זוהה כ{KINDS.get(kind, kind)}'
 
 
-def _client_pool(db, doc):
-    """Portal uploads may only be suggested for the client whose case received them."""
-    if doc.source == 'portal' and doc.case_id:
+def arrival_client(db, doc):
+    """The client the document came in for: the case it was uploaded into, the line or client
+    staff chose, or the enrolled client of the authorised sender. None when nobody was named."""
+    if doc.case_id:
         case = db.get(Case, doc.case_id)
-        return {case.client_id} if case else set()
-    return None  # every client
+        if case:
+            return case.client_id
+    meta = doc.meta or {}
+    if meta.get('hint_requirement_id'):
+        req = db.get(Requirement, meta['hint_requirement_id'])
+        case = db.get(Case, req.case_id) if req else None
+        if case:
+            return case.client_id
+    if meta.get('hint_client_id') and db.get(Client, meta['hint_client_id']):
+        return meta['hint_client_id']
+    if doc.contact_id:
+        contact = db.get(Contact, doc.contact_id)
+        if contact and contact.client_id:
+            return contact.client_id
+    return None
 
 
-def _in_pool(pool, client_id):
-    return pool is None or client_id in pool
-
-
-def identifier_clients(db, identifiers, pool) -> dict[str, str]:
+def identifier_clients(db, identifiers) -> dict[str, str]:
     """client_id → the identifier that names it (the client's own id or a requirement owner)."""
     if not identifiers:
         return {}
     found = {}
     for client in db.scalars(select(Client).where(Client.identifier.in_(identifiers))):
-        if _in_pool(pool, client.id):
-            found[client.id] = client.identifier
+        found[client.id] = client.identifier
     rows = db.execute(select(Case.client_id, Requirement.owner_identifier)
                       .join(Requirement, Requirement.case_id == Case.id)
                       .where(Requirement.owner_identifier.in_(identifiers)))
     for client_id, owner in rows:
-        if _in_pool(pool, client_id) and client_id not in found:
+        if client_id not in found:
             found[client_id] = owner
     return found
 
 
-def _weak_hints(db, doc, facts, sender_client_ids, pool) -> dict[str, set]:
+def _weak_hints(db, doc, facts, sender_client_ids) -> dict[str, set]:
     """client_id → {'sender', 'name', 'staff'}: hints that never file automatically."""
     hints: dict[str, set] = {}
 
     def add(client_id, why):
-        if client_id and _in_pool(pool, client_id):
+        if client_id:
             hints.setdefault(client_id, set()).add(why)
 
     for client_id in sender_client_ids:
@@ -188,16 +217,29 @@ def _requirements_of_kind(db, case, kind, owner):
     return [r for r in reqs if not owner or r.owner_identifier == owner]
 
 
-def _requirement_for(db, case, kind, owner, issuer):
-    """Prefer a free matching requirement; any matching one otherwise."""
+def _requirement_for(db, case, kind, owner, issuer, text=''):
+    """(requirement, flags): prefer a free matching line; a taken one otherwise."""
+    flags = {}
     if not kind:
-        return None
-    reqs = _requirements_of_kind(db, case, kind, owner)
-    reqs = [r for r in reqs if not issuer or issuer_compatible(r.issuer, issuer)]
+        return None, flags
+    lines = _requirements_of_kind(db, case, kind, owner)
+    reqs = [r for r in lines if not issuer or issuer_compatible(r.issuer, issuer, text)]
+    if len(reqs) < len(lines):
+        flags['other_issuer'] = True
     free = [r for r in reqs if not r.document_id]
+    if len(free) > 1:
+        flags['several_lines'] = True
     if free:
-        return free[0]
-    return reqs[0] if reqs else None
+        return free[0], flags
+    return (reqs[0] if reqs else None), flags
+
+
+def _existing(db, req):
+    """The document already holding a line (for the `slot_taken` suggestion)."""
+    doc = db.get(Document, req.document_id)
+    if not doc:
+        return None
+    return {'document_id': doc.id, 'filename': doc.filename, 'status': doc.status, 'created_at': doc.created_at}
 
 
 def _place(db, client_id, facts, owner, reasons):
@@ -215,7 +257,8 @@ def _place(db, client_id, facts, owner, reasons):
     out['case_id'] = case.id
     if not facts.kind:
         return out | {'action': 'assign'}
-    req = _requirement_for(db, case, facts.kind, owner, facts.issuer)
+    req, flags = _requirement_for(db, case, facts.kind, owner, facts.issuer, facts.text)
+    out.update(flags)
     if not req:
         label = KINDS.get(facts.kind, facts.kind)
         others = sorted({r.issuer for r in _requirements_of_kind(db, case, facts.kind, owner) if r.issuer})
@@ -225,22 +268,39 @@ def _place(db, client_id, facts, owner, reasons):
         else:
             reasons.append(f'{label} אינו ברשימת החומרים של התיק')
         return out | {'action': 'add_requirement'}
-    if req.document_id:
-        reasons.append('כבר התקבל מסמך לפריט זה ברשימה')
     out['requirement_id'] = req.id
+    if req.document_id:
+        # Never offer "assign" for a line that is known to be taken (V3).
+        reasons.append('כבר התקבל מסמך לפריט זה ברשימה')
+        return out | {'action': 'slot_taken', 'existing': _existing(db, req)}
     return out | {'action': 'assign'}
 
 
 def build_suggestion(db, doc, facts: Facts, sender_client_ids=()) -> dict:
-    """A one-click filing suggestion, or {} when nothing useful is known."""
-    pool = _client_pool(db, doc)
+    """A one-click filing suggestion for staff, or {} when nothing useful is known.
+
+    Staff may see every client, so the suggestion always tells the truth about the document,
+    portal uploads included (V1). Only the client-visible `explanation` stays neutral.
+    """
     reasons = []
-    by_identifier = identifier_clients(db, facts.identifiers, pool)
-    if facts.kind:
-        kind_reason = _kind_reason(facts.kind)
-    else:
-        kind_reason = None
+    by_identifier = identifier_clients(db, facts.identifiers)
+    kind_reason = _kind_reason(facts.kind) if facts.kind else None
     year_reason = f'שנת המס {facts.year} מופיעה במסמך' if facts.year else None
+    arrival = arrival_client(db, doc)
+
+    if by_identifier and arrival and arrival not in by_identifier:
+        # The document names another client than the one it came in for.
+        named = sorted(by_identifier)
+        numbers = ', '.join(by_identifier[c] for c in named)
+        reasons.append(f'במסמך מופיעה ת״ז של לקוח אחר ({numbers}), לא של הלקוח שהמסמך הגיע אליו')
+        reasons += [r for r in (kind_reason, year_reason) if r]
+        first = named[0]
+        placed = _place(db, first, facts, by_identifier[first], reasons) | {'action': 'choose_client'}
+        placed.pop('existing', None)
+        out = _suggestion(placed, 'low', facts, by_identifier[first] if len(named) == 1 else None, reasons,
+                          candidates=named + [arrival])
+        out['identity_conflict'] = True
+        return out
 
     if len(by_identifier) == 1:
         client_id, owner = next(iter(by_identifier.items()))
@@ -256,10 +316,10 @@ def build_suggestion(db, doc, facts: Facts, sender_client_ids=()) -> dict:
         placed = {'action': 'choose_client', 'client_id': None, 'case_id': None, 'requirement_id': None}
         return _suggestion(placed, 'medium', facts, None, reasons, candidates=sorted(by_identifier))
 
-    hints = _weak_hints(db, doc, facts, sender_client_ids, pool)
+    hints = _weak_hints(db, doc, facts, sender_client_ids)
     unknown_ids = [i for i in facts.valid_identifiers if not db.scalar(
         select(Client.id).where(Client.identifier == i))]
-    if unknown_ids and pool is None:
+    if unknown_ids:
         reasons.append(f'ת״ז {unknown_ids[0]} מופיעה במסמך ואינה ברשימת הלקוחות')
         reasons += [r for r in (kind_reason, year_reason) if r]
         placed = {'action': 'new_client', 'client_id': None, 'case_id': None, 'requirement_id': None}
@@ -271,8 +331,9 @@ def build_suggestion(db, doc, facts: Facts, sender_client_ids=()) -> dict:
         reasons += [r for r in (kind_reason, year_reason) if r]
         placed = _place(db, client_id, facts, None, reasons)
         placed['action'] = 'choose_client'
+        placed.pop('existing', None)
         confidence = 'medium' if {'name', 'sender'} <= why else 'low'
-        return _suggestion(placed, confidence, facts, None, reasons)
+        return _suggestion(placed, confidence, facts, None, reasons, candidates=[client_id])
 
     if len(hints) > 1 or facts.kind or facts.year:
         if hints:
@@ -300,6 +361,9 @@ def _suggestion(placed, confidence, facts, owner, reasons, candidates=None):
            'requirement_id': placed['requirement_id'],
            'kind': facts.kind, 'year': facts.year, 'owner_identifier': owner,
            'reasons': reasons}
+    for key in ('existing', 'other_issuer', 'several_lines'):
+        if placed.get(key):
+            out[key] = placed[key]
     if candidates:
-        out['candidates'] = candidates
+        out['candidates'] = list(dict.fromkeys(candidates))
     return out

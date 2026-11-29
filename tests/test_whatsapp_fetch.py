@@ -308,7 +308,7 @@ def test_unsupported_declared_type_fails_at_once_without_any_request(wa, meta):
     assert 'אינו נתמך' in row.error
     staff(client)
     [problem] = client.get('/api/inbox').json()['problems']
-    assert problem['reason'] == 'failed'
+    assert problem['status'] == 'failed' and problem['reason'] == 'whatsapp_download_failed'
     assert 'PDF' in problem['detail']
 
 
@@ -496,7 +496,7 @@ def test_back_off_schedule_and_final_visible_failure(wa, meta):
     assert fetch(app, meta) is False
     staff(client)
     [problem] = client.get('/api/inbox').json()['problems']
-    assert problem['reason'] == 'failed'
+    assert problem['status'] == 'failed' and problem['reason'] == 'whatsapp_download_failed'
     assert 'נכשלה' in problem['detail']
 
 
@@ -600,7 +600,8 @@ def test_status_counts_and_states(wa, meta):
     assert result['last_event_at'] > 0
     staff(client)
     card = next(c for c in client.get('/api/connections').json() if c['id'] == 'whatsapp')
-    assert card['counts']['today'] == 3
+    # Fix round 2 (V16): the card counts documents (one was downloaded), not messages.
+    assert card['counts']['today'] == 1 and card['counts']['pending'] == 2
     assert card['counts']['failed'] == 1
     assert card['last_success_at'] == result['last_event_at']
 

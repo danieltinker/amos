@@ -33,6 +33,10 @@ class AssignRequest(BaseModel):
     # File into a new requirement line (with `issuer`, else the document's issuer) instead of an
     # existing line of the same kind.
     new_line: bool = False
+    # Replace the document already filed in that line (V3).
+    replace: bool = False
+    # Needed when the document's own ID numbers do not include the line's owner (V1); audited.
+    override_reason: str | None = Field(default=None, min_length=2, max_length=500)
 
 
 class VersionRequest(BaseModel):
@@ -148,6 +152,8 @@ def review(document_id:str,payload:Review,request:Request):
         case=db.get(Case,r.case_id)
         if case.closed: raise HTTPException(409,'התיק סגור')
         p=d.proposal
+        if payload.decision=='approve':
+            triage.check_identity(db,d,r,payload.override_reason,a.actor_id)
         if payload.decision=='approve' and p and not payload.override_reason and _contradicts(p,case,r):
             raise HTTPException(409,'השיוך סותר את המסמך; יש לתקן את החומר לפני אישור')
         changed=db.execute(update(Document).where(Document.id==d.id,Document.version==payload.version)
@@ -182,9 +188,23 @@ def assign(document_id: str, payload: AssignRequest, request: Request):
     with factory_of(request)() as db:
         a = auth(request, db)
         require_staff(a)
-        doc, case, req, created = triage.assign(db, document_id, payload, a.actor_id)
+        doc, case, req, created, replaced = triage.assign(db, document_id, payload, a.actor_id)
         return {'document': document_detail(db, doc), 'case': case_data(db, case),
-                'requirement': requirement_brief(req), 'created': created}
+                'requirement': requirement_brief(req), 'created': created, 'replaced': replaced}
+
+
+class ReopenRequest(BaseModel):
+    version: int
+    reason: str = Field(min_length=2, max_length=500)
+
+
+@router.post('/api/documents/{document_id}/reopen')
+def reopen(document_id: str, payload: ReopenRequest, request: Request):
+    """An approved document back to review (V4), with a reason kept in the audit."""
+    with factory_of(request)() as db:
+        a = auth(request, db)
+        require_staff(a)
+        return document_detail(db, triage.reopen(db, document_id, payload.version, payload.reason, a.actor_id))
 
 
 @router.post('/api/documents/{document_id}/unassign')

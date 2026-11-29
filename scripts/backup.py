@@ -110,8 +110,12 @@ def sha256_file(path: Path) -> str:
 # Backup
 # ---------------------------------------------------------------------------------------------
 
-def backup(database_url: str, data_dir: Path, output: Path, pg_bin: str | None = None) -> dict:
-    if output.exists():
+def backup(database_url: str, data_dir: Path, output: Path, pg_bin: str | None = None,
+           stream=None, work_dir: Path | None = None) -> dict:
+    """Write a verified archive to `output`, or, with `stream` (a binary file object such as
+    stdout), stream it there without ever holding a second copy of the originals on disk. Only the
+    database dump is staged, in `work_dir` (default: the data directory's parent)."""
+    if stream is None and output.exists():
         raise BackupError(f'Refusing to overwrite an existing backup: {output}')
     objects_dir = data_dir / 'objects'
     if not objects_dir.is_dir():
@@ -119,9 +123,10 @@ def backup(database_url: str, data_dir: Path, output: Path, pg_bin: str | None =
     target, password = libpq_target(database_url)
     pg_dump = tool_path('pg_dump', pg_bin)
 
-    output.parent.mkdir(parents=True, exist_ok=True)
+    staging = work_dir or (data_dir.parent if stream is not None else output.parent)
+    staging.mkdir(parents=True, exist_ok=True)
     # Work next to the output, not in /tmp: in the container /tmp is a small in-memory tmpfs.
-    with tempfile.TemporaryDirectory(prefix='.tik-backup-', dir=output.parent) as work:
+    with tempfile.TemporaryDirectory(prefix='.tik-backup-', dir=staging) as work:
         dump_path = Path(work) / 'database.dump'
         # Hold one repeatable-read transaction open: its exported snapshot is what pg_dump dumps and
         # what the object list is read from.
@@ -162,13 +167,15 @@ def backup(database_url: str, data_dir: Path, output: Path, pg_bin: str | None =
             },
             'objects': objects,
         }
+        if stream is not None:
+            with tarfile.open(fileobj=stream, mode='w|') as archive:
+                write_members(archive, manifest, dump_path, objects_dir, objects)
+            stream.flush()
+            return manifest
         output.parent.mkdir(parents=True, exist_ok=True)
         partial = output.with_name(output.name + '.partial')
         with tarfile.open(partial, 'x') as archive:
-            add_bytes(archive, 'manifest.json', json.dumps(manifest, indent=2).encode())
-            archive.add(dump_path, 'database.dump')
-            for item in objects:
-                archive.add(objects_dir / item['sha256'], 'objects/' + item['sha256'])
+            write_members(archive, manifest, dump_path, objects_dir, objects)
         os.chmod(partial, 0o600)
         # Only a complete archive gets the final name.
         try:
@@ -183,6 +190,13 @@ def backup(database_url: str, data_dir: Path, output: Path, pg_bin: str | None =
                 raise BackupError(f'Refusing to overwrite an existing backup: {output}')
             os.rename(partial, output)
     return manifest
+
+
+def write_members(archive, manifest, dump_path, objects_dir, objects):
+    add_bytes(archive, 'manifest.json', json.dumps(manifest, indent=2).encode())
+    archive.add(dump_path, 'database.dump')
+    for item in objects:
+        archive.add(objects_dir / item['sha256'], 'objects/' + item['sha256'])
 
 
 def read_revision(connection):
@@ -301,7 +315,11 @@ def table_exists(connection, table):
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Back up or restore a PostgreSQL Tik deployment (database + originals).')
     parser.add_argument('action', choices=['backup', 'restore'])
-    parser.add_argument('archive', type=Path, help='backup file to write (backup) or read (restore)')
+    parser.add_argument('archive', type=Path,
+                        help='backup file to write (backup) or read (restore); for backup, "-" streams the '
+                             'archive to standard output (nothing large is written inside the container)')
+    parser.add_argument('--work-dir', type=Path, default=None,
+                        help='where the database dump is staged while streaming (default: beside the data directory)')
     parser.add_argument('--database-url', default=os.getenv('DATABASE_URL'),
                         help='defaults to DATABASE_URL; for restore, an EMPTY database')
     parser.add_argument('--data-dir', type=Path, default=os.getenv('TIK_DATA_DIR'),
@@ -311,15 +329,20 @@ def main(argv=None):
     if not args.database_url or not args.data_dir:
         parser.error('--database-url and --data-dir are required (or set DATABASE_URL and TIK_DATA_DIR)')
     try:
-        if args.action == 'backup':
+        if args.action == 'backup' and str(args.archive) == '-':
+            manifest = backup(args.database_url, Path(args.data_dir), args.archive, args.pg_bin,
+                              stream=sys.stdout.buffer, work_dir=args.work_dir)
+        elif args.action == 'backup':
             manifest = backup(args.database_url, Path(args.data_dir), args.archive, args.pg_bin)
         else:
             manifest = restore(args.archive, args.database_url, Path(args.data_dir), args.pg_bin)
     except BackupError as error:
         print(f'{args.action} FAILED: {error}', file=sys.stderr)
         return 1
+    streaming = args.action == 'backup' and str(args.archive) == '-'
     print(f'{args.action} verified: database + {len(manifest["objects"])} original files '
-          f'(revision {manifest["database"]["alembic_revision"] or "unknown"})')
+          f'(revision {manifest["database"]["alembic_revision"] or "unknown"})',
+          file=sys.stderr if streaming else sys.stdout)
     return 0
 
 

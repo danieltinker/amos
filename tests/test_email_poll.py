@@ -391,7 +391,7 @@ def test_oversize_message_is_a_visible_problem_and_is_skipped(env, box):
     assert any(f.startswith('(BODY.PEEK[HEADER.FIELDS') for f in fetched)
     assert box.flags[big] == set()
     problems = client.get('/api/inbox').json()['problems']
-    oversize = [p for p in problems if p['reason'] == 'failed']
+    oversize = [p for p in problems if p['status'] == 'failed']
     assert len(oversize) == 1
     assert 'MB' in oversize[0]['detail'] and 'documents 106.pdf' in oversize[0]['detail']
     assert oversize[0]['sender_label'] == 'big@example.invalid'

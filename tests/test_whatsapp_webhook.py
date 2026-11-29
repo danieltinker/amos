@@ -225,7 +225,7 @@ def test_inbox_shows_a_non_document_reason_in_hebrew(wa):
     problems = client.get('/api/inbox').json()['problems']
     assert len(problems) == 1
     assert problems[0]['channel'] == 'whatsapp'
-    assert problems[0]['reason'] == 'non_document'
+    assert problems[0]['status'] == 'non_document'
     assert 'הודעת טקסט' in problems[0]['detail']
 
 

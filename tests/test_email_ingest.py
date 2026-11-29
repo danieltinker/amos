@@ -179,9 +179,9 @@ def test_a_corrupt_attachment_does_not_stop_the_others(env):
     result = take(app, build(('broken.pdf', corrupt), ('good.pdf', PDF), ('notes.zip', b'PK\x03\x04junk')))
     assert len(result['documents']) == 1
     assert [(s['filename'], s['reason']) for s in result['skipped']] == [
-        ('notes.zip', 'archive'), ('broken.pdf', 'invalid_file')]
+        ('notes.zip', 'archive'), ('broken.pdf', 'corrupt_pdf')]
     listed = problems(client)
-    assert sorted(p['reason'] for p in listed) == ['failed', 'non_document']
+    assert sorted(p['status'] for p in listed) == ['failed', 'non_document']
     assert all(p['channel'] == 'email' for p in listed)
     details = ' '.join(p['detail'] for p in listed)
     assert 'broken.pdf' in details and 'notes.zip' in details
@@ -204,7 +204,7 @@ def test_an_unexpected_storage_error_is_contained(env, monkeypatch):
     assert calls == ['first.pdf', 'second.pdf']
     assert len(result['documents']) == 1
     assert result['skipped'][0]['reason'] == 'store_failed'
-    assert [p['reason'] for p in problems(client)] == ['failed']
+    assert [p['status'] for p in problems(client)] == ['failed']
 
 
 class Crash(BaseException):
@@ -241,7 +241,7 @@ def test_message_without_attachments_is_a_visible_non_document(env):
     result = take(app, sample('no-attachments.eml'))
     assert result['documents'] == [] and result['skipped'] == []
     [problem] = problems(client)
-    assert problem['reason'] == 'non_document' and problem['channel'] == 'email'
+    assert problem['status'] == 'non_document' and problem['channel'] == 'email'
     assert problem['detail'] == mail.MSG_NO_ATTACHMENTS
     assert problem['sender_label'] == 'דנה רז · דוגמה'   # the client whose address it is (a hint)
 
@@ -252,7 +252,7 @@ def test_message_with_only_unsupported_files_is_one_problem(env):
                              ('notes.docx', b'PK\x03\x04junk')))
     assert result['documents'] == []
     [problem] = problems(client)
-    assert problem['reason'] == 'non_document'
+    assert problem['status'] == 'non_document'
     assert 'scan.heic' in problem['detail'] and 'HEIC' in problem['detail']
     assert 'notes.docx' in problem['detail']
     statuses = sorted(status for status, _, _ in intakes(app).values())
@@ -270,7 +270,7 @@ def test_unsupported_attachment_beside_a_document_is_its_own_problem(env):
     app, client = env
     take(app, sample('several-with-unsupported.eml'))
     [problem] = problems(client)
-    assert problem['reason'] == 'non_document'
+    assert problem['status'] == 'non_document'
     assert problem['detail'].startswith('notes.docx: קובץ Word')
 
 

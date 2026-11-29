@@ -38,3 +38,9 @@ async def read_upload(file: UploadFile, limit: int, too_large: HTTPException) ->
         if len(data) > limit:
             raise too_large
     return bytes(data)
+
+
+def upload_too_large(settings) -> HTTPException:
+    """413 for a file over TIK_MAX_UPLOAD_MB, in the v0.2 shape with `retriable: false` (V13)."""
+    megabytes = max(1, settings.max_bytes // (1024 * 1024))
+    return HTTPException(413, {'code': 'too_large', 'message': f'הקובץ גדול מ־{megabytes} MB', 'retriable': False})

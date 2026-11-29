@@ -7,10 +7,10 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from ..contracts import KINDS
-from ..db import Case, Grant, Requirement, audit
+from ..db import Case, Client, Grant, Requirement, audit
 from ..pipeline import ingest, touch_case
 from ..security import staff, allowed_case
-from .deps import auth, error, factory_of, read_upload, require_staff, settings_of
+from .deps import upload_too_large, auth, error, factory_of, read_upload, require_staff, settings_of
 from .serializers import case_data, requirement_brief, serialize_doc
 
 router = APIRouter()
@@ -28,9 +28,21 @@ class RequirementAction(BaseModel):
     reason: str = Field(min_length=2,max_length=500)
 
 
-def upload_response(d, duplicate, client_view):
-    return {'receipt_id':d.id,'stored':True,'duplicate':duplicate,'document':serialize_doc(d,client_view),
-            'message':'הקובץ כבר התקבל. אין צורך לשלוח שוב' if duplicate else 'קיבלנו את הקובץ. הוא ממתין לבדיקת המשרד'}
+def upload_response(d, duplicate, client_view, db=None):
+    out = {'receipt_id':d.id,'stored':True,'duplicate':duplicate,'document':serialize_doc(d,client_view),
+           'message':'הקובץ כבר התקבל. אין צורך לשלוח שוב' if duplicate else 'קיבלנו את הקובץ. הוא ממתין לבדיקת המשרד'}
+    if duplicate and not client_view and db is not None:
+        out['duplicate_of'] = duplicate_of(db, d)
+    return out
+
+
+def duplicate_of(db, d):
+    """Staff only: where the earlier copy is (V5)."""
+    case = db.get(Case, d.case_id) if d.case_id else None
+    client = db.get(Client, case.client_id) if case else None
+    return {'document_id': d.id, 'status': d.status,
+            'client': {'id': client.id, 'name': client.name} if client else None,
+            'year': case.year if case else None}
 
 
 @router.get('/api/cases')
@@ -39,7 +51,8 @@ def cases(request:Request,year:int|None=None):
         a=auth(request,db);q=select(Case).order_by(Case.year.desc(),Case.id)
         if a.role=='client': q=q.join(Grant,Grant.case_id==Case.id).where(Grant.contact_id==a.actor_id)
         if year: q=q.where(Case.year==year)
-        return [case_data(db,c,a.role=='client') for c in db.scalars(q)]
+        viewer=a.actor_id if a.role=='client' else None
+        return [case_data(db,c,a.role=='client',viewer) for c in db.scalars(q)]
 
 
 @router.get('/api/cases/{case_id}')
@@ -48,7 +61,7 @@ def get_case(case_id:str,request:Request):
         a=auth(request,db);allowed_case(db,a,case_id)
         c=db.get(Case,case_id)
         if not c: raise HTTPException(404,'תיק לא נמצא')
-        return case_data(db,c,a.role=='client')
+        return case_data(db,c,a.role=='client',a.actor_id if a.role=='client' else None)
 
 
 @router.post('/api/cases/{case_id}/requirements')
@@ -124,11 +137,11 @@ async def upload(case_id:str,request:Request,file:UploadFile=File(...),upload_id
         case=db.get(Case,case_id)
         if not case or case.closed: raise HTTPException(409,'התיק אינו פתוח להעלאות')
         if len(upload_id)>100: raise HTTPException(422,'Invalid upload key')
-        data=await read_upload(file,cfg.max_bytes,HTTPException(413,'הקובץ גדול מדי'))
+        data=await read_upload(file,cfg.max_bytes,upload_too_large(cfg))
         source='portal' if a.role=='client' else 'office'
         try:
             d,duplicate=ingest(db,cfg,data=data,filename=file.filename or 'document',source=source,
                 key=f'{a.actor_id}:{upload_id}',case_id=case_id,contact_id=a.actor_id if a.role=='client' else None,actor=a.actor_id)
         except IntegrityError:
             db.rollback();raise HTTPException(409,'העלאה מקבילה זוהתה; רעננו לפני ניסיון נוסף')
-        return upload_response(d,duplicate,a.role=='client')
+        return upload_response(d,duplicate,a.role=='client',db)

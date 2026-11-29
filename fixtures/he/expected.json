@@ -23,6 +23,18 @@
     "ocr": true,
     "complete": false
   },
+  "106-maya-2025-employer-a.pdf": {
+    "kind": "106",
+    "year": 2025,
+    "identifiers": [
+      "000000001",
+      "945000046"
+    ],
+    "issuer": "EMPLOYER-A סניף ירושלים",
+    "declared_pages": 1,
+    "ocr": false,
+    "storage": "logical"
+  },
   "106-noam-2025-visual.pdf": {
     "kind": "106",
     "year": 2025,

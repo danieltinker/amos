@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 
 from .contacts import grant_enrolled_contacts
 from .contracts import KINDS
+from .explanations import TEXT as EXPLANATIONS, explain
 from .db import Case, Client, Document, Intake, Job, Requirement, audit
 from .filing import Facts, build_suggestion, is_restricted, issuer_compatible
 from .pipeline import touch_case
@@ -19,7 +20,7 @@ FINAL_STATUSES = ('approved', 'superseded')
 ASSIGNABLE = ('needs_matching', 'restricted', 'review', 'needs_completion', 'dismissed')
 LINKED = ('review', 'needs_completion')
 # Neutral and safe for the portal: never the staff reason.
-DISMISSED_EXPLANATION = 'המשרד טיפל במסמך זה; אין צורך בפעולה נוספת'
+DISMISSED_EXPLANATION = 'המשרד טיפל במסמך זה; אין צורך בפעולה נוספת'  # == explanations.TEXT['dismissed']
 
 
 def fail(status, code, message):
@@ -155,6 +156,26 @@ def _record_correction(doc, payload, owner, issuer, actor):
         doc.proposal = proposal
 
 
+def document_people(doc) -> list[str]:
+    """Personal ID numbers the document itself contains (stored analysis summary)."""
+    hits = (doc.analysis or {}).get('identifiers') or []
+    return list(dict.fromkeys(h['value'] for h in hits if h.get('context') == 'person_id' and h.get('value')))
+
+
+def check_identity(db, doc, req, override_reason, actor):
+    """V1: filing or approving under a line whose owner the document does not name needs an
+    explicit, audited override. A document without readable ID numbers is not blocked."""
+    people = document_people(doc)
+    if not people or req.owner_identifier in people:
+        return
+    if not override_reason or len(override_reason.strip()) < 2:
+        raise HTTPException(409, {'code': 'identity_mismatch',
+                                  'message': 'במסמך מופיעה ת״ז אחרת מזו של בעל השורה. כדי להמשיך יש לכתוב סיבה',
+                                  'identifiers': people})
+    audit(db, actor, 'identity_override', doc.id, identifiers=people, owner_identifier=req.owner_identifier,
+          requirement_id=req.id, reason=override_reason.strip())
+
+
 def assign(db, document_id, payload, actor):
     doc = load_document(db, document_id)
     if doc.status not in ASSIGNABLE:
@@ -176,19 +197,36 @@ def assign(db, document_id, payload, actor):
     req, req_created = _pick_requirement(db, case, payload, owner, issuer, doc.id)
     if req.status == 'not_required':
         fail(409, 'not_assignable', 'הפריט סומן כלא נדרש')
+    check_identity(db, doc, req, payload.override_reason, actor)
+    replaced = None
     if req.document_id and req.document_id != doc.id:
-        fail(409, 'slot_taken', 'כבר התקבל מסמך לפריט זה')
+        if not payload.replace:
+            fail(409, 'slot_taken', 'כבר התקבל מסמך לפריט זה. אפשר להחליף אותו או להוסיף שורה חדשה')
+        replaced = db.get(Document, req.document_id)
     _claim_version(db, doc, payload.version)
     previous_case = doc.case_id
     if doc.requirement_id and doc.requirement_id != req.id:
         _free_requirement(db, doc)
-    taken = db.execute(update(Requirement).where(
-        Requirement.id == req.id, Requirement.version == req.version,
-        (Requirement.document_id.is_(None)) | (Requirement.document_id == doc.id))
-        .values(document_id=doc.id, status='received', version=Requirement.version + 1))
-    if not taken.rowcount:
-        db.rollback()
-        fail(409, 'conflict', 'הפריט ברשימה השתנה; רעננו')
+    replaced_view = None
+    if replaced is not None and replaced.status == 'approved':
+        # An approved document stays until the correction is approved (review supersedes it).
+        replaced_view = {'document_id': replaced.id, 'status': 'approved'}
+    else:
+        if replaced is not None:
+            replaced.status = 'superseded'
+            replaced.version += 1
+            doc.supersedes = replaced.id
+            audit(db, actor, 'document_superseded', replaced.id, by=doc.id)
+            replaced_view = {'document_id': replaced.id, 'status': 'superseded'}
+        holder = (Requirement.document_id.is_(None)) | (Requirement.document_id == doc.id)
+        if replaced is not None:
+            holder = holder | (Requirement.document_id == replaced.id)
+        taken = db.execute(update(Requirement).where(
+            Requirement.id == req.id, Requirement.version == req.version, holder)
+            .values(document_id=doc.id, status='received', version=Requirement.version + 1))
+        if not taken.rowcount:
+            db.rollback()
+            fail(409, 'conflict', 'הפריט ברשימה השתנה; רעננו')
     # A chosen line with another issuer is a staff correction of the issuer.
     _record_correction(doc, payload, owner, req.issuer or issuer, actor)
     doc.case_id = case.id
@@ -200,11 +238,13 @@ def assign(db, document_id, payload, actor):
     touch_case(db, case.id)
     if previous_case and previous_case != case.id:
         touch_case(db, previous_case)
+    doc.explanation_code = ''
     audit(db, actor, 'document_assigned', doc.id, case_id=case.id, requirement_id=req.id,
-          kind=payload.kind, year=payload.year, created_case=case_created, created_requirement=req_created)
+          kind=payload.kind, year=payload.year, created_case=case_created, created_requirement=req_created,
+          replaced=replaced.id if replaced is not None else None)
     db.commit()
     db.refresh(req)
-    return doc, case, req, {'case': case_created, 'requirement': req_created}
+    return doc, case, req, {'case': case_created, 'requirement': req_created}, replaced_view
 
 
 def unassign(db, document_id, version, actor):
@@ -217,7 +257,7 @@ def unassign(db, document_id, version, actor):
     doc.case_id = arrival_case_id(db, doc)
     doc.status = 'needs_matching'
     doc.assigned_by = ''
-    doc.explanation = 'השיוך בוטל; המסמך מחכה לשיוך'
+    explain(doc, 'unassigned')
     if old_case:
         touch_case(db, old_case)
     audit(db, actor, 'document_unassigned', doc.id, case_id=old_case)
@@ -234,7 +274,7 @@ def dismiss(db, document_id, version, reason, actor):
     doc.status = 'dismissed'
     # The reason is staff-only (it may name people); `explanation` is shown in the portal too.
     doc.meta = {**(doc.meta or {}), 'dismiss_reason': reason}
-    doc.explanation = DISMISSED_EXPLANATION
+    explain(doc, 'dismissed')
     if doc.case_id:
         touch_case(db, doc.case_id)
     audit(db, actor, 'document_dismissed', doc.id, reason=reason)
@@ -256,6 +296,7 @@ def reanalyze(db, document_id, version, actor):
     doc.suggestion = {}
     doc.assigned_by = ''
     doc.explanation = ''
+    doc.explanation_code = ''
     job = db.scalar(select(Job).where(Job.document_id == doc.id))
     if job is None:
         db.add(Job(document_id=doc.id))
@@ -299,7 +340,7 @@ def restore(db, document_id, version, actor, settings):
     kind = (doc.proposal or {}).get('kind')
     # The WhatsApp restriction still applies to restored WhatsApp material.
     doc.status = 'restricted' if is_restricted(doc, kind, settings) else 'needs_matching'
-    doc.explanation = 'הוחזר לטיפול; המסמך מחכה לשיוך'
+    explain(doc, 'restored')
     doc.meta = {k: v for k, v in (doc.meta or {}).items() if k != 'dismiss_reason'}
     if not doc.suggestion:
         sender_clients = resolve_sender(db, doc.sender).client_ids if doc.sender else []
@@ -307,5 +348,32 @@ def restore(db, document_id, version, actor, settings):
     for case_id in {old_case, doc.case_id} - {None}:
         touch_case(db, case_id)
     audit(db, actor, 'document_restored', doc.id)
+    db.commit()
+    return doc
+
+
+def reopen(db, document_id, version, reason, actor):
+    """V4: an approved document goes back to review; its line back to `received`. Both the
+    approval and the reopening stay in the audit."""
+    doc = load_document(db, document_id)
+    if doc.status != 'approved':
+        fail(409, 'not_approved', 'רק מסמך שאושר אפשר לפתוח מחדש')
+    if doc.version != version:
+        fail(409, 'conflict', 'עובדת אחרת עדכנה את המסמך; רעננו')
+    _claim_version(db, doc, version)
+    req = db.get(Requirement, doc.requirement_id) if doc.requirement_id else None
+    if req is not None and req.document_id == doc.id:
+        req.status = 'received'
+        req.version += 1
+    doc.status = 'review'
+    proposal = dict(doc.proposal or {})
+    proposal['reopened'] = {'by': actor, 'at': time.time(), 'reason': reason,
+                            'approved_by': proposal.pop('reviewed_by', None),
+                            'approved_at': proposal.pop('reviewed_at', None)}
+    doc.proposal = proposal
+    explain(doc, 'reopened')
+    if doc.case_id:
+        touch_case(db, doc.case_id)     # prepared packets of the case become stale
+    audit(db, actor, 'document_reopened', doc.id, requirement_id=doc.requirement_id, reason=reason)
     db.commit()
     return doc

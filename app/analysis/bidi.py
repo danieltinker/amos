@@ -120,13 +120,41 @@ def visual_is_right_to_left(line: str) -> bool:
     return is_hebrew_dominant(line)
 
 
-def visual_line_to_logical(line: str) -> str:
-    """Convert a line read from the page left to right into logical order."""
+def visual_line_to_logical(line: str, page_is_rtl: bool | None = None) -> str:
+    """Convert a line read from the page left to right into logical order.
+
+    `page_is_rtl` (the direction most lines of the page clearly have) decides a line whose edges
+    disagree, Latin on the left and Hebrew on the right, such as `EMPLOYER-A :שם המעסיק`. Without
+    it the letter count decides, as before.
+    """
     if not _HEBREW.search(line):
         return line
-    if visual_is_right_to_left(line):
-        return visual_to_logical_rtl(line)
-    return visual_to_logical_ltr(line)
+    if page_is_rtl is not None and edges_disagree(line):
+        rtl = page_is_rtl
+    else:
+        rtl = visual_is_right_to_left(line)
+    return visual_to_logical_rtl(line) if rtl else visual_to_logical_ltr(line)
+
+
+def edges_disagree(line: str) -> bool:
+    """Latin letter at the left edge and Hebrew at the right: the base direction is ambiguous."""
+    letters = _STRONG.findall(line)
+    return bool(letters) and not _HEBREW.match(letters[0]) and bool(_HEBREW.match(letters[-1]))
+
+
+def page_direction(lines) -> bool | None:
+    """True when most Hebrew lines whose direction is clear read right to left; None if none is clear."""
+    rtl = ltr = 0
+    for line in lines:
+        if not _HEBREW.search(line) or edges_disagree(line):
+            continue
+        if visual_is_right_to_left(line):
+            rtl += 1
+        else:
+            ltr += 1
+    if not rtl and not ltr:
+        return None
+    return rtl >= ltr
 
 
 def repair_reversed_lines(text: str) -> tuple[str, int]:

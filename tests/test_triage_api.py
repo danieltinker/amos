@@ -138,11 +138,12 @@ def test_inbox_tabs_counts_and_item_shape(env):
     assert set(item) == {'id', 'filename', 'pages', 'mime', 'status', 'version', 'channel', 'source', 'entry',
                          'sender', 'sender_label', 'created_at', 'kind', 'kind_label', 'year', 'client', 'case_id',
                          'requirement_id', 'requirement_label', 'assigned_by', 'suggestion', 'explanation', 'meta',
-                         'assigned_by_name', 'reviewed_by_name', 'readable_pages', 'dismiss_reason'}
+                         'assigned_by_name', 'reviewed_by_name', 'readable_pages', 'dismiss_reason',
+                         'explanation_code', 'identity_warning', 'filed_reasons'}
     assert item['kind'] == '106' and item['kind_label'] == 'טופס 106' and item['client'] is None
     assert set(item['suggestion']) == {'action', 'confidence', 'client', 'case_id', 'requirement_id', 'kind',
                                        'kind_label', 'year', 'owner_identifier', 'reasons', 'requirement_options',
-                                       'document_issuer'}
+                                       'document_issuer', 'candidates', 'existing'}
     assert item['suggestion']['requirement_options'] == [] and item['readable_pages'] == [1]
     assert item['suggestion']['client'] == {'id': 'demo-maya', 'name': 'מאיה לוי · דוגמה', 'identifier': MAYA}
     assert item['meta']['subject'] == 'טופס' and item['sender_label'] == 'someone@example.invalid'
@@ -174,8 +175,10 @@ def test_inbox_problems_list_recent_failures(env):
         db.commit()
     inbox = c.get('/api/inbox').json()
     assert inbox['counts']['problems'] == 2
-    first = next(p for p in inbox['problems'] if p['reason'] == 'failed')
-    assert set(first) == {'id', 'channel', 'sender_label', 'created_at', 'reason', 'detail'}
+    first = next(p for p in inbox['problems'] if p['status'] == 'failed')
+    # Fix round 2 (V10): a code, a plain sentence and the intake status.
+    assert set(first) == {'id', 'channel', 'sender_label', 'created_at', 'status', 'reason', 'reason_text', 'detail'}
+    assert first['reason'] == 'whatsapp_download_failed' and first['reason_text']
     assert first['channel'] == 'whatsapp' and first['sender_label'] == 'מאיה לוי · דוגמה'
     assert first['detail'] == 'ההורדה נכשלה חמש פעמים'
 
@@ -219,7 +222,7 @@ def test_assign_from_suggestion(env):
     r = assign(c, doc_id)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert set(body) == {'document', 'case', 'requirement', 'created'}
+    assert set(body) == {'document', 'case', 'requirement', 'created', 'replaced'}
     assert body['created'] == {'case': False, 'requirement': False}
     assert body['document']['status'] == 'review' and body['document']['assigned_by'] == 'test-employee-1'
     assert body['requirement']['id'] == CASE + '-106' and body['requirement']['status'] == 'received'

@@ -4,7 +4,7 @@ Staff use this until the mailbox is connected, or for a message that reached som
 mailbox. The message goes through the same `connectors.email.ingest_email` as the connector;
 the documents get `source='office'`, `entry='manual'`, `channel='email'`.
 """
-from fastapi import APIRouter, Request, UploadFile, File, Form
+from fastapi import APIRouter, HTTPException, Request, UploadFile, File, Form
 from sqlalchemy.exc import IntegrityError
 
 from ..connectors import email as email_connector
@@ -16,7 +16,8 @@ router = APIRouter()
 
 def _too_large(cfg):
     megabytes = cfg.email_max_bytes // email_connector.MIB
-    return error(413, 'too_large', f'ההודעה גדולה מ־{megabytes} MB. שמרו את הקבצים המצורפים והוסיפו אותם ישירות')
+    return HTTPException(413, {'code': 'too_large', 'retriable': False,
+                               'message': f'ההודעה גדולה מ־{megabytes} MB. שמרו את הקבצים המצורפים והוסיפו אותם ישירות'})
 
 
 @router.post('/api/intake/email-file')

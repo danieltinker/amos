@@ -1,5 +1,6 @@
 """FastAPI application factory. `app.main:app` is what uvicorn serves."""
 from contextlib import asynccontextmanager
+import json
 
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.staticfiles import StaticFiles
@@ -12,18 +13,22 @@ from .worker import build_runtime, quiet_http_logging, start_thread
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; "
        "frame-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'")
-HSTS = 'max-age=31536000; includeSubDomains'
+# Must equal the value in deploy/Caddyfile (one HSTS policy; tests/test_integration_round2.py checks).
+HSTS = 'max-age=31536000'
 
 
 WEBHOOK_PATH = '/api/whatsapp/webhook'
 WEBHOOK_MAX_BYTES = 1024 * 1024     # Meta's webhook events are small JSON documents
 
 
+TOO_LARGE = {'code': 'too_large', 'message': 'הקובץ או הבקשה גדולים מדי', 'retriable': False}
+
+
 class BodyTooLarge(HTTPException):
     """Raised from `receive`; an HTTPException so the request parser passes it on as a 413."""
 
     def __init__(self):
-        super().__init__(413, 'הבקשה גדולה מדי')
+        super().__init__(413, TOO_LARGE)
 
 
 class BodyLimit:
@@ -73,9 +78,9 @@ class BodyLimit:
 
     @staticmethod
     async def _refuse(send):
-        body = 'File too large'.encode()
+        body = json.dumps({'detail': TOO_LARGE}, ensure_ascii=False).encode()
         await send({'type': 'http.response.start', 'status': 413,
-                    'headers': [(b'content-type', b'text/plain; charset=utf-8'),
+                    'headers': [(b'content-type', b'application/json'),
                                 (b'content-length', str(len(body)).encode())]})
         await send({'type': 'http.response.body', 'body': body})
 

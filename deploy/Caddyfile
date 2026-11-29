@@ -34,6 +34,23 @@
 		-X-Powered-By
 	}
 
+	# Optional, for the trial period: let only the office in. Uncomment ONE of the two blocks.
+	# The WhatsApp webhook stays reachable for Meta in both.
+	#
+	# (a) An address allow-list (the office's public IP addresses):
+	# @not_office {
+	# 	not remote_ip 203.0.113.10 198.51.100.0/28
+	# 	not path /api/whatsapp/webhook
+	# }
+	# respond @not_office 403
+	#
+	# (b) A shared trial password in front of the site (create the hash with
+	#     `docker compose exec caddy caddy hash-password`; the user name here is "office"):
+	# @trial not path /api/whatsapp/webhook
+	# basic_auth @trial {
+	# 	office $2a$14$REPLACE-WITH-THE-HASH-FROM-caddy-hash-password
+	# }
+
 	# Defence in depth: in staging the app does not register these at all. If a misconfigured
 	# container ever ran in the test environment behind this proxy, they still stay unreachable.
 	@never_public {

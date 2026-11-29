@@ -205,7 +205,10 @@ def test_scope_contact_cannot_reach_other_clients_cases(env):
     run(app, fake_analyzer(kind='867', year=2025, ids=[NOAM], declared=1))
     d = document(app, doc_id)
     assert d.status == 'needs_matching' and d.case_id is None
-    assert d.suggestion['client_id'] == 'demo-noam' and d.suggestion['action'] == 'assign'
+    # Fix round 2 (V1): it came from Maya's contact but names Noam, so staff are asked to choose,
+    # with Noam (named in the document) first.
+    assert d.suggestion['client_id'] == 'demo-noam' and d.suggestion['action'] == 'choose_client'
+    assert d.suggestion['identity_conflict'] is True and d.suggestion['candidates'] == ['demo-noam', 'demo-maya']
 
 
 def test_scope_office_general_inbox_files_automatically(env):
@@ -285,7 +288,9 @@ def test_taken_slot_is_not_overwritten(env):
     run(app, full_106())
     assert document(app, first).status == 'review'
     d = document(app, second)
-    assert d.status == 'needs_matching' and d.suggestion['action'] == 'assign'
+    # Fix round 2 (V3): a taken line is reported as such, with the document that holds it.
+    assert d.status == 'needs_matching' and d.suggestion['action'] == 'slot_taken'
+    assert d.suggestion['existing']['document_id'] == first
     assert 'כבר התקבל מסמך לפריט זה ברשימה' in d.suggestion['reasons']
 
 
@@ -416,7 +421,9 @@ def test_portal_document_suggestions_stay_with_its_client(env):
     run(app, fake_analyzer(kind='867', year=2025, ids=[NOAM], declared=1))
     d = document(app, doc_id)
     assert d.status == 'needs_matching'
-    assert d.suggestion.get('client_id') in (None, 'demo-maya')
+    # Fix round 2 (V1): staff see the truth (Noam is named; Maya's case received it); the client-
+    # visible explanation stays neutral.
+    assert d.suggestion['client_id'] == 'demo-noam' and d.suggestion['identity_conflict'] is True
     assert 'נועם' not in d.explanation and NOAM not in d.explanation
 
 

@@ -1137,6 +1137,44 @@
         }
       }
     },
+    "/api/intake/{intake_id}/acknowledge": {
+      "post": {
+        "summary": "Acknowledge",
+        "description": "Staff mark a problem as handled; it leaves the list (V10). Idempotent.",
+        "operationId": "acknowledge_api_intake__intake_id__acknowledge_post",
+        "parameters": [
+          {
+            "name": "intake_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Intake Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/inbox": {
       "get": {
         "summary": "Inbox",
@@ -1457,6 +1495,54 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AssignRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/documents/{document_id}/reopen": {
+      "post": {
+        "summary": "Reopen",
+        "description": "An approved document back to review (V4), with a reason kept in the audit.",
+        "operationId": "reopen_api_documents__document_id__reopen_post",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReopenRequest"
               }
             }
           }
@@ -2212,6 +2298,24 @@
             "type": "boolean",
             "title": "New Line",
             "default": false
+          },
+          "replace": {
+            "type": "boolean",
+            "title": "Replace",
+            "default": false
+          },
+          "override_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Override Reason"
           }
         },
         "type": "object",
@@ -2296,6 +2400,11 @@
               }
             ],
             "title": "Year"
+          },
+          "requirement_id": {
+            "type": "string",
+            "title": "Requirement Id",
+            "default": ""
           }
         },
         "type": "object",
@@ -2887,6 +2996,26 @@
           "new"
         ],
         "title": "PasswordChangeRequest"
+      },
+      "ReopenRequest": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 2,
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "reason"
+        ],
+        "title": "ReopenRequest"
       },
       "RequirementAction": {
         "properties": {

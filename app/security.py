@@ -499,7 +499,9 @@ def allowed_case(db, auth, case_id, view_document=False):
 
 # ---------------------------------------------------------------- login throttling
 
-LOCK_THRESHOLD = 5
+LOCK_THRESHOLD = 5            # wrong passwords inside a signed-in session (password change, MFA)
+PAIR_LOCK_THRESHOLD = 5       # sign-in failures for one account from one address (V17)
+ACCOUNT_LOCK_THRESHOLD = 50   # sign-in failures for one account from all addresses together
 LOCK_SECONDS = 15 * 60
 ADDRESS_LIMIT = 20
 ADDRESS_WINDOW = 15 * 60
@@ -513,6 +515,25 @@ def count_events(db, key, kind, since) -> int:
 
 def prune_events(db, now):
     db.execute(delete(AuthEvent).where(AuthEvent.created_at < now - EVENT_RETENTION))
+
+
+def register_login_failure(db, user, now) -> bool:
+    """A failed sign-in for a real account. Only many failures from many places lock the whole
+    account (the backstop); the usual lock is per address (see `pair_key`). True when it locked."""
+    db.execute(update(StaffUser).where(StaffUser.id == user.id)
+               .values(failed_attempts=StaffUser.failed_attempts + 1))
+    db.refresh(user)
+    if user.failed_attempts < ACCOUNT_LOCK_THRESHOLD:
+        return False
+    user.failed_attempts = 0
+    user.locked_until = now + LOCK_SECONDS
+    return True
+
+
+def pair_key(settings, username: str, address: str) -> str:
+    """HMAC of (user name, address): five failures lock that address out of that account only,
+    so a stranger cannot lock the real user out from another address."""
+    return keyed_digest(settings, 'login-pair', f'{normalize_username(username)}|{address}')
 
 
 def register_user_failure(db, user, now) -> bool:

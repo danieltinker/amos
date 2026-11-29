@@ -66,6 +66,8 @@ class Settings:
     session_seconds: int = field(default_factory=lambda: _env_int('TIK_SESSION_SECONDS', 3600))
     max_bytes: int = field(default_factory=lambda: _env_int('TIK_MAX_UPLOAD_MB', 20) * MIB)
     max_pages: int = 50
+    # /api/ready fails when the data directory has less free space than this (V17).
+    min_free_mb: int = field(default_factory=lambda: _env_int('TIK_MIN_FREE_MB', 1024))
     portal_enabled: bool | None = field(default_factory=lambda: _env_flag('TIK_PORTAL_ENABLED'))
     require_mfa: bool = field(default_factory=lambda: bool(_env_flag('TIK_REQUIRE_MFA')))
     bootstrap_admin_username: str = field(default_factory=lambda: _env('TIK_BOOTSTRAP_ADMIN_USERNAME'))

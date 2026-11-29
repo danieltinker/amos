@@ -1,10 +1,8 @@
 """Connection cards for the settings screen (spec §7 Operations). No secrets.
 
 Every card's `counts` uses only the keys `today`, `week`, `pending`, `failed`; a key that does
-not apply to a card is left out. When a connector's own `status()` reports a count, that number
-wins: the connector knows what it counts (for WhatsApp every received message, for email the
-documents still waiting and the problems of the last 14 days). The generic counts here only fill
-keys a connector does not report.
+not apply to a card is left out. The counts are computed here, with one meaning for both channel
+cards (see `channel_counts`); the connectors' own `status()` counts are not used for the cards.
 """
 import time
 
@@ -21,6 +19,9 @@ from .deps import auth, factory_of, require_staff, settings_of
 router = APIRouter()
 COUNT_KEYS = ('today', 'week', 'pending', 'failed')
 DAY = 86400
+PROBLEM_DAYS = 14
+PROBLEM_STATUSES = ('failed', 'non_document')
+WAITING = ('queued', 'needs_matching', 'restricted')
 SCANNER_STATES = {'ok': 'connected', 'not_configured': 'off', 'unreachable': 'error', 'error': 'error'}
 
 
@@ -71,7 +72,7 @@ def _card(card_id, label, status, counts, admin=False, extra_detail=''):
     return {'id': card_id, 'label': label, 'state': state, 'detail': detail,
             'last_success_at': status.get('last_success_at'),
             'last_error': PLAIN_ERROR if raw_error else None, 'technical': technical,
-            'counts': _standard(counts) | _standard(status.get('counts'))}
+            'counts': _standard(counts)}
 
 
 def _safe_status(fn, *args):
@@ -85,21 +86,42 @@ def _count(db, model, *conditions):
     return db.scalar(select(func.count()).select_from(model).where(*conditions))
 
 
+def _start_of_today(now):
+    from ..connectors.email import _israel_midnight
+    return _israel_midnight(now)
+
+
 def _arrivals(db, *conditions):
     now = time.time()
-    return {'today': _count(db, Document, Document.created_at >= now - DAY, *conditions),
+    return {'today': _count(db, Document, Document.created_at >= _start_of_today(now), *conditions),
             'week': _count(db, Document, Document.created_at >= now - 7 * DAY, *conditions)}
 
 
+def _open_problems(db, *conditions):
+    since = time.time() - PROBLEM_DAYS * DAY
+    return _count(db, Intake, Intake.status.in_(PROBLEM_STATUSES), Intake.acknowledged_at == 0,
+                  Intake.created_at >= since, *conditions)
+
+
+def channel_counts(db, channel):
+    """One meaning on every channel card (V16): `today`/`week` = documents that arrived through the
+    channel by any entry (manual upload or connected); `pending` = still waiting for staff, plus,
+    for WhatsApp, files not yet downloaded; `failed` = open problems (not acknowledged)."""
+    pending = _count(db, Document, Document.channel == channel, Document.status.in_(WAITING))
+    if channel == 'whatsapp':
+        pending += _count(db, Intake, Intake.source == 'whatsapp', Intake.status.in_(['awaiting_media', 'fetching']))
+        failed = _open_problems(db, Intake.source == 'whatsapp')
+    else:
+        failed = _open_problems(db, Intake.key.like('email:%'))
+    return _arrivals(db, Document.channel == channel) | {'pending': pending, 'failed': failed}
+
+
 def email_counts(db):
-    failed = _count(db, Intake, Intake.key.like('email:%'), Intake.status == 'failed')
-    return _arrivals(db, Document.channel == 'email') | {'failed': failed}
+    return channel_counts(db, 'email')
 
 
 def whatsapp_counts(db):
-    pending = _count(db, Intake, Intake.source == 'whatsapp', Intake.status.in_(['awaiting_media', 'fetching']))
-    failed = _count(db, Intake, Intake.source == 'whatsapp', Intake.status == 'failed')
-    return _arrivals(db, Document.channel == 'whatsapp') | {'pending': pending, 'failed': failed}
+    return channel_counts(db, 'whatsapp')
 
 
 def analysis_counts(db):

@@ -120,7 +120,7 @@ def test_email_failures_are_visible(office, mailbox):
     poll(app)
     problems = inbox(client)['problems']
     assert len(problems) == 1 and problems[0]['channel'] == 'email'
-    assert problems[0]['reason'] == 'non_document' and 'a.docx' in problems[0]['detail']
+    assert problems[0]['status'] == 'non_document' and 'a.docx' in problems[0]['detail']
 
 
 def test_an_attachment_the_scanner_rejects_is_reported_as_skipped(office, monkeypatch):
@@ -138,7 +138,7 @@ def test_an_attachment_the_scanner_rejects_is_reported_as_skipped(office, monkey
     assert [d['document']['filename'] for d in r.json()['documents']] == ['106-maya-2025.pdf']
     assert r.json()['skipped'] == [{'filename': 'provident-dana-2025.pdf', 'reason': 'malware',
                                     'detail': malware.INFECTED_MESSAGE}]
-    assert any(p['reason'] == 'failed' for p in inbox(client)['problems'])
+    assert any(p['status'] == 'failed' for p in inbox(client)['problems'])
 
 
 def test_an_unavailable_scanner_keeps_the_message_for_later(office, mailbox, monkeypatch):
@@ -216,4 +216,4 @@ def test_whatsapp_download_failures_are_visible(office):
     with meta.client() as http:
         wa_connector.fetch_pending(app.state.factory, app.state.settings, client=http)
     problems = inbox(client)['problems']
-    assert len(problems) == 1 and problems[0]['channel'] == 'whatsapp' and problems[0]['reason'] == 'failed'
+    assert len(problems) == 1 and problems[0]['channel'] == 'whatsapp' and problems[0]['status'] == 'failed'

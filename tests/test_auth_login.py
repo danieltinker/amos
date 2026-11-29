@@ -61,19 +61,52 @@ def test_unknown_user_costs_one_password_hash(staging_app, monkeypatch):
 
 
 def test_five_failures_lock_for_fifteen_minutes_then_expire(staging_app):
+    # Fix round 2 (V17): the lock is for this account from this address; it expires after 15 minutes.
     user_id = add_user(staging_app)
     client = make_client(staging_app)
     for _ in range(5):
         assert login(client, password='not-the-password-1').status_code == 401
     locked = login(client)
     assert locked.status_code == 423 and detail_code(locked) == 'locked'
-    user = get_user(staging_app, user_id)
-    assert 14 * 60 < user.locked_until - time.time() <= 15 * 60
+    assert get_user(staging_app, user_id).locked_until == 0          # the account itself is not locked
     with staging_app.state.factory() as db:
-        db.get(StaffUser, user_id).locked_until = time.time() - 1
+        events = db.scalars(select(AuthEvent).where(AuthEvent.kind == 'login_failure_pair')).all()
+        assert len(events) == 5
+        for event in events:
+            event.created_at = time.time() - 15 * 60 - 1
         db.commit()
     assert login(client).status_code == 200
     assert get_user(staging_app, user_id).failed_attempts == 0
+
+
+def test_a_locked_out_address_cannot_lock_the_user_out_elsewhere(staging_app, monkeypatch):
+    from app.api import auth as auth_api
+    add_user(staging_app)
+    address = {'value': '203.0.113.66'}
+    monkeypatch.setattr(auth_api, 'client_address', lambda request: address['value'])
+    attacker = make_client(staging_app)
+    for _ in range(8):
+        login(attacker, password='not-the-password-1')
+    assert login(attacker).status_code == 423
+    address['value'] = '198.51.100.7'
+    assert login(make_client(staging_app)).status_code == 200
+
+
+def test_many_failures_from_many_addresses_lock_the_account(staging_app, monkeypatch):
+    from app.api import auth as auth_api
+    user_id = add_user(staging_app)
+    counter = {'n': 0}
+
+    def rotating(request):
+        counter['n'] += 1
+        return f'203.0.113.{counter["n"] // 4}'
+
+    monkeypatch.setattr(auth_api, 'client_address', rotating)
+    monkeypatch.setattr(security, 'ADDRESS_LIMIT', 10_000)
+    for _ in range(security.ACCOUNT_LOCK_THRESHOLD):
+        login(make_client(staging_app), password='not-the-password-1')
+    assert get_user(staging_app, user_id).locked_until > time.time()
+    assert login(make_client(staging_app)).status_code == 423
 
 
 def test_unknown_user_names_lock_the_same_way(staging_app):

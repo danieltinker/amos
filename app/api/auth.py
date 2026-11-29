@@ -7,7 +7,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update, func
+from sqlalchemy import delete, select, update, func
 
 from ..db import AuthEvent, Challenge, Contact, StaffUser, audit, uid
 from ..security import digest, phone, issue_session, set_session_cookie, clear_session_cookie, staff_profile
@@ -174,39 +174,40 @@ def client_address(request: Request) -> str:
     return request.client.host if request.client else 'unknown'
 
 
-def _unknown_user_outcome(db, cfg, username, now) -> str:
-    """Unknown and inactive user names are counted like real accounts, so a lockout cannot be used
-    to tell who exists."""
-    key = security.keyed_digest(cfg, 'login-user', security.normalize_username(username))
-    failures = security.count_events(db, key, 'login_failure_user', now - security.LOCK_SECONDS)
-    if failures >= security.LOCK_THRESHOLD:
+PAIR_EVENT = 'login_failure_pair'
+
+
+def _login_outcome(db, cfg, user, payload, now, pair) -> str:
+    """Check the credentials. Exactly one password hash is computed on every path.
+
+    Unknown and inactive user names are counted like real accounts (per name and address), so a
+    lockout cannot be used to tell who exists."""
+    if security.count_events(db, pair, PAIR_EVENT, now - security.LOCK_SECONDS) >= security.PAIR_LOCK_THRESHOLD:
+        security.verify_password(payload.password, None)
         return 'locked'
-    db.add(AuthEvent(key_digest=key, kind='login_failure_user', created_at=now))
-    return 'unknown_user'
-
-
-def _login_outcome(db, cfg, user, payload, now) -> str:
-    """Check the credentials. Exactly one password hash is computed on every path."""
     if user is None or not user.active:
         security.verify_password(payload.password, user.password_hash if user else None)
-        outcome = _unknown_user_outcome(db, cfg, payload.username, now)
-        if outcome == 'unknown_user' and user is not None:
-            return 'inactive'
-        return outcome
+        db.add(AuthEvent(key_digest=pair, kind=PAIR_EVENT, created_at=now))
+        return 'inactive' if user is not None else 'unknown_user'
     if (user.locked_until or 0) > now:
         security.verify_password(payload.password, None)
         return 'locked'
     if not security.verify_password(payload.password, user.password_hash):
-        security.register_user_failure(db, user, now)
+        _count_failure(db, user, pair, now)
         return 'wrong_password'
     if not user.totp_enabled:
         return 'ok'
     if not payload.code:
         return 'mfa_required'
     if not security.use_totp_code(db, cfg, user, payload.code, now):
-        security.register_user_failure(db, user, now)
+        _count_failure(db, user, pair, now)
         return 'wrong_code'
     return 'ok'
+
+
+def _count_failure(db, user, pair, now):
+    db.add(AuthEvent(key_digest=pair, kind=PAIR_EVENT, created_at=now))
+    security.register_login_failure(db, user, now)
 
 
 def _record_login_failure(db, user, outcome, address_key, now):
@@ -230,7 +231,8 @@ def _complete_login(db, cfg, request, user, now):
 def staff_login(payload: StaffLoginRequest, request: Request, response: Response):
     cfg, factory = settings_of(request), factory_of(request)
     now = time.time()
-    address_key = security.keyed_digest(cfg, 'login-address', client_address(request))
+    address = client_address(request)
+    address_key = security.keyed_digest(cfg, 'login-address', address)
     with factory() as db:
         security.bootstrap_admin(db, cfg)
         security.prune_events(db, now)
@@ -240,13 +242,15 @@ def staff_login(payload: StaffLoginRequest, request: Request, response: Response
             db.commit()
             raise error(429, 'throttled', THROTTLED_MESSAGE)
         user = security.find_user(db, payload.username)
-        outcome = _login_outcome(db, cfg, user, payload, now)
+        pair = security.pair_key(cfg, payload.username, address)
+        outcome = _login_outcome(db, cfg, user, payload, now, pair)
         if outcome != 'ok':
             _record_login_failure(db, user, outcome, address_key, now)
             status, code, message = LOGIN_ERRORS[outcome]
             raise error(status, code, message)
         if security.needs_rehash(user.password_hash):
             user.password_hash = security.hash_password(payload.password)
+        db.execute(delete(AuthEvent).where(AuthEvent.key_digest == pair, AuthEvent.kind == PAIR_EVENT))
         _complete_login(db, cfg, request, user, now)
         token, csrf = issue_session(db, cfg, 'staff', user.id)
         set_session_cookie(response, cfg, token)

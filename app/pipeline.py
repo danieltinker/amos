@@ -9,11 +9,12 @@ from fastapi import HTTPException
 from . import analysis
 from . import malware
 from .analysis.types import LocalAnalysis, normalize
-from .contracts import ExtractedField, Proposal
+from .contracts import KINDS, ExtractedField, Proposal
 from .db import Document, Intake, Job, Requirement, Case, Grant, Packet, audit, uid
 from .filing import AUTO_OWNER_BASES, Facts, build_suggestion, find_slot, is_restricted, known_identifiers, resolve_owner, scope_for
 from .routing import Route, decide_route
 from .senders import resolve_sender
+from .explanations import explain
 from .storage import inspect, save_original, read_original
 
 def touch_case(db, case_id):
@@ -61,9 +62,15 @@ def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, ac
     mime, pages = inspect(data, settings)
     sha = save_original(data, settings)
     context={'case_id':case_id,'contact_id':contact_id,'sha256':sha}
-    # Scope deduplication to the authorized case; don't disclose other clients' files.
-    same = db.scalar(select(Document).where(Document.sha256==sha, Document.case_id==case_id,
-                    Document.contact_id==contact_id if case_id is None else True))
+    # Portal: deduplicate only within the authorised case, so a client learns nothing about other
+    # clients' files. Every other source is staff or a connector: the same bytes stored anywhere
+    # are a duplicate (V5), and staff are told where.
+    if source == 'portal':
+        same = db.scalar(select(Document).where(Document.sha256==sha, Document.case_id==case_id,
+                        Document.contact_id==contact_id if case_id is None else True))
+    else:
+        same = db.scalar(select(Document).where(Document.sha256==sha)
+                         .order_by(Document.requirement_id.is_(None), Document.created_at).limit(1))
     if not same and case_id is None and contact_id:
         allowed = select(Grant.case_id).where(Grant.contact_id==contact_id)
         matches = list(db.scalars(select(Document).where(Document.sha256==sha,Document.case_id.in_(allowed))))
@@ -97,12 +104,6 @@ def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, ac
 logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 180
-MSG_RESTRICTED = 'חומר רגיש או לא מזוהה: טיפול במשרד והעלאה דרך הפורטל'
-MSG_UNRECOGNISED = 'הקובץ נשמר. לא זיהינו את סוג המסמך; אפשר לשייך ידנית'
-MSG_SUGGESTION_ONLY = 'השולח אינו איש קשר מורשה; נדרש אישור המשרד לשיוך'
-MSG_MODEL_OWNER = 'בעל המסמך שהוצע אינו מופיע בטקסט המסמך; נדרש שיוך במשרד'
-MSG_SLOT_CHANGED = 'דרישה זו השתנתה; נדרשת בדיקה'
-MSG_FAILED = 'העיבוד נכשל; הקובץ נשמר לבדיקה ידנית'
 # Only an identifier labelled as a personal ID (ת.ז, מספר זהות) with a valid check digit may
 # suggest a new client: a bare 9-digit number (a policy or account number) must not.
 PERSON_CONTEXTS = ('person_id',)
@@ -115,6 +116,7 @@ class Outcome:
     provider: str = 'none'
     owner_basis: str = 'none'
     owner_blocked: bool = False
+    kind_blocked: bool = False      # the kind came only from the external model
     facts: Facts = field(default_factory=Facts)
     analysis: dict = field(default_factory=dict)
     route: Route = field(default_factory=lambda: Route(False, 'not_evaluated'))
@@ -136,7 +138,7 @@ def _claim(factory, now):
         for item in exhausted:
             item.status='failed';item.error='Retry budget exhausted; original retained.'
             original=db.get(Document,item.document_id)
-            original.status='needs_matching';original.explanation='ניסיונות העיבוד הסתיימו; נדרשת בדיקה ידנית'
+            original.status='needs_matching';explain(original,'retries_exhausted')
         if exhausted: db.commit()
         job = db.scalar(select(Job).where(eligible,Job.attempts<MAX_ATTEMPTS).limit(1))
         if not job: return None
@@ -182,7 +184,8 @@ def process_job(factory, settings, extractor, analyzer=None, external=None):
             job.status='failed'
             job.error='Processing failed; original retained. Review manually.'
             doc = db.get(Document,doc_id)
-            doc.status,doc.explanation='needs_matching',MSG_FAILED
+            doc.status='needs_matching'
+            explain(doc, 'processing_failed')
             doc.version += 1
             db.commit()
         return True
@@ -274,6 +277,9 @@ def _call_external(outcome, external, doc, data, local, owner, db, scope):
     outcome.analysis['external'] = {'called': True, 'ok': True}
     warnings = []
     kind = local.kind or result.kind
+    if not local.kind and result.kind:
+        # A kind only the model supplied never files automatically (it can be steered by the text).
+        outcome.kind_blocked = True
     if local.kind and result.kind != local.kind:
         warnings.append('external kind disagrees with local analysis; local kept')
     year = local.year or result.year
@@ -305,7 +311,7 @@ def _call_external(outcome, external, doc, data, local, owner, db, scope):
 
 
 def _apply(db, settings, doc, outcome: Outcome):
-    """Step 5: file automatically, or leave a suggestion. Sets status and explanation."""
+    """Step 5: file automatically, or leave a suggestion. Sets status, explanation and its code."""
     proposal = outcome.proposal
     scope = scope_for(db, doc)
     doc.proposal = proposal.model_dump() if proposal else {}
@@ -313,41 +319,129 @@ def _apply(db, settings, doc, outcome: Outcome):
     doc.suggestion = {}
     kind = proposal.kind if proposal else None
     restricted = is_restricted(doc, kind, settings)
+    hint = hinted_requirement(db, doc)
+    code = None
     filed = False
-    if proposal is None:
-        reason = MSG_UNRECOGNISED
+    if proposal is None and hint is None:
+        code = 'unrecognised'
     elif restricted:
-        reason = MSG_RESTRICTED
+        code = 'whatsapp_restricted'
+    elif hint is not None:
+        filed, code = _file_into_hint(db, doc, proposal, outcome.facts, hint)
     elif not scope.automatic:
-        reason = MSG_SUGGESTION_ONLY
+        code = 'sender_not_authorised'
     elif outcome.owner_blocked:
-        reason = MSG_MODEL_OWNER
+        code = 'model_owner'
+    elif outcome.kind_blocked:
+        code = 'model_kind'
     elif outcome.owner_basis not in AUTO_OWNER_BASES:
-        reason = 'לא זוהו בוודאות בעל המסמך או שנת המס'
+        code = None   # decided from the suggestion below (owner unknown / several / weak hint)
+    elif not proposal.year:
+        code = 'year_unknown'
     else:
-        filed, reason = _file_automatically(db, doc, proposal, scope)
+        filed, code = _file_automatically(db, doc, proposal, scope, outcome.facts)
     if filed:
         doc.status = 'review'
-        doc.assigned_by = 'auto'
+        doc.assigned_by = doc.assigned_by or 'auto'
         doc.explanation = ''
+        doc.explanation_code = ''
+        if doc.assigned_by == 'auto':
+            doc.analysis = {**doc.analysis, 'filed_reasons': filed_reasons(outcome.facts, proposal)}
     else:
         doc.status = 'restricted' if restricted else 'needs_matching'
-        doc.explanation = reason
         sender_clients = resolve_sender(db, doc.sender).client_ids if doc.sender else []
         doc.suggestion = build_suggestion(db, doc, outcome.facts, sender_clients)
+        explain(doc, code or _code_from_suggestion(doc.suggestion, outcome.facts))
     doc.version += 1
 
 
-def _file_automatically(db, doc, proposal, scope):
-    req, reason = find_slot(db, doc, proposal, scope.case_ids)
-    if not req:
-        return False, reason
+def filed_reasons(facts, proposal) -> list[str]:
+    """Why the document was filed automatically, kept after filing (V6)."""
+    reasons = []
+    if proposal.owner_identifier:
+        reasons.append(f'ת״ז {proposal.owner_identifier} מופיעה במסמך')
+    if proposal.kind:
+        reasons.append(f'זוהה כ{KINDS.get(proposal.kind, proposal.kind)}')
+    if proposal.year:
+        reasons.append(f'שנת המס {proposal.year} מופיעה במסמך')
+    if proposal.issuer:
+        reasons.append(f'המנפיק: {proposal.issuer}')
+    return reasons
+
+
+def _code_from_suggestion(suggestion, facts) -> str:
+    """The true reason when nobody could be named with certainty."""
+    action = (suggestion or {}).get('action')
+    if suggestion.get('identity_conflict'):
+        return 'identity_conflict'
+    if action == 'choose_client':
+        return 'several_candidates' if len(suggestion.get('candidates') or []) > 1 else 'weak_hint'
+    if action == 'new_client':
+        return 'owner_unknown'
+    if action == 'add_requirement':
+        return 'other_issuer' if suggestion.get('other_issuer') else 'not_on_list'
+    if action == 'open_case':
+        return 'no_case'
+    if action == 'slot_taken':
+        return 'slot_taken'
+    if action == 'assign':
+        if not facts.year:
+            return 'year_unknown'
+        return 'several_lines' if suggestion.get('several_lines') else 'pages_unreadable'
+    return 'owner_unknown'
+
+
+def hinted_requirement(db, doc):
+    """The requirement line staff chose when uploading (V14), if it still exists in an open case."""
+    requirement_id = (doc.meta or {}).get('hint_requirement_id')
+    if not requirement_id:
+        return None
+    req = db.get(Requirement, requirement_id)
+    if req is None:
+        return None
+    case = db.get(Case, req.case_id)
+    return req if case and not case.closed else None
+
+
+def _file_into_hint(db, doc, proposal, facts, req):
+    """Staff chose this line at upload. After the identity check, it is preferred."""
+    people = person_identifiers(doc.analysis)
+    if people and req.owner_identifier not in people:
+        return False, 'identity_conflict'
+    if proposal is not None and proposal.kind and proposal.kind != req.kind:
+        return False, 'not_on_list'
+    if req.status == 'not_required':
+        return False, 'not_on_list'
+    if req.document_id and req.document_id != doc.id:
+        return False, 'slot_taken'
+    if not _take_line(db, doc, req):
+        return False, 'line_changed'
+    doc.assigned_by = (doc.meta or {}).get('hint_by') or 'auto'
+    return True, ''
+
+
+def person_identifiers(analysis) -> list[str]:
+    """Personal ID numbers the document itself contains (from the stored analysis summary)."""
+    hits = (analysis or {}).get('identifiers') or []
+    return list(dict.fromkeys(h['value'] for h in hits if h.get('context') == 'person_id' and h.get('value')))
+
+
+def _take_line(db, doc, req) -> bool:
     # Compare-and-set prevents two concurrent documents taking the same slot.
     updated = db.execute(update(Requirement).where(Requirement.id==req.id,
         Requirement.version==req.version,Requirement.document_id.is_(None))
         .values(document_id=doc.id,status='received',version=Requirement.version+1))
     if not updated.rowcount:
-        return False, MSG_SLOT_CHANGED
+        return False
     doc.case_id, doc.requirement_id = req.case_id, req.id
     touch_case(db, req.case_id)
+    return True
+
+
+def _file_automatically(db, doc, proposal, scope, facts):
+    req, code = find_slot(db, doc, proposal, scope.case_ids, facts.text)
+    if not req:
+        return False, code
+    if not _take_line(db, doc, req):
+        return False, 'line_changed'
     return True, ''

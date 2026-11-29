@@ -81,7 +81,9 @@ REASONS = {
     'store_failed': 'שמירת הקובץ נכשלה: יש לפתוח את ההודעה ולהוסיף את הקובץ ידנית',
     'malware': 'הקובץ נחסם בסריקת הווירוסים ולא נשמר: יש לבקש מהשולח עותק נקי',
 }
-FAILED_REASONS = frozenset({'invalid_file', 'store_failed', 'malware'})
+FAILED_REASONS = frozenset({'invalid_file', 'store_failed', 'malware', 'corrupt_pdf', 'encrypted_pdf',
+                            'active_content', 'too_many_pages', 'too_many_pixels', 'unsupported_type',
+                            'empty', 'too_large'})
 # Skipped for a reason staff do not need to act on: never shown as a problem.
 QUIET_REASONS = frozenset({'inline_image', 'signature'})
 
@@ -590,6 +592,10 @@ def _store_attachment(db, settings, ctx: _Context, index: int, attachment):
             raise ScannerUnavailable() from exc
         if exc.detail in (malware.INFECTED_MESSAGE, malware.UNSCANNABLE_MESSAGE):
             return {'filename': filename, 'reason': 'malware', 'detail': exc.detail, 'key': key}
+        if isinstance(exc.detail, dict):
+            # storage.inspect names the cause (V13): keep its code and words.
+            return {'filename': filename, 'reason': exc.detail.get('code') or 'invalid_file',
+                    'detail': exc.detail.get('message') or REASONS['invalid_file'], 'key': key}
         detail = exc.detail if isinstance(exc.detail, str) else REASONS['invalid_file']
         return {'filename': filename, 'reason': 'invalid_file', 'detail': detail, 'key': key}
     except IntegrityError:

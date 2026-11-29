@@ -180,6 +180,18 @@ def documents() -> list[Doc]:
             {'kind': '106', 'year': 2025, 'identifiers': [maya_id, '945000012'],
              'issuer': 'אור ים דוגמה בע"מ', 'declared_pages': 2},
             variants=['scan-jpeg']),
+        # The seeded demo case expects its 106 from EMPLOYER-A (app/seed.py): this one files
+        # automatically in the seeded test environment.
+        Doc('106-maya-2025-employer-a', [
+            ['טופס 106 — ריכוז נתוני שכר ומס לשנת המס 2025',
+             'שם המעסיק: EMPLOYER-A סניף ירושלים',
+             'מספר תיק ניכויים: 945000046',
+             f'שם העובד: {maya_name}',
+             f'מספר זהות: {maya_id}',
+             'חודשי עבודה: 12',
+             'עמוד 1 מתוך 1']],
+            {'kind': '106', 'year': 2025, 'identifiers': [maya_id, '945000046'],
+             'issuer': 'EMPLOYER-A סניף ירושלים', 'declared_pages': 1}),
         Doc('106-noam-2025-visual', [
             ['טופס 106 לשנת המס 2025',
              'שם המעסיק: מאפיית השכונה דוגמה',

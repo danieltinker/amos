@@ -1,5 +1,6 @@
 """Liveness, readiness, public configuration and the document catalog (spec §4, §7)."""
 import os
+import shutil
 import time
 
 from fastapi import APIRouter, Request
@@ -76,6 +77,13 @@ def _check_storage(cfg):
     return {'ok': True}
 
 
+def _check_disk(cfg):
+    """Free space where originals and the database files are written (V17)."""
+    usage = shutil.disk_usage(cfg.data_dir)
+    free_mb = usage.free // (1024 * 1024)
+    return {'ok': free_mb >= cfg.min_free_mb, 'free_mb': free_mb, 'min_mb': cfg.min_free_mb}
+
+
 def _check_worker(db):
     row = db.get(ConnectorState, HEARTBEAT_KEY)
     if not row:
@@ -97,6 +105,7 @@ def ready(request: Request):
     with factory_of(request)() as db:
         checks = {'database': _guarded(_check_database, db),
                   'storage': _guarded(_check_storage, cfg),
+                  'disk': _guarded(_check_disk, cfg),
                   'worker': _guarded(_check_worker, db)}
         try:
             depth = db.scalar(select(func.count()).select_from(Job).where(Job.status.in_(['pending', 'processing'])))
