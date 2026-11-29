@@ -609,7 +609,7 @@ function SlotChoice({ existing, kind, value, onChange }: { existing: NonNullable
       </label>
       <label className="check check--boxed">
         <input type="radio" name="slot" checked={value === 'new'} onChange={() => onChange('new')} />
-        <span><b>מסמך נוסף</b> — למשל מ{who} נוסף. תיווסף שורה חדשה ברשימה.</span>
+        <span><b>מסמך נוסף</b> — למשל חשבון נוסף, או מ{who} אחר. תיווסף שורה חדשה ברשימה.</span>
       </label>
       <label className="check check--boxed">
         <input type="radio" name="slot" checked={value === 'copy'} onChange={() => onChange('copy')} />
@@ -666,7 +666,7 @@ function FiledView({ detail, onDone, onMove }: { detail: DocumentDetail; onDone:
   const notify = useToast();
   const [fields, setFields] = useState<ExtractedField[]>(() => fieldsOf(detail));
   const [checked, setChecked] = useState(false);
-  const [mode, setMode] = useState<'idle' | 'completion' | 'override' | 'unassign'>('idle');
+  const [mode, setMode] = useState<'idle' | 'completion' | 'completion-confirm' | 'override' | 'unassign'>('idle');
   const [identityConflict, setIdentityConflict] = useState(false);
   const { busy, error, setError, run } = useAction();
   const clientName = detail.client ? shortName(detail.client.name) : 'הלקוח';
@@ -693,6 +693,11 @@ function FiledView({ detail, onDone, onMove }: { detail: DocumentDetail; onDone:
       }
     }
   }
+
+  const otherPeople = (detail.identity_warning?.identifiers ?? [])
+    .map(item => (item.client ? shortName(item.client.name) : `ת״ז ${item.value}`))
+    .filter((name, index, all) => all.indexOf(name) === index)
+    .join(', ');
 
   async function requestCompletion(reason: string) {
     const done = await run(() =>
@@ -732,6 +737,19 @@ function FiledView({ detail, onDone, onMove }: { detail: DocumentDetail; onDone:
           busy={busy}
         />
       )}
+      {mode === 'completion-confirm' && (
+        <div className="inline-reason" role="alertdialog" aria-labelledby="completion-other-id">
+          <Notice kind="warn">
+            <span id="completion-other-id">
+              המסמך שויך למרות ת״ז של אדם אחר{otherPeople ? ` (${otherPeople})` : ''}. הבקשה תוצג ל{clientName} בפורטל, ו{clientName} יתבקש להשלים מסמך שלא על שמו.
+            </span>
+          </Notice>
+          <div className="row">
+            <Button variant="secondary" onClick={() => setMode('completion')}>{`בכל זאת לבקש מ${clientName}`}</Button>
+            <Button variant="quiet" onClick={() => setMode('idle')}>ביטול</Button>
+          </div>
+        </div>
+      )}
       {mode === 'completion' && (
         <InlineReason
           label="מה חסר? (הלקוח יראה את זה)"
@@ -747,7 +765,7 @@ function FiledView({ detail, onDone, onMove }: { detail: DocumentDetail; onDone:
         <div className="facts-actions">
           <Button large icon="check" onClick={() => run(() => approve())} disabled={!checked} busy={busy}>אישור סופי</Button>
           <div className="row">
-            <Button variant="quiet" onClick={() => setMode('completion')}>בקשת השלמה מהלקוח</Button>
+            <Button variant="quiet" onClick={() => setMode(detail.identity_warning ? 'completion-confirm' : 'completion')}>בקשת השלמה מהלקוח</Button>
             <Button variant="quiet" onClick={onMove}>העברה ללקוח אחר</Button>
             <Button variant="quiet" onClick={() => setMode('unassign')}>ביטול שיוך</Button>
             <ReanalyzeButton detail={detail} onDone={onDone} />

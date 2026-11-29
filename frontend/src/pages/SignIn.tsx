@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { ApiError, session, setCsrf } from '../api';
+import { ApiError, session, setCsrf, setErrorAudience } from '../api';
 import { Brand } from '../components/Brand';
 import { Button } from '../components/Button';
 import { TextField } from '../components/Field';
@@ -19,6 +19,7 @@ function initialMode(config: AppConfig): Mode {
 
 export function SignIn({ config, onSignedIn }: { config: AppConfig; onSignedIn: () => Promise<void> }) {
   const [mode, setMode] = useState<Mode>(() => initialMode(config));
+  setErrorAudience(mode === 'staff' ? 'staff' : 'client');
   const showTabs = config.portal_enabled;
   return (
     <main className="signin">
