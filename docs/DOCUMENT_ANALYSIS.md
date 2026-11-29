@@ -145,7 +145,9 @@ ambiguous: staff decide.
   number starting with 0 right after a phone label (`טלפון`, `טל'`, `נייד`, `פקס`) is dropped as a
   phone number. The Israeli check digit is computed into `checksum_valid`; a token is **never**
   dropped for failing it (the seeded synthetic ids fail on purpose).
-- **Issuer.** Only after a label: `שם המעסיק`, `שם הקופה`, `שם הקרן`, `(שם) החברה המנהלת`,
+- **Issuer.** (The pipeline accepts a requirement's issuer when it equals this value after
+  normalisation, or when the requirement's issuer text appears in the document's own text; see
+  [AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6.) Only after a label: `שם המעסיק`, `שם הקופה`, `שם הקרן`, `(שם) החברה המנהלת`,
   `שם הבנק`, `שם המשלם`, `שם המבטח`, `חברת הביטוח`, `שם המנפיק`, `שם העוסק`, `שם הרשות`, `Issuer:`,
   `Employer:`, and `המעסיק:` / `הבנק:` / `המשלם:` / `המבטח:` with a colon. The value runs to the end of
   the line, a column gap, the next label or a long number. The English fixtures' placeholder
@@ -181,7 +183,7 @@ exceeds the time limit are all tested.
 ## Measured results on the synthetic set
 
 Machine: 2 vCPU Linux container, tesseract 5.3.4 with the stock `heb` model (the 0.9 MB "fast"
-model), pypdfium2 5.15.2. `fixtures/he/` holds 23 files, `expected.json` lists what each must yield.
+model), pypdfium2 5.15.2. `fixtures/he/` held 23 files when this was measured; a 24th, `106-maya-2025-employer-a.pdf` (a text PDF for the seeded `EMPLOYER-A` line), was added in fix round 2 and passes `tests/test_analysis_samples.py` with the others; its timing was not measured separately. `expected.json` lists what each must yield.
 
 | Group | Files | Kind right | Year right | Expected IDs found | Time per file |
 | --- | --- | --- | --- | --- | --- |
@@ -236,8 +238,11 @@ fax copies, multi-column layouts and wording these rules have never seen.
   `unknown`. Only the pipeline's intersection with the client list gives them meaning. The pipeline suggests
   `new_client` only for an identifier in `person_id` context with a valid check digit
   (`pipeline.PERSON_CONTEXTS`), so a bare policy or account number never proposes a new client.
-- **Mixed-direction lines** that start with Latin inside a Hebrew document can come out with the
-  Hebrew and Latin parts swapped when the Hebrew has fewer letters than the Latin.
+- **Mixed-direction lines** that start with Latin inside a Hebrew document used to come out with the
+  Hebrew and Latin parts swapped when the Hebrew had fewer letters than the Latin. Since fix round 2,
+  a line with Latin on the left edge and Hebrew on the right follows the page's majority direction
+  (`bidi.page_direction`; test `test_a_mixed_line_follows_the_page_direction` in `tests/test_integration_round2.py`). Lines
+  whose edges agree are unchanged; untested on real layouts.
 - **OCR model.** The stock `heb` model is the fast one. `tessdata_best` may read small print better
   at a cost in speed; untested.
 

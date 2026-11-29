@@ -147,8 +147,10 @@ curl -fsS https://tik-staging.example.invalid/api/ready
 ```
 
 `/api/health` only says the web process answers. `/api/ready` checks the database, that migrations
-are at the latest version, that originals can be written, and the worker's heartbeat; it answers
-HTTP 503 with the failing part named when something is wrong. Then open
+are at the latest version, that originals can be written, that the data disk has at least
+`TIK_MIN_FREE_MB` free (default 1024 MiB; the `disk` part shows `free_mb`), and the worker's
+heartbeat; it answers HTTP 503 with the failing part named when something is wrong. Point your
+uptime monitor at it: a full disk then shows up before uploads start failing. Then open
 `https://tik-staging.example.invalid` in a browser, sign in as the administrator (a bootstrap admin is asked to change
 the password first) and, ideally, set up the authenticator app under "my account".
 
@@ -159,6 +161,31 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://tik-staging.example.inv
 curl -s -o /dev/null -w '%{http_code}\n' https://tik-staging.example.invalid/docs
 curl -s -o /dev/null -w '%{http_code}\n' https://tik-staging.example.invalid/openapi.json
 ```
+
+### 3.7 During the trial: let only the office in
+
+The sign-in page is reachable from the whole internet. Lockouts are per account **and** network
+address (section 3.8), so a stranger cannot lock staff out, but while the system is on trial it is
+simpler to let only the office reach it. `deploy/Caddyfile` contains two commented blocks; uncomment
+**one** of them and restart Caddy (`tik restart caddy`):
+
+- **(a) An address allow-list**: put the office's public IP addresses (and any home addresses staff
+  use) after `not remote_ip`. Everyone else gets 403.
+- **(b) A shared trial password** in front of the whole site, user name `office`. Create the hash
+  with `tik exec caddy caddy hash-password` and paste it in place of the placeholder.
+
+Both blocks leave `/api/whatsapp/webhook` open, because Meta must reach it. Neither was run in this
+build environment (Caddy was not run at all, section 14). Whether to use one, and which, is the
+office's decision.
+
+### 3.8 Sign-in lockout
+
+Five wrong sign-ins for one user name from one network address lock that address out of that account
+for 15 minutes (`423`); the same person can still sign in from another address, and other users are
+unaffected. 50 failures from all addresses together lock the account itself. 20 failures from one
+address within 15 minutes, for any user names, block that address for the rest of the window. An
+administrator clears a lock by resetting the password (or `tik exec app python -m app.manage
+reset-password --username NAME`). Details: [STAFF_ACCESS.md](STAFF_ACCESS.md).
 
 ## 4. How the pieces fit
 
@@ -243,7 +270,11 @@ to Anthropic, so it is behind a gate that is checked **before** anything is sent
    is no default model; choose one deliberately).
 3. The document's channel is listed in `TIK_EXTERNAL_CHANNELS` (empty by default = nothing goes out).
 4. The local check allows it: ID cards never go out; unrecognised or restricted WhatsApp documents
-   never go out.
+   never go out; and a document the local reader could not classify at all never goes out unless
+   `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes` (default `no`; such a file could be, for example, an ID card
+   photo that was not recognised).
+
+A document type found only by the external reader is never filed automatically; staff file it.
 
 If any condition is not met, nothing is sent and the document is handled locally. Treat the API key
 like a password.
@@ -275,8 +306,16 @@ sudo mkdir -p /srv/tik-backups && sudo chown "$USER" /srv/tik-backups
 /srv/tik/deploy/backup-staging.sh /srv/tik-backups
 ```
 
-The script writes `tik-<date>.tar` (readable only by you) and deletes its own files older than 14
-days (`KEEP_DAYS=30 ...` to change). Run it every night from cron (`crontab -e`):
+The script streams the backup straight from the app container into `tik-<date>.tar.partial` in the
+destination folder and renames it to `tik-<date>.tar` (readable only by you) when it is complete; a
+failed run leaves no `.tar` behind and prints `backup FAILED`. Only the database dump is staged inside
+the container, so the server never needs room for two copies of the originals. It deletes its own
+files older than 14 days (`KEEP_DAYS=30 ...` to change).
+
+**Space.** Each backup is a full copy of every original plus the database. Fourteen of them on the
+same disk need about fourteen times the size of the originals. Watch `/api/ready` (its `disk` part)
+and the size of `/srv/tik-backups`; lower `KEEP_DAYS` or move old files off the server before the
+disk fills. Run it every night from cron (`crontab -e`):
 
 ```
 17 2 * * * /srv/tik/deploy/backup-staging.sh /srv/tik-backups >> /srv/tik-backups/backup.log 2>&1
@@ -361,7 +400,8 @@ tik logs -f app worker         # follow the application
 tik logs caddy                 # web requests (JSON)
 ```
 
-Logs rotate automatically (5 files of 20 MB per container).
+Logs rotate automatically (5 files of 20 MB per container). Check `/api/ready` and `df -h` weekly
+as well: the data volume, the database and `/srv/tik-backups` grow with every document.
 
 Never put any of the following into a log, a support ticket, a chat or a screenshot, and if you see
 one in a log, treat it as a security incident (rotate the secret, tell the office):
@@ -414,7 +454,9 @@ Tick every line, and keep the list with the date and your name.
 - [ ] The sign-in page shows no test buttons and no codes; the slim "סביבת ניסיון" strip is shown.
 - [ ] Every staff member has their own account; no shared accounts; the bootstrap password is gone
       from `.env.staging`. `TIK_REQUIRE_MFA=1` once everyone has an authenticator app.
-- [ ] `/api/ready` returns 200.
+- [ ] `/api/ready` returns 200, including the `disk` check, and is watched by an uptime monitor.
+- [ ] The office has decided whether the site is restricted to office addresses or a trial password
+      during the trial (section 3.7), and that decision is applied.
 - [ ] The server firewall allows only 22 (administrators), 80 and 443. SSH uses keys, not passwords.
       Automatic security updates are on for the operating system.
 - [ ] Nightly backups run, are copied off the server encrypted, and one restore drill (9.2) passed.
@@ -434,15 +476,17 @@ internet access to most hosts. Be precise about what that means:
 | --- | --- |
 | Full test suite on SQLite | **Verified** (`pytest`). |
 | Full test suite on a real PostgreSQL (one fresh database per test) | **Verified** with PostgreSQL **16.2** from the `pgserver` wheel (`TIK_TEST_POSTGRES=1`). Not run on 17, which the stack and CI use. |
-| `scripts/backup.py` backup + restore, hash checks, refusal to overwrite, tamper detection | **Verified** against that PostgreSQL 16 with its `pg_dump`/`pg_restore`. |
+| `scripts/backup.py` backup + restore, hash checks, refusal to overwrite, tamper detection, streamed backup (`backup -`) | **Verified** against that PostgreSQL 16 with its `pg_dump`/`pg_restore` (`tests/test_backup_postgres.py`, `tests/test_integration_round2.py`). `deploy/backup-staging.sh` itself was not run (it needs the compose stack). |
+| `/api/ready` free-space check, per-address lockout, one HSTS value | **Verified** in the tests (`test_integration_round2.py`, `test_auth_login.py`). |
 | `app/malware.py` protocol handling (clean, infected, unreachable, size limit, timeout) | **Verified** against a fake clamd in the tests. **Not verified** against a real ClamAV. |
 | `compose.staging.yaml` and `compose.yaml` syntax and variable substitution | **Verified** with `docker compose config` and a throwaway env file. |
 | `deploy/*.sh` | **Verified** with `sh -n` and `shellcheck` 0.11.0 (deployment package); the entrypoint's refusal of an unset `TIK_ENV` was run. |
 | Building the image (`docker build`), starting any container | **Not executed** (no Docker daemon). Package names (`tesseract-ocr-heb`, `tesseract-ocr-osd`, `postgresql-client-17` on Debian trixie) are from documentation, not from a build. CI builds both images. |
-| Caddy configuration, certificate issuance, headers, log filtering | **Not executed**. Syntax checked against the Caddy documentation only. |
+| Caddy configuration, certificate issuance, headers, log filtering, the commented trial allow-list and basic-auth blocks | **Not executed**. Syntax checked against the Caddy documentation only. |
 | Migrations (`app.manage migrate`), `create-admin`, `list-users`, `app.worker`, `/api/ready`, `TIK_ENV=staging` behaviour, `scripts/backup.py` round trip | **Executed after integration, outside containers**: the staging rehearsal ran these commands directly on the build machine against PostgreSQL 16.2 ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4). Not executed inside the image. |
 | Read-only container filesystem, dropped capabilities, private networks in practice | **Not executed**. If a component needs to write somewhere unexpected, its log will say "Read-only file system". |
 | Real mailbox, real WhatsApp number, real Claude API | **Not executed**, by design. |
+| Copying backups off the server | **Not provided**: the script keeps them on the same host; copying them elsewhere, encrypted, is the operator's job (section 9.1). |
 | A managed platform or Supabase | **Not executed**; section 12 is guidance. |
 
 The first real deployment is therefore also the first full test of this recipe: do it with synthetic

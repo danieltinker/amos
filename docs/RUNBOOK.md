@@ -33,8 +33,8 @@ The test environment shows the client's sign-in code on screen. No SMS or email 
 
 1. Sign in as a test employee. The home screen is **דואר נכנס** (inbox) with three tabs: **מחכים לך**, **לבדיקה ואישור**, **טופלו**.
 2. **הוספת מסמכים** → **במייל** → choose `fixtures/he/provident-dana-2025.pdf` and `fixtures/he/106-unknown-person-2025.pdf`. Each line goes from saved to "reading" to its result: the provident certificate is filed to Dana's 2025 case (**לבדיקה ואישור**); the unknown ID gets a "new client" suggestion in **מחכים לך**.
-3. Add `fixtures/he/106-maya-2025.pdf`. It lands in **מחכים לך** with "add to the list and file": the seeded 106 requirement expects the English fixtures' issuer `EMPLOYER-A`, and the suggestion names both issuers ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6). One click files it.
-4. Open a filed document: the original beside "מה זיהינו" with the reasons. Tick the completeness box and approve. Received and approved are counted separately.
+3. Add `fixtures/he/106-maya-2025-employer-a.pdf`: it is filed automatically to Maya's 2025 106 line, which expects employer `EMPLOYER-A`. Then add `fixtures/he/106-maya-2025.pdf` (another employer): it waits in **מחכים לך**, because the list has a 106 from another issuer; staff choose the existing line or add a line for the second employer ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6, issuer rule).
+4. Open a filed document: the original beside "מה זיהינו" with the reasons. Tick the completeness box and approve. Received and approved are counted separately. Known defect at `cc4fb7c`: approving the `employer-a` sample is refused as contradicting the line (the approval check compares the issuer exactly, filing does not) until a reason is given ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4).
 5. Mark the flyer `fixtures/he/irrelevant-flyer.pdf` as not relevant (**לא רלוונטי**), then undo it from the message, or restore it from **טופלו**.
 6. **הוספת מסמכים** → **במייל** → `fixtures/email/several-with-unsupported.eml`: two attachments are stored, the Word file is skipped with a Hebrew reason.
 7. **הגדרות וכלים** → test tools: send a WhatsApp test message. A 106 or an unrecognised file arrives **restricted** and is never filed automatically.
@@ -48,8 +48,8 @@ Successful reading of these samples proves the code paths, not accuracy on real 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
-.venv/bin/python -m pytest -q                       # SQLite: 824 passed, 6 skipped
-TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: 828 passed, 2 skipped
+.venv/bin/python -m pytest -q                       # SQLite: 897 passed, 7 skipped (at cc4fb7c)
+TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: 902 passed, 2 skipped (at cc4fb7c)
 npm ci
 npm run typecheck
 npm run build
@@ -63,7 +63,7 @@ Fixtures: `fixtures/*.pdf` are hash-pinned in `fixtures/manifest.json` (do not r
 
 ## 3. Staging rehearsal without containers
 
-This runs what the container entrypoint runs, directly on a machine, against a local PostgreSQL. It is how 0.2.0 was rehearsed ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4); the documentation pass repeated steps 1–9 on 29 November 2026 (pgserver PostgreSQL 16.2, port 8183) with the same results: revision `0004`, 503 then 200 from `/api/ready`, `Secure` cookie and HSTS, 404 for the test routes, a Hebrew 106 → `add_requirement`, an unknown ID → `new_client`, the flyer unrecognised, `backup verified` with 3 files, `restore verified`, a second restore refused, and clean logs. Use synthetic data only.
+This runs what the container entrypoint runs, directly on a machine, against a local PostgreSQL. It is how 0.2.0 was rehearsed ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4); the documentation pass repeated it on the final commit `cc4fb7c` (port 8184; results in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4, including a streamed backup), and before that on `c8931b3` (pgserver PostgreSQL 16.2, port 8183) with these results: revision `0004`, 503 then 200 from `/api/ready`, `Secure` cookie and HSTS, 404 for the test routes, a Hebrew 106 → `add_requirement`, an unknown ID → `new_client`, the flyer unrecognised, `backup verified` with 3 files, `restore verified`, a second restore refused, and clean logs. Use synthetic data only.
 
 1. A PostgreSQL with two empty databases, `tik` and `tik_restore` (for example from `pgserver`, or any local server).
 2. Settings (a throwaway secret; never reuse it):
@@ -81,7 +81,7 @@ This runs what the container entrypoint runs, directly on a machine, against a l
 3. Schema and first admin:
 
    ```bash
-   .venv/bin/python -m app.manage migrate          # Database schema at revision 0004 (head 0004).
+   .venv/bin/python -m app.manage migrate          # Database schema at revision 0005 (head 0005).
    printf '%s\n' "$ADMIN_PASSWORD" | .venv/bin/python -m app.manage create-admin --username admin.one --display-name "Admin One"
    .venv/bin/python -m app.manage list-users
    ```
@@ -107,7 +107,7 @@ This runs what the container entrypoint runs, directly on a machine, against a l
        --data-dir /tmp/tik-rehearsal/restored
    ```
 
-   Backup prints `backup verified: database + N original files (revision 0004)` and writes a mode-600 tar. Restore prints `restore verified: …`; a second restore into the same database is refused with exit 1.
+   Backup prints `backup verified: database + N original files (revision …)` and writes a mode-600 tar. `backup -` streams the tar to standard output instead (`--work-dir` holds only the database dump); this is what `deploy/backup-staging.sh` uses. Restore prints `restore verified: …`; a second restore into the same database is refused with exit 1.
 9. Stop uvicorn and the worker (the worker logs `Worker stopped` on SIGTERM) and PostgreSQL. Check the logs contain no traceback, password or secret.
 
 A rehearsal with `TIK_ALLOW_SQLITE=1` and a SQLite `DATABASE_URL` also starts, for a quick UI check; staging refuses SQLite otherwise.
@@ -128,6 +128,7 @@ All application settings are read in `app/config.py`; blank values count as unse
 | `TIK_SEED` | test `1`, staging `0` | Synthetic demo clients |
 | `TIK_SESSION_SECONDS` | `3600` | Session lifetime |
 | `TIK_MAX_UPLOAD_MB` | `20` | Largest single file (MiB). PDFs are limited to 50 pages (not a setting) |
+| `TIK_MIN_FREE_MB` | `1024` | `/api/ready` answers 503 when the data directory has less free space (MiB) |
 | `TIK_PORTAL_ENABLED` | test `1`; staging `1` only with SMTP | Explicit `1` in staging without SMTP refuses to start |
 | `TIK_REQUIRE_MFA` | `0` | `1` forces every staff user to enrol an authenticator |
 | `TIK_BOOTSTRAP_ADMIN_USERNAME`, `TIK_BOOTSTRAP_ADMIN_PASSWORD` | empty | Create one admin when no staff user exists; that admin must change the password |
@@ -139,6 +140,7 @@ All application settings are read in `app/config.py`; blank values count as unse
 | `TIK_CLAUDE_MODEL` | empty | No default model |
 | `TIK_PROVIDER_PRIVACY_APPROVED` | empty | Must be `yes` for any external call |
 | `TIK_EXTERNAL_CHANNELS` | empty | Comma list from `portal,paper,email,whatsapp`; empty means nothing goes out |
+| `TIK_EXTERNAL_ALLOW_UNCLASSIFIED` | `no` | `yes` or `no` (anything else refuses to start). With `no`, a document the local analyzer could not classify never goes out (gate rule 5) |
 | `TIK_WHATSAPP_RESTRICTED_KINDS` | `106,867,id` | WhatsApp kinds that are never filed automatically or sent out |
 | `TIK_IMAP_HOST`, `TIK_IMAP_USER`, `TIK_IMAP_PASSWORD` | empty | All three switch the email connector on |
 | `TIK_IMAP_PORT` | `993` | IMAP over TLS only |
@@ -150,7 +152,7 @@ All application settings are read in `app/config.py`; blank values count as unse
 | `WHATSAPP_VERIFY_TOKEN` | empty | Handshake only |
 | `WHATSAPP_ACCESS_TOKEN` | empty | With `WHATSAPP_GRAPH_VERSION`, switches media downloads on |
 | `WHATSAPP_PHONE_NUMBER_ID` | empty | When set, events for other numbers are ignored |
-| `WHATSAPP_GRAPH_VERSION` | empty, **no default** | Required for downloads; `vNN.N` from the Meta app |
+| `WHATSAPP_GRAPH_VERSION` | empty, **no default** | `vNN.N` from the Meta app. Until it is set, files sent to the number are not downloaded: they wait, and the WhatsApp card shows the connection is not complete |
 | `WHATSAPP_GRAPH_BASE` | `https://graph.facebook.com` | |
 | `WHATSAPP_MEDIA_HOSTS` | `lookaside.fbsbx.com` | Comma list; exact host or dot-suffix |
 | `TIK_SMTP_HOST`, `TIK_SMTP_FROM` | empty | Both needed for portal codes by email outside `test` |
@@ -179,13 +181,13 @@ Size limits: a request body may be at most `max(TIK_MAX_UPLOAD_MB, TIK_EMAIL_MAX
 
 | Command | What it does |
 | --- | --- |
-| `python -m app.manage migrate` | Applies migrations to the head (`0004`), stamping a 0.1.0 database first; creates the bootstrap admin when configured. Idempotent. The web app also migrates at startup; the worker never does |
+| `python -m app.manage migrate` | Applies migrations to the head (`0005`), stamping a 0.1.0 database first; creates the bootstrap admin when configured. Idempotent. The web app also migrates at startup; the worker never does |
 | `python -m app.manage seed-demo` | Adds the synthetic demo clients to an empty database |
 | `python -m app.manage create-admin --username NAME [--display-name TEXT]` | Creates an admin; the password is prompted twice on a terminal or read from the first line of stdin. There is no `--password` option. Does not force a password change |
 | `python -m app.manage reset-password --username NAME [--reset-mfa]` | Sets a new password (the user must change it at sign-in), ends sessions, clears lockout; optionally removes the authenticator |
 | `python -m app.manage list-users` | Lists staff users |
 | `python -m app.worker` | The background worker: jobs, email poll, WhatsApp media, heartbeat. Waits for the schema head, never migrates; stops cleanly on SIGTERM |
-| `python scripts/backup.py backup FILE` / `restore FILE` | PostgreSQL plus originals, with hashes; `--database-url`, `--data-dir` (default from the environment), `--pg-bin`. Restore refuses a non-empty database or directory |
+| `python scripts/backup.py backup FILE` / `backup -` / `restore FILE` | PostgreSQL plus originals, with hashes; `--database-url`, `--data-dir` (default from the environment), `--pg-bin`, `--work-dir` (for `-`). `-` streams to stdout. Restore refuses a non-empty database or directory |
 | `python scripts/backup_test.py backup .data FILE` / `restore FILE DIR` | The local SQLite test layout only, with the app stopped |
 | `python3 scripts/start_test.py --port N`, `python3 scripts/dev.py --port N` | Test environment launcher; development server |
 
@@ -200,11 +202,11 @@ Mutating authenticated calls need the session's `X-CSRF-Token`. New v0.2 endpoin
 | Public | `GET /api/health`, `/api/config`, `/api/capabilities`, `/api/catalog`, `/api/catalog/details`, `/api/ready`; `POST /api/auth/request-code`, `/api/auth/verify` (404 `portal_disabled` when the portal is off); `POST /api/auth/staff-login`; `GET`/`POST /api/whatsapp/webhook` (verify token / HMAC signature) |
 | Any session | `GET /api/me`, `POST /api/auth/logout` |
 | Client with a grant, or staff | `GET /api/cases`, `/api/cases/{id}`, `POST /api/cases/{id}/uploads`, `POST /api/requirements/{id}/not-required` (from a client: a request to staff), `GET /api/documents/{id}/content` and `/preview` (client needs `can_view_documents` on the document's case) |
-| Staff | Everything else under `/api/`: clients and contacts, `POST /api/intake/uploads`, `POST /api/intake/email-file`, `GET /api/inbox`, documents and triage (`assign`, `unassign`, `dismiss`, `restore`, `reanalyze`, `review`), history and audit, imports, packets, connections; `POST /api/auth/staff/password`, `/api/auth/staff/mfa/{setup,enable,disable}` |
+| Staff | Everything else under `/api/`: clients and contacts, `POST /api/intake/uploads`, `POST /api/intake/email-file`, `GET /api/inbox`, documents and triage (`assign`, `unassign`, `dismiss`, `restore`, `reanalyze`, `review`, `reopen`), `POST /api/intake/{id}/acknowledge` (clear a problem), history and audit, imports, packets, connections; `POST /api/auth/staff/password`, `/api/auth/staff/mfa/{setup,enable,disable}` |
 | Admin | `GET`/`POST /api/staff-users`, `PATCH /api/staff-users/{id}` |
 | `test` only | `POST /api/test/staff-login`, `/api/test/whatsapp`, `/api/test/process-jobs`, `GET /api/test/fixtures[/…]` (not registered in staging) |
 
-`/api/health` is liveness only. `/api/ready` is readiness: database, schema at head, storage write, worker heartbeat under 120 s, queue depth; 503 when a check fails. It is public by decision.
+`/api/health` is liveness only. `/api/ready` is readiness: database, schema at head, storage write, free space at least `TIK_MIN_FREE_MB`, worker heartbeat under 120 s, queue depth; 503 when a check fails. It is public by decision.
 
 ## 7. Data and local recovery (test environment)
 
@@ -224,14 +226,17 @@ Backup refuses an existing output; restore refuses an existing directory; both c
 | --- | --- |
 | UI missing | Confirm `dist/index.html`; run `npm ci` and `npm run build` if needed |
 | Startup error naming settings | Staging needs `TIK_SECRET_KEY` (≥ 32), `DATABASE_URL` (PostgreSQL) and `TIK_PUBLIC_URL`; `test` refuses a public `https://` address; the message names the variable |
-| `/api/ready` answers 503 | The JSON names the failing check: database, schema not at head (run `manage migrate`), storage not writable, or no worker heartbeat (start `python -m app.worker`, or `TIK_WORKERS=1`) |
-| A document stays in **מחכים לך** | Open it and read the sentence and the reasons. Common causes: the requirement expects another issuer (the demo 106 expects `EMPLOYER-A`); no requirement of that kind; no case for that year; two clients' IDs in one document; no ID found; a page missing; a connector document from a sender who is not an authorised contact (suggestion only); a WhatsApp 106/867/ID (restricted). One action (assign, add to list, open year, choose client, new client) files it. "Reading…" for long means the worker is not running |
+| `/api/ready` answers 503 | The JSON names the failing check: database, schema not at head (run `manage migrate`), storage not writable, `disk` (free space below `TIK_MIN_FREE_MB`: free space or move old backups off the server), or no worker heartbeat (start `python -m app.worker`, or `TIK_WORKERS=1`) |
+| A document stays in **מחכים לך** | Open it and read the sentence (`explanation_code` and `explanation`, from `app/explanations.py`) and the reasons. Common causes: the list has this kind from another issuer (choose the line or add a line); the line already holds a document (`slot_taken`: replace it, or add a new line); not on the list; no case for that year; two clients' IDs in one document; no ID found; the document names another client than the one it came in for (identity warning); a page missing or extra; a kind found only by the external reader; a connector document from a sender who is not an authorised contact (suggestion only); a WhatsApp 106/867/ID (restricted). "Reading…" for long means the worker is not running |
+| `409 identity_mismatch` when filing or approving | The document contains a personal ID that is not the line owner's. Check the document; to continue anyway, send `override_reason` (it is audited as `identity_override`) |
+| An approval was wrong | `POST /api/documents/{id}/reopen {version, reason}` puts it back to review and the line to received; both events stay in the history |
+| The same file sent again | Office and connector uploads are recognised as duplicates wherever the earlier copy was filed; staff see `duplicate_of` (client and year). Portal uploads deduplicate only within the client's case |
 | Scanned file not read | tesseract or its `heb` data is missing, or `TIK_OCR=off`; the document says so. Install tesseract, then re-run the reading with `POST /api/documents/{id}/reanalyze {version}` (the office UI has no button for it yet) |
-| A mail brought nothing | Look at the inbox problems list: the attachments were unsupported (Word, HEIC, archive…), too large, damaged, rejected by the scanner, or the message had no attachment. For IMAP also check the "מייל" card for a connection error, the folder, and that the worker runs. An unreachable scanner keeps the mail unread and retries; a saved `.eml` answers 503 `scanner_unavailable`. [EMAIL_INTAKE.md](EMAIL_INTAKE.md) §6 |
+| A mail brought nothing | Look at the inbox problems list (each has a `reason` code and a Hebrew `reason_text`; acknowledge it once handled): the attachments were unsupported (Word, HEIC, archive…), too large, damaged, rejected by the scanner, or the message had no attachment. For IMAP also check the "מייל" card for a connection error, the folder, and that the worker runs. An unreachable scanner keeps the mail unread and retries; a saved `.eml` answers 503 `scanner_unavailable`. [EMAIL_INTAKE.md](EMAIL_INTAKE.md) §6 |
 | A WhatsApp download failed | The problems list gives the reason. After 5 attempts (30 s, 2 min, 10 min, 1 h) the row is `failed`: ask the sender to send again (Meta keeps media for 7 days). A red card "token rejected" pauses downloads for 15 minutes: replace the token. A host outside `WHATSAPP_MEDIA_HOSTS` is shown by name. [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md) §7 |
 | WhatsApp messages arrive but card says not connected | `WHATSAPP_ACCESS_TOKEN` and `WHATSAPP_GRAPH_VERSION` must both be set; there is no default version |
 | Webhook answers 503 | `WHATSAPP_APP_SECRET` is not set (staging) |
-| A staff account is locked (`423 locked`) | Five wrong attempts lock it for 15 minutes. An admin resets the password (screen or `PATCH /api/staff-users/{id}`), or on the server `python -m app.manage reset-password --username NAME`; either clears the lockout. `429 throttled` is the per-address limit (20 failures in 15 minutes) and ends by itself |
+| A staff account is locked (`423 locked`) | Five wrong attempts for one user name **from one network address** lock that address out of that account for 15 minutes; other addresses can still sign in. 50 failures from all addresses together lock the account itself. An admin resets the password (screen or `PATCH /api/staff-users/{id}`), or on the server `python -m app.manage reset-password --username NAME`; either clears the lockout. `429 throttled` is the per-address limit (20 failures in 15 minutes, any user names) and ends by itself |
 | Every call answers 403 `password_change_required` / `mfa_enrollment_required` | The user must change the password, or enrol an authenticator when `TIK_REQUIRE_MFA=1`; the UI shows only that screen |
 | Lost authenticator | Admin: `PATCH /api/staff-users/{id} {reset_mfa: true}`, or `reset-password --reset-mfa` |
 | Created client cannot sign in to the portal | Add an authorised contact on the client page; a phone on the client row is not a grant. In staging the portal needs SMTP and a contact email |

@@ -58,9 +58,15 @@ anything written in a message.
   - a message that failed three times in a row, which stays in the mailbox (unread).
   Signature logos are never listed.
 - **Settings → connections, "מייל" card:** `manual_only` (not connected), `connected` (with the
-  mailbox and folder), or `error` (with the last error in plain words). Counts: `today`, `week`
-  (documents from email; today counts from Israel midnight), `pending` (email documents still in
-  "מחכים לך"), and `failed` (email problems in the last 14 days).
+  mailbox and folder), or `error` (with the last error in plain words). Counts, with the same meaning on the WhatsApp card: `today` and `week` (documents that
+  arrived by email through any entry, manual `.eml` or connector, since Israel midnight and in the
+  last 7 days), `pending` (email documents still waiting in "מחכים לך"), and `failed` (open,
+  unacknowledged email problems of the last 14 days).
+- Each problem carries a `reason` code (`email_no_attachments`, `email_nothing_usable`,
+  `email_too_large`, `email_not_stored`, `attachment_refused`, `attachment_unsupported`) and a Hebrew
+  `reason_text`. Once handled, staff acknowledge it (`POST /api/intake/{id}/acknowledge`) and it
+  leaves the list and the counts. (At `cc4fb7c` the office UI does not yet show an acknowledge
+  button.)
 
 Skip reasons (`skipped[].reason` in the upload response, and the problem detail):
 
@@ -71,7 +77,8 @@ Skip reasons (`skipped[].reason` in the upload response, and the problem detail)
 | `heic` | iPhone HEIC photo: convert to JPG or ask for a new photo as JPG |
 | `image_unsupported` | GIF / TIFF / BMP / WEBP and similar: ask for PDF, JPG or PNG |
 | `pdf_encrypted` | password-protected PDF: ask for a copy without a password |
-| `invalid_file` | looked like a PDF or image but is damaged or has active content |
+| `corrupt_pdf`, `encrypted_pdf`, `active_content`, `too_many_pages`, `too_many_pixels`, `unsupported_type`, `empty` | the attachment looked like a PDF or image but the shared upload check (`storage.inspect`) refused it; the code names the cause, as for any upload |
+| `invalid_file` | refused by that check without a more specific cause |
 | `too_large` | a single attachment over `TIK_MAX_UPLOAD_MB` (default 20 MiB) |
 | `empty`, `unsupported`, `unreadable` | nothing usable in that part |
 | `nested_too_deep`, `too_many_parts` | a forward of a forward of a forward…, or more than 200 parts |

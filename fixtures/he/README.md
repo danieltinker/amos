@@ -9,13 +9,14 @@ Issuers, deduction-file and company numbers are invented.
 These files are **not** in `fixtures/manifest.json`: the exact-hash fixture extractor must not know
 them, so the local analyzer has to read them.
 
-`expected.json` lists, per file: `kind`, `year`, `identifiers` (values the analyzer must find),
+`expected.json` lists, per file (24 files): `kind`, `year`, `identifiers` (values the analyzer must find),
 optionally `issuer` and `declared_pages`, `ocr` (true when the text can only come from OCR) and
 `complete: false` when the file holds fewer pages than its page marker says.
 
 | Group | Files |
 | --- | --- |
 | Text PDFs, glyphs written in reading order | `106-maya-2025.pdf` (two pages, `עמוד 1 מתוך 2`), `867-*`, `857-*`, `provident-*`, `pension-*`, `btl-*` (maternity, reserve duty), `life-insurance-*`, `receipt-*`, `tax-invoice-*`, `arnona-*`, `vehicle-license-*` |
+| Matches the seeded demo case | `106-maya-2025-employer-a.pdf`: Maya's 2025 106 from employer `EMPLOYER-A סניף ירושלים` (one page, a mixed Latin/Hebrew employer line). The seeded requirement expects `EMPLOYER-A`, so this sample is filed automatically in the test environment; `106-maya-2025.pdf` (another employer) gets the issuer choice instead |
 | Text PDF, glyphs written in visual order | `106-noam-2025-visual.pdf` |
 | Scanner PDF whose invisible text layer reads reversed | `106-maya-2025-reversed-layer.pdf` |
 | Image only (OCR) | `106-maya-2025-scan.jpg`, `867-maya-2025-scan.png`, `provident-dana-2025-scan.pdf` |

@@ -1,6 +1,6 @@
 # Prioritized implementation backlog
 
-This is the execution queue for a fresh agent, updated for release 0.2.0 (29 November 2026). Continue the existing implementation; do not restart from screenshots or rebuild an unrelated demo. Scope and owner inputs are in [AGENT_HANDOFF.md](AGENT_HANDOFF.md); evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md).
+This is the execution queue for a fresh agent, updated for release 0.2.0 (29 November 2026) including the two fix rounds after the independent verification (`cc4fb7c`). Continue the existing implementation; do not restart from screenshots or rebuild an unrelated demo. Scope and owner inputs are in [AGENT_HANDOFF.md](AGENT_HANDOFF.md); evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md).
 
 ## 1. Done in 0.2.0 (from the 0.1.0 backlog)
 
@@ -18,6 +18,7 @@ This is the execution queue for a fresh agent, updated for release 0.2.0 (29 Nov
 | B1 WhatsApp connector (code) | Handshake, signed events, media download with retries, host allow-list, token pause | `test_whatsapp_*` over a mock transport |
 | B3 UX (part) | Frontend split into modules with typed API; inbox-first screens; no `prompt()`; forced-step screens; history as sentences; undo for "not relevant" | Typecheck, build, headless-Chrome walkthrough |
 | New | Local analyzer (PDF text, Hebrew OCR, rules); email intake (`.eml` and IMAP); suggestions with one-click filing; deployment package and CI workflow | See the test report |
+| Verifier V1–V19 (fix rounds 1 and 2) | Identity check with recorded override; issuer choice and issuer-in-text rule; replace or new line for a taken line; reopen an approval; office-wide duplicates; reasons kept after filing; unclassified documents stay local; a model-only kind never files; isolated previews; staff-only dismissal reasons; true explanation sentences; problem codes and acknowledge; per-cause upload errors; one meaning for card counts; free-space readiness; streamed backups; lockout per account and address; one HSTS value; a seeded-case Hebrew 106 sample | `tests/test_integration_fixround.py`, `tests/test_integration_round2.py`; [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §8 |
 
 ## 2. Gates before real client documents go in
 
@@ -36,16 +37,19 @@ Nothing below has been done. Each needs a named person, a date and a written res
 
 ### Priority 1 — needed for the gates above
 
+- **Approval uses the old exact issuer comparison.** Filing accepts a line whose issuer text appears in the document, but approval (`_contradicts` in `app/api/documents.py`) still compares the issuer exactly, so the seeded-case sample `106-maya-2025-employer-a.pdf` is filed automatically and then refused at approval unless a reason is given (found in the final rehearsal, [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4). Use `filing.issuer_compatible` there, with a test that approves the sample.
+- **Re-verification of the final commit.** The independent verification ran on `c8931b3`; the fix rounds have their own tests but have not been re-verified independently.
+- **The office UI for the round-2 backend features.** At `cc4fb7c` the UI does not yet use `filed_reasons`, `identity_warning` and the override on assign, `candidates`, `slot_taken` with replace/new line, `reopen`, `duplicate_of`, `explanation_code`, problem `reason_text` and acknowledge. Until it does, these exist only in the API. (A UI round is in progress.)
 - **Real-sample evaluation harness.** A way to run the analyzer over an authorised folder outside the repository and produce a per-type table (kind, year, identifiers, issuer) without storing page text or committing samples.
-- **Seed and Hebrew samples disagree on the employer.** The demo 106 requirements expect `EMPLOYER-A`; Hebrew demo 106s always get `add_requirement`. Decide whether the demo seed should gain Hebrew-issuer requirements (the baseline tests depend on the current seed).
-- **Isolate the page preview** in the analysis child process (`app/analysis/_child.py` render mode); it renders in the web process today.
-- **Dismissal reasons in the portal.** A staff reason is copied into `explanation`, which the client sees for documents in their own case. Store the reason separately, or make the UI say so.
 - **Reanalyze from the UI.** The endpoint exists; the office UI has no button (useful after installing OCR or changing rules).
-- **Use the server's Hebrew `notes`** in the UI instead of the UI's own translation of analyzer warnings.
+- **Off-host backups.** `deploy/backup-staging.sh` keeps backups on the same host. Copying them elsewhere, encrypted, needs a chosen target and a script or procedure, and a retention decision with the office.
+- **Access during the trial.** `deploy/Caddyfile` has commented blocks for an office IP allow-list and a shared trial password. The office decides whether to use one; then it must be enabled and tested on the real host.
 
 ### Priority 2 — before a wider trial
 
-- **Microsoft 365 / OAuth for IMAP**, if the office's mail is there (Entra app registration, token refresh).
+- **OAuth for mailboxes that refuse passwords** (Microsoft 365, and Google Workspace tenants without app passwords): Entra/Google app registration and token refresh. Until then such offices add mail by hand.
+- **One joint document for two clients** (a joint bank 867): today it is filed for one client only; linking the same original to a second case is a product decision.
+- **"Request from the client" beyond copying a message**: today the office has no built-in way to ask a client for a missing document (the verifier's V14); a copyable request text or a sent reminder is a product decision (no autonomous reminders).
 - **Portal for email-only contacts** (`request-code` looks contacts up by phone only); SMTP delivery tested against a real server.
 - **HEIC conversion, multi-page photo grouping, mixed-document PDFs** with page lineage.
 - **Private versioned object storage** and orphan reconciliation between files and SQL.

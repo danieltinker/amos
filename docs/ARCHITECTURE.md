@@ -35,8 +35,10 @@ Notes:
 
 - Staff "add documents" uploads, `.eml` uploads, portal uploads, IMAP mail and WhatsApp media all end in the same `pipeline.ingest()`. Connectors never choose a case.
 - The malware scan (`app/malware.py`, ClamAV, optional) runs inside `ingest()` before any of our parsers read the bytes.
-- In staging the local analyzer runs in an isolated child process with time, CPU, memory and file-size limits and no secrets in its environment. The page preview (`/api/documents/{id}/preview`) renders in the web process.
-- The external reader is off unless every gate setting is present ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6). No test or rehearsal has called the real Anthropic API.
+- In staging the local analyzer and the page preview (`/api/documents/{id}/preview`) run in an isolated child process with time, CPU, memory and file-size limits and no secrets in its environment; in `test` both run inline.
+- The external reader is off unless every gate setting is present, and an unclassified document stays local unless `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes` ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6). A kind supplied only by the external reader never files automatically. No test or rehearsal has called the real Anthropic API.
+- Staff and connector uploads are deduplicated by content hash across the whole office; portal uploads only within the client's case.
+- Filing and approval check identity: a document whose personal IDs do not include the line owner's needs a recorded override (`identity_override` in the audit).
 - In `test` only: the exact-hash fixture extractor runs before the local analyzer, and `/api/test/*` provides test sign-in, the WhatsApp simulator, job processing and sample files.
 - The portal sends sign-in codes by SMTP outside `test`; without SMTP the portal is off in staging.
 
@@ -62,7 +64,7 @@ sequenceDiagram
     A-->>W: Kind, year, identifiers, issuer, pages
     W->>DB: Resolve scope and owner
     W->>W: Gate decision before any external call
-    W->>DB: Commit filed, suggestion or restricted, with audit
+    W->>DB: Commit filed with reasons, or suggestion or restricted with explanation code
     Src->>API: Fetch persisted status
 ```
 
@@ -85,7 +87,7 @@ flowchart TD
     Retry --> Failed["Fifth failure: visible problem"]
 ```
 
-`/api/ready` answers 200 only when the database answers, the schema is at the migration head, the data directory is writable and the worker's heartbeat is less than 120 s old. `python -m app.worker` never migrates; it waits for the schema head. Migrations run from `python -m app.manage migrate` (the web container's entrypoint runs it first) and again, as a no-op when at head, when the web app starts. Connector state (IMAP progress, the WhatsApp token pause, the heartbeat) lives in the `connector_state` table. Details: [EMAIL_INTAKE.md](EMAIL_INTAKE.md), [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md).
+`/api/ready` answers 200 only when the database answers, the schema is at the migration head, the data directory is writable and has at least `TIK_MIN_FREE_MB` free, and the worker's heartbeat is less than 120 s old. `python -m app.worker` never migrates; it waits for the schema head. Migrations run from `python -m app.manage migrate` (the web container's entrypoint runs it first) and again, as a no-op when at head, when the web app starts. Connector state (IMAP progress, the WhatsApp token pause, the heartbeat) lives in the `connector_state` table. Details: [EMAIL_INTAKE.md](EMAIL_INTAKE.md), [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md).
 
 ## Current domain model
 
@@ -156,6 +158,7 @@ erDiagram
         string sender
         json analysis
         json suggestion
+        string explanation_code
         json proposal
         string status
         int version
@@ -166,6 +169,7 @@ erDiagram
         string source
         string status
         int attempts
+        float acknowledged_at
         json payload
     }
     JOB {
@@ -183,7 +187,7 @@ erDiagram
     }
 ```
 
-Document.case_id and Intake.document_id are null while intake is unresolved, and for an intake that carried no document. Intake status is one of `received`, `awaiting_media`, `fetching`, `stored`, `duplicate`, `non_document`, `failed`, `ignored`; failed and non-document intakes of the last 14 days are the inbox's "problems". Requirement.document_id is a logical link stored without a foreign-key constraint. Other tables: `sessions`, `challenges`, `audit`, `import_batches`, `staff_users`, `auth_events` (throttling counters), `connector_state`, and the simulator's operations. The audit log is ordinary database data, not an immutable external security ledger.
+Document.case_id and Intake.document_id are null while intake is unresolved, and for an intake that carried no document. Intake status is one of `received`, `awaiting_media`, `fetching`, `stored`, `duplicate`, `non_document`, `failed`, `ignored`; failed and non-document intakes of the last 14 days that staff have not acknowledged are the inbox's "problems". Requirement.document_id is a logical link stored without a foreign-key constraint. Other tables: `sessions`, `challenges`, `audit`, `import_batches`, `staff_users`, `auth_events` (throttling counters), `connector_state`, and the simulator's operations. The audit log is ordinary database data, not an immutable external security ledger.
 
 ## Current document states
 
@@ -205,10 +209,12 @@ stateDiagram-v2
     dismissed --> needs_matching: staff restore
     dismissed --> restricted: staff restore WhatsApp material
     needs_matching --> queued: staff reanalyze
+    approved --> review: staff reopen with reason
+    review --> superseded: replaced before approval
     approved --> superseded: replacement approved
 ```
 
-Inbox tabs: **מחכים לך** = `queued`, `needs_matching`, `restricted`; **לבדיקה ואישור** = `review`, `needs_completion`; **טופלו** = `approved`, `dismissed`, `superseded`. `assign` is also allowed from `review`, `needs_completion` and `dismissed`; `reanalyze` from any state except `queued`, `approved` and `superseded`. A processing exception puts the document in `needs_matching` with the original kept.
+Inbox tabs: **מחכים לך** = `queued`, `needs_matching`, `restricted`; **לבדיקה ואישור** = `review`, `needs_completion`; **טופלו** = `approved`, `dismissed`, `superseded`. `assign` is also allowed from `review`, `needs_completion` and `dismissed`; with `replace: true` on a taken line it supersedes an unapproved earlier document at once, or, when the earlier one is approved, supersedes it when the new one is approved; `reanalyze` from any state except `queued`, `approved` and `superseded`. A processing exception puts the document in `needs_matching` with the original kept.
 
 Requirement statuses are separate: `missing`, `received`, `approved`, `needs_completion`, `not_required`. Automatic filing sets `received`, never `approved`. An upload can exist without satisfying a requirement. New or corrected material is a separate Document; the old original is preserved. Human approval of a file the analyzer did not understand is manual evidence review, not proof that it was read correctly.
 
@@ -266,7 +272,7 @@ flowchart TD
     Manual --> App
 ```
 
-The gate executes **before external transmission**, independently of text contained in a document; this is implemented in `app/routing.py`. Still target work: a private versioned object store, isolation of the page preview, orphan reconciliation, provider credentials and retention terms reviewed by the office, and measured provider quality.
+The gate executes **before external transmission**, independently of text contained in a document; this is implemented in `app/routing.py`. Still target work: a private versioned object store, orphan reconciliation, provider credentials and retention terms reviewed by the office, and measured provider quality.
 
 ## Target Liram operation boundary
 

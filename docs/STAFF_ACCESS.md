@@ -18,10 +18,15 @@ session is refused outside the test environment even if one were forged into the
 Wrong details always produce the same message (`שם המשתמש, הסיסמה או הקוד שגויים`), whether the
 user name exists or not.
 
-**Lockout.** After five wrong attempts in a row the account is locked for 15 minutes
-(`423 locked`). Wrong authenticator codes count too. A user name that does not exist is locked
-the same way, so lockouts do not reveal who has an account. An administrator can unlock an account
-early by resetting its password.
+**Lockout.** Five wrong attempts for one user name **from one network address** lock that address
+out of that account for 15 minutes (`423 locked`); the counter is cleared by a successful sign-in.
+Other addresses are not affected, so someone on the internet who guesses a user name cannot lock the
+real person out. As a backstop, 50 failures from all addresses together lock the account itself for
+15 minutes. Wrong authenticator codes count too. A user name that does not exist, or an inactive one,
+behaves the same way, so lockouts do not reveal who has an account. An administrator can unlock an
+account early by resetting its password. (Wrong passwords typed inside a signed-in session, when
+changing the password or removing the authenticator, still lock the account after five and end its
+sessions.)
 
 **Per-address limit.** After 20 failed sign-ins from one network address within 15 minutes, that
 address gets `429 throttled` for the rest of the window, even with the right password. The address
