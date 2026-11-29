@@ -1,5 +1,7 @@
 # Test evidence — release 0.1.0
 
+> Historical record, kept unchanged. Evidence for release 0.2.0 is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md).
+
 11 November 2026. Scope: the independent application with synthetic clients and documents, SQLite, local private objects and test substitutes. No office database, customer WhatsApp number, live SMS, Claude account or Liram installation was connected.
 
 ## Automated checks
