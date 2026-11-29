@@ -1589,7 +1589,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/VersionRequest"
+                "$ref": "#/components/schemas/UnassignRequest"
               }
             }
           }
@@ -2309,13 +2309,39 @@
               {
                 "type": "string",
                 "maxLength": 500,
-                "minLength": 2
+                "minLength": 5
               },
               {
                 "type": "null"
               }
             ],
             "title": "Override Reason"
+          },
+          "other_owner_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 5
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Other Owner Reason"
+          },
+          "move_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 5
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Move Reason"
           }
         },
         "type": "object",
@@ -2616,7 +2642,7 @@
           "reason": {
             "type": "string",
             "maxLength": 500,
-            "minLength": 2,
+            "minLength": 5,
             "title": "Reason"
           }
         },
@@ -3006,7 +3032,7 @@
           "reason": {
             "type": "string",
             "maxLength": 500,
-            "minLength": 2,
+            "minLength": 5,
             "title": "Reason"
           }
         },
@@ -3131,7 +3157,7 @@
               {
                 "type": "string",
                 "maxLength": 500,
-                "minLength": 2
+                "minLength": 5
               },
               {
                 "type": "null"
@@ -3244,6 +3270,24 @@
         },
         "type": "object",
         "title": "StaffUserChange"
+      },
+      "UnassignRequest": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "remove_created_line": {
+            "type": "boolean",
+            "title": "Remove Created Line",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "title": "UnassignRequest"
       },
       "ValidationError": {
         "properties": {

@@ -569,6 +569,10 @@ class ScannerUnavailable(Exception):
     """The malware scanner could not give a verdict; the message must be tried again later."""
 
 
+class StorageFull(ScannerUnavailable):
+    """The server is short of space; like an unavailable scanner, the message is tried again later."""
+
+
 SCANNER_DOWN_MESSAGE = 'סריקת הווירוסים אינה זמינה כרגע; ההודעה לא נקלטה עדיין ותיבדק שוב'
 
 
@@ -586,6 +590,8 @@ def _store_attachment(db, settings, ctx: _Context, index: int, attachment):
                       sender=ctx.sender.address, meta=ctx.meta)
     except HTTPException as exc:
         db.rollback()
+        if exc.status_code == 507:
+            raise StorageFull() from exc
         if exc.status_code == 503:
             # The scanner could not answer (fail-closed outside test). Not the message's fault:
             # stop, keep what was stored, and try the whole message again later.

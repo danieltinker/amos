@@ -175,7 +175,7 @@ def test_restore_after_assignment_rebuilds_the_suggestion(env):
                                                     'year': 2025, 'kind': '106'})
     d = detail(c, doc_id)
     assert d['suggestion'] is None
-    c.post(f'/api/documents/{doc_id}/dismiss', json={'version': d['version'], 'reason': 'כפול'})
+    c.post(f'/api/documents/{doc_id}/dismiss', json={'version': d['version'], 'reason': 'מסמך כפול'})
     stale = c.post(f'/api/documents/{doc_id}/restore', json={'version': d['version']})
     assert stale.status_code == 409 and stale.json()['detail']['code'] == 'conflict'
     r = c.post(f'/api/documents/{doc_id}/restore', json={'version': d['version'] + 1}).json()

@@ -89,7 +89,7 @@ class Review(BaseModel):
     # Human-reviewed values are separate from model observations.
     fields: list[ExtractedField] | None = None
     # v0.2: an audited reason bypasses the proposal-contradiction check.
-    override_reason: str | None = Field(default=None, min_length=2, max_length=500)
+    override_reason: str | None = Field(default=None, min_length=5, max_length=500)
     # v0.2: staff confirm the page completeness themselves.
     confirm_complete: bool = False
 
@@ -117,3 +117,7 @@ class LiramTaxPacket(BaseModel):
     document_versions: dict[str, int]
     fields: list[dict]
     mapping_version: str = 'UNVERIFIED-LIRAM-MAPPING'
+
+
+# Plain, gender-neutral labels for a client's line of business (V18).
+SECTORS = {'services': 'מתן שירותים', 'shop': 'חנות', 'other': 'אחר'}

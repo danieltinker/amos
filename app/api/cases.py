@@ -30,6 +30,7 @@ class RequirementAction(BaseModel):
 
 def upload_response(d, duplicate, client_view, db=None):
     out = {'receipt_id':d.id,'stored':True,'duplicate':duplicate,'document':serialize_doc(d,client_view),
+           'case_id':d.case_id or (None if client_view else (d.meta or {}).get('hint_case_id')),
            'message':'הקובץ כבר התקבל. אין צורך לשלוח שוב' if duplicate else 'קיבלנו את הקובץ. הוא ממתין לבדיקת המשרד'}
     if duplicate and not client_view and db is not None:
         out['duplicate_of'] = duplicate_of(db, d)

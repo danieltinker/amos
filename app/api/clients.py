@@ -7,7 +7,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ..contacts import contacts_for_client, grant_enrolled_contacts, grant_open_cases
-from ..contracts import KINDS, NewClient
+from ..contracts import SECTORS, KINDS, NewClient
 from ..db import Case, Client, Contact, Requirement, audit
 from ..security import staff
 from ..senders import find_contact, normalize_email, normalize_phone
@@ -90,6 +90,7 @@ def client_row(db, client, year=None):
         query = query.where(Case.year == year)
     out = {k: getattr(client, k) for k in ['id', 'name', 'identifier', 'phone', 'email', 'occupation',
                                            'sector', 'entity_type', 'version']}
+    out['sector_label'] = SECTORS.get(client.sector, SECTORS['other'])
     out['cases'] = [_case_summary(db, case) for case in db.scalars(query)]
     return out
 

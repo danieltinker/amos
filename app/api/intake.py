@@ -36,7 +36,9 @@ def _scope_upload(db, client_id, year):
     if year:
         case = db.scalar(select(Case).where(Case.client_id == client.id, Case.year == year))
         if case and not case.closed:
-            return case.id, {}
+            # A hint until someone files it (principle C): not stored in the case, so the client's
+            # portal never sees it, and matched only against this case.
+            return None, {'hint_client_id': client.id, 'hint_year': year, 'hint_case_id': case.id}
         return None, {'hint_client_id': client.id, 'hint_year': year}
     return None, {'hint_client_id': client.id}
 
@@ -50,7 +52,7 @@ def _hint_line(db, requirement_id, actor):
     if not case or case.closed:
         raise error(409, 'case_closed', 'התיק של הפריט סגור')
     return {'hint_requirement_id': req.id, 'hint_client_id': case.client_id, 'hint_year': case.year,
-            'hint_by': actor}
+            'hint_case_id': case.id, 'hint_by': actor}
 
 
 @router.post('/api/intake/uploads')
@@ -115,6 +117,8 @@ PROBLEM_TEXT = {
     'failed': 'קליטה של קובץ נכשלה. הוסיפו אותו ידנית ב"הוספת מסמכים".',
     'non_document': 'הגיע משהו שאינו קובץ שאפשר לקלוט. אם צריך מסמך, בקשו אותו שוב.',
 }
+# Only these can succeed if tried again (V13): a message that failed to store, a failed download.
+RETRIABLE_PROBLEMS = {'email_not_stored', 'whatsapp_download_failed'}
 EMAIL_MESSAGE_REASONS = {'no_attachments': 'email_no_attachments', 'nothing_usable': 'email_nothing_usable',
                          'too_large': 'email_too_large', 'failed': 'email_not_stored'}
 
@@ -144,6 +148,7 @@ def _problems(db):
         problems.append({'id': row.id, 'channel': channel, 'sender_label': sender_label(db, address),
                          'created_at': row.created_at, 'status': row.status, 'reason': reason,
                          'reason_text': PROBLEM_TEXT.get(reason, PROBLEM_TEXT['failed']),
+                         'retriable': reason in RETRIABLE_PROBLEMS,
                          'detail': row.error or PROBLEM_REASONS.get(row.status, '')})
     return problems
 

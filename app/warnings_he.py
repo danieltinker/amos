@@ -15,14 +15,20 @@ FAILED = 'לא הצלחנו לקרוא את המסמך. אפשר לשייך או
 HEBREW = re.compile('[֐-׿]')
 
 
+def _pages_note(declared: int, found: int) -> str:
+    """Agrees with the explanation: a missing page, or extra pages (V11e)."""
+    if declared > found:
+        return f'במסמך כתוב שיש בו {declared} עמודים, אבל בקובץ יש {found}. ייתכן שחסר עמוד.'
+    return f'בקובץ יש {found} עמודים, יותר עמודים ממה שכתוב במסמך ({declared}). ייתכן שצורף עמוד של מסמך אחר.'
+
+
 def _kind(kind: str) -> str:
     return KINDS.get(kind, 'סוג אחר')
 
 
 # (pattern, renderer or None to hide the warning from staff)
 RULES = [
-    (r'^document says (\d+) pages; file has (\d+)',
-     lambda m: f'במסמך כתוב שיש בו {m[1]} עמודים, אבל בקובץ יש {m[2]}. ייתכן שחסר עמוד.'),
+    (r'^document says (\d+) pages; file has (\d+)', lambda m: _pages_note(int(m[1]), int(m[2]))),
     (r'^ambiguous kind: (\S+) [\d.]+ vs (\S+)',
      lambda m: f'לא ברור אם זה {_kind(m[1])} או {_kind(m[2])}.'),
     (r'^kind not recognised', lambda m: 'לא זיהינו את סוג המסמך.'),

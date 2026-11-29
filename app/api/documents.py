@@ -16,7 +16,7 @@ from ..storage import read_original
 from ..warnings_he import staff_notes
 from .deps import auth, error, factory_of, require_staff, settings_of
 from .history import Resolver
-from .serializers import case_data, inbox_item, requirement_brief, serialize_doc
+from .serializers import client_may_open, case_data, inbox_item, requirement_brief, serialize_doc
 
 router = APIRouter()
 
@@ -37,16 +37,26 @@ class AssignRequest(BaseModel):
     # Replace the document already filed in that line (V3).
     replace: bool = False
     # Needed when the document's own ID numbers do not include the line's owner (V1); audited.
-    override_reason: str | None = Field(default=None, min_length=2, max_length=500)
+    override_reason: str | None = Field(default=None, min_length=5, max_length=500)
+    # A new line for someone other than the case's client (principle B); audited.
+    other_owner_reason: str | None = Field(default=None, min_length=5, max_length=500)
+    # Moving a portal upload to another client's case (principle D); audited.
+    move_reason: str | None = Field(default=None, min_length=5, max_length=500)
 
 
 class VersionRequest(BaseModel):
     version: int
 
 
+class UnassignRequest(BaseModel):
+    version: int
+    # Also remove the line this document's filing created, when nothing else uses it (N4).
+    remove_created_line: bool = False
+
+
 class DismissRequest(BaseModel):
     version: int
-    reason: str = Field(min_length=2, max_length=500)
+    reason: str = Field(min_length=5, max_length=500)
 
 
 @router.get('/api/documents')
@@ -69,7 +79,8 @@ def document_detail(db, d):
                                 'byte_count': d.byte_count, 'supersedes': d.supersedes,
                                 'history': _history(db, d.id),
                                 'notes': staff_notes((d.analysis or {}).get('warnings'),
-                                                     (d.proposal or {}).get('warnings'))}
+                                                     (d.proposal or {}).get('warnings')),
+                                'created_line': triage.created_line_of(db, d)}
 
 
 @router.get('/api/documents/{document_id}')
@@ -83,8 +94,11 @@ def get_document(document_id: str, request: Request):
 
 
 def _viewable(db, a, d):
-    if d.case_id: allowed_case(db,a,d.case_id,view_document=True)
-    else: staff(a)
+    """Staff see everything; a client only what `client_may_open` allows (principle C)."""
+    if a.role == 'staff':
+        return
+    if not client_may_open(db, a.actor_id, d):
+        raise HTTPException(403, 'אין הרשאה לתיק או למסמך')
 
 
 @router.get('/api/documents/{document_id}/content')
@@ -205,7 +219,7 @@ def assign(document_id: str, payload: AssignRequest, request: Request):
 
 class ReopenRequest(BaseModel):
     version: int
-    reason: str = Field(min_length=2, max_length=500)
+    reason: str = Field(min_length=5, max_length=500)
 
 
 @router.post('/api/documents/{document_id}/reopen')
@@ -218,11 +232,12 @@ def reopen(document_id: str, payload: ReopenRequest, request: Request):
 
 
 @router.post('/api/documents/{document_id}/unassign')
-def unassign(document_id: str, payload: VersionRequest, request: Request):
+def unassign(document_id: str, payload: UnassignRequest, request: Request):
     with factory_of(request)() as db:
         a = auth(request, db)
         require_staff(a)
-        return document_detail(db, triage.unassign(db, document_id, payload.version, a.actor_id))
+        return document_detail(db, triage.unassign(db, document_id, payload.version, a.actor_id,
+                                                   payload.remove_created_line))
 
 
 @router.post('/api/documents/{document_id}/dismiss')

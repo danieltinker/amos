@@ -41,6 +41,10 @@ def scope_for(db, doc) -> Scope:
     """The scope table of §6.4, row by row."""
     if doc.case_id:
         return Scope([doc.case_id], True, 'case')
+    hinted = (doc.meta or {}).get('hint_case_id')
+    if hinted and db.get(Case, hinted):
+        # Staff said whose it is when uploading: only that case, and only if the document agrees.
+        return Scope([hinted], True, 'staff_hint')
     if doc.contact_id:
         granted = select(Grant.case_id).where(Grant.contact_id == doc.contact_id)
         case_ids = list(db.scalars(select(Case.id).where(Case.id.in_(granted))))
@@ -149,6 +153,10 @@ def arrival_client(db, doc):
         if case:
             return case.client_id
     meta = doc.meta or {}
+    if meta.get('hint_case_id'):
+        case = db.get(Case, meta['hint_case_id'])
+        if case:
+            return case.client_id
     if meta.get('hint_requirement_id'):
         req = db.get(Requirement, meta['hint_requirement_id'])
         case = db.get(Case, req.case_id) if req else None
@@ -164,19 +172,41 @@ def arrival_client(db, doc):
 
 
 def identifier_clients(db, identifiers) -> dict[str, str]:
-    """client_id → the identifier that names it (the client's own id or a requirement owner)."""
+    """client_id → its own ID number, for the clients whose ID number is in the document.
+    These are the only `candidates` (V11)."""
     if not identifiers:
         return {}
-    found = {}
-    for client in db.scalars(select(Client).where(Client.identifier.in_(identifiers))):
-        found[client.id] = client.identifier
+    return {client.id: client.identifier
+            for client in db.scalars(select(Client).where(Client.identifier.in_(identifiers)))}
+
+
+def line_owner_clients(db, identifiers, kind, year) -> dict[str, str]:
+    """client_id → owner number, for clients whose case holds a line of the SAME kind and year
+    owned by a number in the document (principle B, N5). A hint, never a candidate."""
+    if not identifiers or not kind or not year:
+        return {}
     rows = db.execute(select(Case.client_id, Requirement.owner_identifier)
                       .join(Requirement, Requirement.case_id == Case.id)
-                      .where(Requirement.owner_identifier.in_(identifiers)))
+                      .where(Requirement.owner_identifier.in_(identifiers), Requirement.kind == kind,
+                             Case.year == year))
+    found = {}
     for client_id, owner in rows:
-        if client_id not in found:
-            found[client_id] = owner
+        found.setdefault(client_id, owner)
     return found
+
+
+HINT_REASONS = {'sender': 'sender', 'staff': 'staff_hint', 'name': 'name_in_text', 'line_owner': 'line_owner'}
+
+
+def _hint_list(hints: dict, exclude=()) -> list[dict]:
+    """`[{client_id, reason}]`, one per client and reason, never a client already a candidate."""
+    out = []
+    for client_id in sorted(hints):
+        if client_id in exclude:
+            continue
+        for why in sorted(hints[client_id]):
+            out.append({'client_id': client_id, 'reason': HINT_REASONS.get(why, why)})
+    return out
 
 
 def _weak_hints(db, doc, facts, sender_client_ids) -> dict[str, set]:
@@ -266,7 +296,7 @@ def _place(db, client_id, facts, owner, reasons):
             # The list has this kind, but from another issuer: probably another employer or bank.
             reasons.append(f'ברשימת החומרים יש {label} מ־{", ".join(others)}; המסמך הזה מ־{facts.issuer}')
         else:
-            reasons.append(f'{label} אינו ברשימת החומרים של התיק')
+            reasons.append(f'ברשימת החומרים של התיק אין {label}')
         return out | {'action': 'add_requirement'}
     out['requirement_id'] = req.id
     if req.document_id:
@@ -280,67 +310,78 @@ def build_suggestion(db, doc, facts: Facts, sender_client_ids=()) -> dict:
     """A one-click filing suggestion for staff, or {} when nothing useful is known.
 
     Staff may see every client, so the suggestion always tells the truth about the document,
-    portal uploads included (V1). Only the client-visible `explanation` stays neutral.
+    portal uploads included (V1). Only clients whose ID number is in the document are
+    `candidates`; everything else (sender, staff hint, a line owned by that number, a name in the
+    text) is a `hint` (V11). Only the client-visible `explanation` stays neutral.
     """
     reasons = []
     by_identifier = identifier_clients(db, facts.identifiers)
+    hints = _weak_hints(db, doc, facts, sender_client_ids)
+    for client_id, owner in line_owner_clients(db, facts.identifiers, facts.kind, facts.year).items():
+        if client_id not in by_identifier:
+            hints.setdefault(client_id, set()).add('line_owner')
     kind_reason = _kind_reason(facts.kind) if facts.kind else None
     year_reason = f'שנת המס {facts.year} מופיעה במסמך' if facts.year else None
     arrival = arrival_client(db, doc)
+    named = sorted(by_identifier)
+    hint_list = _hint_list(hints, exclude=named)
 
-    if by_identifier and arrival and arrival not in by_identifier:
+    if named and arrival and arrival not in by_identifier:
         # The document names another client than the one it came in for.
-        named = sorted(by_identifier)
-        numbers = ', '.join(by_identifier[c] for c in named)
+        numbers = ', '.join(sorted({by_identifier[c] for c in named}))
         reasons.append(f'במסמך מופיעה ת״ז של לקוח אחר ({numbers}), לא של הלקוח שהמסמך הגיע אליו')
         reasons += [r for r in (kind_reason, year_reason) if r]
         first = named[0]
         placed = _place(db, first, facts, by_identifier[first], reasons) | {'action': 'choose_client'}
         placed.pop('existing', None)
         out = _suggestion(placed, 'low', facts, by_identifier[first] if len(named) == 1 else None, reasons,
-                          candidates=named + [arrival])
+                          candidates=named, hints=hint_list)
         out['identity_conflict'] = True
         return out
 
-    if len(by_identifier) == 1:
-        client_id, owner = next(iter(by_identifier.items()))
+    if len(named) == 1:
+        client_id, owner = named[0], by_identifier[named[0]]
         reasons.append(f'ת״ז {owner} מופיעה במסמך')
         reasons += [r for r in (kind_reason, year_reason) if r]
         placed = _place(db, client_id, facts, owner, reasons)
         confidence = 'high' if facts.kind and facts.year else 'medium'
-        return _suggestion(placed, confidence, facts, owner, reasons)
+        return _suggestion(placed, confidence, facts, owner, reasons, candidates=named, hints=hint_list)
 
-    if len(by_identifier) > 1:
-        reasons.append('במסמך מופיעים מזהים של כמה לקוחות')
+    if len(named) > 1:
+        reasons.append('במסמך מופיעים מספרי זהות של כמה לקוחות')
         reasons += [r for r in (kind_reason, year_reason) if r]
         placed = {'action': 'choose_client', 'client_id': None, 'case_id': None, 'requirement_id': None}
-        return _suggestion(placed, 'medium', facts, None, reasons, candidates=sorted(by_identifier))
+        return _suggestion(placed, 'medium', facts, None, reasons, candidates=named, hints=hint_list)
 
-    hints = _weak_hints(db, doc, facts, sender_client_ids)
     unknown_ids = [i for i in facts.valid_identifiers if not db.scalar(
         select(Client.id).where(Client.identifier == i))]
-    if unknown_ids:
+    line_owners = {h['client_id'] for h in hint_list if h['reason'] == 'line_owner'}
+    if unknown_ids and not line_owners:
         reasons.append(f'ת״ז {unknown_ids[0]} מופיעה במסמך ואינה ברשימת הלקוחות')
         reasons += [r for r in (kind_reason, year_reason) if r]
         placed = {'action': 'new_client', 'client_id': None, 'case_id': None, 'requirement_id': None}
-        return _suggestion(placed, 'low', facts, unknown_ids[0], reasons, candidates=sorted(hints))
+        return _suggestion(placed, 'low', facts, unknown_ids[0], reasons, hints=hint_list)
 
-    if len(hints) == 1:
-        client_id, why = next(iter(hints.items()))
+    hinted = sorted({h['client_id'] for h in hint_list})
+    if len(hinted) == 1:
+        client_id = hinted[0]
+        why = hints[client_id]
         reasons += _hint_reasons(why)
         reasons += [r for r in (kind_reason, year_reason) if r]
-        placed = _place(db, client_id, facts, None, reasons)
-        placed['action'] = 'choose_client'
-        placed.pop('existing', None)
-        confidence = 'medium' if {'name', 'sender'} <= why else 'low'
-        return _suggestion(placed, confidence, facts, None, reasons, candidates=[client_id])
+        owner = line_owner_clients(db, facts.identifiers, facts.kind, facts.year).get(client_id)
+        placed = _place(db, client_id, facts, owner, reasons)
+        if not owner:
+            placed['action'] = 'choose_client'
+            placed.pop('existing', None)
+        confidence = 'medium' if ({'name', 'sender'} <= why or owner) else 'low'
+        return _suggestion(placed, confidence, facts, owner, reasons, hints=hint_list)
 
-    if len(hints) > 1 or facts.kind or facts.year:
-        if hints:
-            reasons.append('כמה לקוחות עשויים להתאים')
+    if hinted or facts.kind or facts.year:
+        if len(hinted) > 1:
+            reasons.append('לא נמצאה במסמך ת״ז של לקוח; יש רק סימנים חלשים למי הוא שייך')
         reasons += [r for r in (kind_reason, year_reason) if r]
         placed = {'action': 'choose_client', 'client_id': None, 'case_id': None, 'requirement_id': None}
-        return _suggestion(placed, 'low', facts, None, reasons, candidates=sorted(hints))
+        return _suggestion(placed, 'low', facts, None, reasons, hints=hint_list)
     return {}
 
 
@@ -348,6 +389,8 @@ def _hint_reasons(why):
     reasons = []
     if 'sender' in why:
         reasons.append('השולח רשום אצל הלקוח')
+    if 'line_owner' in why:
+        reasons.append('בתיק של הלקוח יש שורה מאותו סוג ושנה על שם מספר הזהות שבמסמך')
     if 'name' in why:
         reasons.append('שם הלקוח מופיע במסמך')
     if 'staff' in why:
@@ -355,7 +398,7 @@ def _hint_reasons(why):
     return reasons
 
 
-def _suggestion(placed, confidence, facts, owner, reasons, candidates=None):
+def _suggestion(placed, confidence, facts, owner, reasons, candidates=None, hints=None):
     out = {'action': placed['action'], 'confidence': confidence,
            'client_id': placed['client_id'], 'case_id': placed['case_id'],
            'requirement_id': placed['requirement_id'],
@@ -366,4 +409,6 @@ def _suggestion(placed, confidence, facts, owner, reasons, candidates=None):
             out[key] = placed[key]
     if candidates:
         out['candidates'] = list(dict.fromkeys(candidates))
+    if hints:
+        out['hints'] = hints
     return out

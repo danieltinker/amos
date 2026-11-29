@@ -91,7 +91,7 @@ def test_intake_upload_response_matches_case_upload(env):
     r = c.post('/api/intake/uploads', data={'upload_id': 'u1', 'channel': 'email', 'sender': 'Maya <A@Example.Invalid>'},
                files={'file': ('a.pdf', make_pdf(), 'application/pdf')})
     body = r.json()
-    assert r.status_code == 200 and set(body) == {'receipt_id', 'stored', 'duplicate', 'document', 'message'}
+    assert r.status_code == 200 and set(body) == {'receipt_id', 'stored', 'duplicate', 'document', 'message', 'case_id'}
     d = detail(c, body['receipt_id'])
     assert (d['source'], d['entry'], d['channel'], d['sender']) == ('office', 'manual', 'email', 'a@example.invalid')
     assert d['case_id'] is None
@@ -101,7 +101,8 @@ def test_intake_upload_scopes_to_an_open_case(env):
     _, c = env
     r = c.post('/api/intake/uploads', data={'upload_id': 'u2', 'channel': 'paper', 'client_id': 'demo-maya',
                                             'year': '2025'}, files={'file': ('a.pdf', make_pdf(), 'application/pdf')})
-    assert r.json()['document']['case_id'] == CASE
+    # Fix round 4 (principle C): the choice is a hint until filed; the answer names the case.
+    assert r.json()['document']['case_id'] is None and r.json()['case_id'] == CASE
 
 
 def test_intake_upload_rejects_bad_input(env):
@@ -139,11 +140,11 @@ def test_inbox_tabs_counts_and_item_shape(env):
                          'sender', 'sender_label', 'created_at', 'kind', 'kind_label', 'year', 'client', 'case_id',
                          'requirement_id', 'requirement_label', 'assigned_by', 'suggestion', 'explanation', 'meta',
                          'assigned_by_name', 'reviewed_by_name', 'readable_pages', 'dismiss_reason',
-                         'explanation_code', 'identity_warning', 'filed_reasons'}
+                         'explanation_code', 'identity_warning', 'filed_reasons', 'identity_note'}
     assert item['kind'] == '106' and item['kind_label'] == 'טופס 106' and item['client'] is None
     assert set(item['suggestion']) == {'action', 'confidence', 'client', 'case_id', 'requirement_id', 'kind',
                                        'kind_label', 'year', 'owner_identifier', 'reasons', 'requirement_options',
-                                       'document_issuer', 'candidates', 'existing'}
+                                       'document_issuer', 'candidates', 'existing', 'hints'}
     assert item['suggestion']['requirement_options'] == [] and item['readable_pages'] == [1]
     assert item['suggestion']['client'] == {'id': 'demo-maya', 'name': 'מאיה לוי · דוגמה', 'identifier': MAYA}
     assert item['meta']['subject'] == 'טופס' and item['sender_label'] == 'someone@example.invalid'
@@ -177,7 +178,8 @@ def test_inbox_problems_list_recent_failures(env):
     assert inbox['counts']['problems'] == 2
     first = next(p for p in inbox['problems'] if p['status'] == 'failed')
     # Fix round 2 (V10): a code, a plain sentence and the intake status.
-    assert set(first) == {'id', 'channel', 'sender_label', 'created_at', 'status', 'reason', 'reason_text', 'detail'}
+    assert set(first) == {'id', 'channel', 'sender_label', 'created_at', 'status', 'reason', 'reason_text', 'detail',
+                          'retriable'}
     assert first['reason'] == 'whatsapp_download_failed' and first['reason_text']
     assert first['channel'] == 'whatsapp' and first['sender_label'] == 'מאיה לוי · דוגמה'
     assert first['detail'] == 'ההורדה נכשלה חמש פעמים'
@@ -299,8 +301,9 @@ def test_portal_document_cannot_move_to_another_clients_case(env):
                     files={'file': ('a.pdf', make_pdf(), 'application/pdf')}).json()['receipt_id']
     staff(c)
     process(app, c, analyzer(kind=None))
+    # Fix round 4 (principle D): moving needs a recorded reason instead of being impossible.
     r = assign(c, doc_id, client_id='demo-noam', kind='867')
-    assert r.status_code == 409 and r.json()['detail']['code'] == 'cross_case'
+    assert r.status_code == 409 and r.json()['detail']['code'] == 'move_needs_reason'
     assert assign(c, doc_id).status_code == 200
 
 
@@ -411,7 +414,7 @@ def test_dismissed_document_does_not_block_a_packet(env):
     process(app, c, analyzer(kind=None, ids=()))
     assert c.post(f'/api/cases/{CASE}/packets').status_code == 409
     d = detail(c, extra)
-    c.post(f'/api/documents/{extra}/dismiss', json={'version': d['version'], 'reason': 'כפול'})
+    c.post(f'/api/documents/{extra}/dismiss', json={'version': d['version'], 'reason': 'מסמך כפול'})
     assert c.post(f'/api/cases/{CASE}/packets').status_code == 200
 
 
@@ -520,6 +523,7 @@ def test_preview_renders_and_checks_access(env, monkeypatch):
         for grant in db.query(Grant).filter_by(contact_id='demo-maya-contact'):
             grant.can_view_documents = False
         db.commit()
-    assert c.get(f'/api/documents/{doc_id}/preview').status_code == 403
+    # Fix round 4 (principle C): a contact always opens what it uploaded itself.
+    assert c.get(f'/api/documents/{doc_id}/preview').status_code == 200
     staff(c)
     assert c.get(f'/api/documents/{doc_id}/preview').status_code == 200

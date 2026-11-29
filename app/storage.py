@@ -50,7 +50,9 @@ def _unsupported(data):
     if found and 'HEIC' in found:
         return FileRefused('unsupported_type', f'זו {found}. {SUPPORTED}: אפשר להמיר ל־JPG או לצלם שוב')
     if found:
-        return FileRefused('unsupported_type', f'זהו {found}. {SUPPORTED}: אפשר לשמור אותו כ־PDF')
+        # Hebrew agreement: "זוהי תמונת…" (feminine), "זהו קובץ/מסמך…" (masculine).
+        pronoun = 'זוהי' if found.startswith('תמונת') else 'זהו'
+        return FileRefused('unsupported_type', f'{pronoun} {found}. {SUPPORTED}: אפשר לשמור אותו כ־PDF')
     return FileRefused('unsupported_type', f'סוג הקובץ אינו נתמך. {SUPPORTED}')
 
 

@@ -8,7 +8,7 @@ def seed(db):
     clients = [
         ('demo-maya','מאיה לוי · דוגמה','000000001','services','ייעוץ ועיצוב','972500000001',8250000),
         ('demo-noam','נועם כהן · דוגמה','000000002','shop','חנות שכונתית','972500000002',6840000),
-        ('demo-dana','דנה רז · דוגמה','000000003','services','נותנת שירותים','972500000003',7150000),
+        ('demo-dana','דנה רז · דוגמה','000000003','services','מתן שירותים','972500000003',7150000),
     ]
     for key, name, ident, sector, occupation, number, profit in clients:
         c = Client(id=key,name=name,identifier=ident,sector=sector,occupation=occupation,

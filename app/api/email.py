@@ -37,6 +37,9 @@ async def email_file(request: Request, file: UploadFile = File(...), upload_id: 
         except email_connector.EmailRejected as rejected:
             status = 413 if rejected.code == 'too_large' else 422
             raise error(status, rejected.code, rejected.message)
+        except email_connector.StorageFull:
+            db.rollback()
+            raise error(507, 'storage_full', 'אין מספיק מקום פנוי בשרת לשמירת מסמכים. ההודעה לא נשמרה; פנו למנהל המערכת')
         except email_connector.ScannerUnavailable:
             db.rollback()
             raise error(503, 'scanner_unavailable', email_connector.SCANNER_DOWN_MESSAGE)
@@ -45,5 +48,6 @@ async def email_file(request: Request, file: UploadFile = File(...), upload_id: 
             raise error(409, 'conflict', 'העלאה מקבילה זוהתה; רעננו לפני ניסיון נוסף')
         documents = [{'document': serialize_doc(item['document']), 'duplicate': item['duplicate']}
                      for item in result['documents']]
+        # Sending the same saved message again never changes the result (V13).
         return {'message': result['message'], 'documents': documents, 'skipped': result['skipped'],
-                'duplicate': result['duplicate']}
+                'duplicate': result['duplicate'], 'retriable': False}

@@ -45,7 +45,7 @@ def test_list_clients_shape_and_summary(env):
     assert r['total'] == 3 and len(r['items']) == 3
     maya = next(x for x in r['items'] if x['id'] == 'demo-maya')
     assert set(maya) == {'id', 'name', 'identifier', 'phone', 'email', 'occupation', 'sector', 'entity_type',
-                         'version', 'cases'}
+                         'version', 'cases', 'sector_label'}
     assert [x['year'] for x in maya['cases']] == [2025, 2024]
     assert maya['cases'][0] == {'id': 'demo-maya-2025', 'year': 2025, 'closed': False, 'total': 2, 'missing': 2,
                                 'received': 0, 'approved': 0}

@@ -54,7 +54,9 @@ def test_v1_portal_upload_naming_another_client_tells_staff_the_truth(office):
     assert doc['status'] == 'needs_matching'
     assert s['action'] == 'choose_client' and s['confidence'] == 'low'
     assert s['client']['id'] == 'demo-maya'                         # the client the document names, first
-    assert [c['id'] for c in s['candidates']][:2] == ['demo-maya', 'demo-noam']
+    # Fix round 4 (V11): candidates are only clients the document names; Noam is a sender hint.
+    assert [c['id'] for c in s['candidates']] == ['demo-maya']
+    assert any(h['client']['id'] == 'demo-noam' and h['reason'] == 'sender' for h in s['hints'])
     assert any('ת״ז של לקוח אחר' in reason and MAYA in reason for reason in s['reasons'])
     warning = doc['identity_warning']
     assert warning and warning['identifiers'] == [{'value': MAYA, 'client': {'id': 'demo-maya', 'name': 'מאיה לוי · דוגמה'}}]
@@ -172,7 +174,7 @@ def test_v4_reopen_an_approved_document(office):
         assert client.get('/api/packets').json()[0]['status'] in ('stale', 'draft')
     actions = [h['action'] for h in detail(client, doc_id)['history']]
     assert 'document_approve' in actions and actions[-1] == 'document_reopened'
-    stale = client.post(f'/api/documents/{doc_id}/reopen', json={'version': doc['version'], 'reason': 'שוב'})
+    stale = client.post(f'/api/documents/{doc_id}/reopen', json={'version': doc['version'], 'reason': 'שוב פעם נוספת'})
     assert stale.status_code == 409
 
 
@@ -182,7 +184,7 @@ def test_v4_reopen_needs_a_reason_and_an_approved_document(office):
     process(client)
     doc = detail(client, doc_id)
     assert client.post(f'/api/documents/{doc_id}/reopen', json={'version': doc['version'], 'reason': ''}).status_code == 422
-    r = client.post(f'/api/documents/{doc_id}/reopen', json={'version': doc['version'], 'reason': 'סיבה'})
+    r = client.post(f'/api/documents/{doc_id}/reopen', json={'version': doc['version'], 'reason': 'סיבה כלשהי'})
     assert r.status_code == 409 and r.json()['detail']['code'] == 'not_approved'
 
 
@@ -357,7 +359,10 @@ def test_v11_a_contact_without_view_rights_sees_only_its_own_uploads(office):
         for grant in db.query(Grant).filter(Grant.contact_id == 'demo-maya-contact'):
             grant.can_view_documents = False
         db.commit()
-    office_doc = upload(client, 'provident-dana-2025.pdf', client_id='demo-maya', year=2025)
+    # Fix round 4 (principle C): office documents reach the portal only once filed and approved.
+    office_doc = upload(client, '106-maya-2025-employer-a.pdf')
+    process(client)
+    assert approve(client, office_doc, 'demo-maya-2025-106').status_code == 200
     maya = portal_client(app, '050-0000001')
     own = portal_upload(maya, 'demo-maya-2025', '867-maya-2025.pdf')
     listed = [d['id'] for d in maya.get('/api/cases/demo-maya-2025').json()['documents']]

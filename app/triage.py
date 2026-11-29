@@ -13,6 +13,7 @@ from .contracts import KINDS
 from .explanations import TEXT as EXPLANATIONS, explain
 from .db import Case, Client, Document, Intake, Job, Requirement, audit
 from .filing import Facts, build_suggestion, is_restricted, issuer_compatible
+from .identity import evidence
 from .pipeline import record_issuer_match, touch_case
 from .senders import resolve_sender
 
@@ -165,18 +166,48 @@ def document_people(doc) -> list[str]:
     return list(dict.fromkeys(h['value'] for h in hits if h.get('context') == 'person_id' and h.get('value')))
 
 
+MIN_REASON = 5
+
+
 def check_identity(db, doc, req, override_reason, actor):
-    """V1: filing or approving under a line whose owner the document does not name needs an
-    explicit, audited override. A document without readable ID numbers is not blocked."""
-    people = document_people(doc)
+    """Filing or approving under a line whose owner the document does not name needs an explicit,
+    audited override (principle A: labelled or not, typed or scanned). No evidence, no block."""
+    people = evidence(db, doc.analysis)
     if not people or req.owner_identifier in people:
         return
-    if not override_reason or len(override_reason.strip()) < 2:
+    if not override_reason or len(override_reason.strip()) < MIN_REASON:
         raise HTTPException(409, {'code': 'identity_mismatch',
                                   'message': 'במסמך מופיעה ת״ז אחרת מזו של בעל השורה. כדי להמשיך יש לכתוב סיבה',
                                   'identifiers': people})
+    override = {'reason': override_reason.strip(), 'by': actor, 'at': time.time(),
+                'requirement_id': req.id, 'identifiers': people}
+    doc.analysis = {**(doc.analysis or {}), 'identity_override': override}
     audit(db, actor, 'identity_override', doc.id, identifiers=people, owner_identifier=req.owner_identifier,
-          requirement_id=req.id, reason=override_reason.strip())
+          requirement_id=req.id, reason=override['reason'])
+
+
+def _check_other_owner(db, doc, case, client, req, req_created, payload, actor):
+    """Principle B: a NEW line for someone other than the case's client needs a reason."""
+    if not req_created or req.owner_identifier == client.identifier:
+        return
+    reason = (payload.other_owner_reason or '').strip()
+    if len(reason) < MIN_REASON:
+        db.rollback()
+        fail(409, 'other_owner', 'השורה החדשה תהיה על שם אדם אחר מבעל התיק. כדי להמשיך יש לכתוב סיבה')
+    audit(db, actor, 'other_owner_line', doc.id, case_id=case.id, requirement_id=req.id,
+          owner_identifier=req.owner_identifier, reason=reason)
+
+
+def _check_move(db, doc, case, payload, actor):
+    """Principle D: staff may move a portal upload to another case, with a recorded reason."""
+    arrival = arrival_case_id(db, doc) if doc.source == 'portal' else None
+    if not arrival or arrival == case.id:
+        return None
+    reason = (payload.move_reason or '').strip()
+    if len(reason) < MIN_REASON:
+        fail(409, 'move_needs_reason',
+             'המסמך הגיע מהלקוח לתיק אחר. כדי להעביר אותו לתיק זה יש לכתוב סיבה')
+    return arrival, reason
 
 
 def assign(db, document_id, payload, actor):
@@ -191,9 +222,7 @@ def assign(db, document_id, payload, actor):
     if doc.version != payload.version:
         fail(409, 'conflict', 'עובדת אחרת עדכנה את המסמך; רעננו')
     case, case_created = _find_case(db, client, payload.year, payload.create_case)
-    arrival = arrival_case_id(db, doc) if doc.source == 'portal' else None
-    if arrival and arrival != case.id:
-        fail(409, 'cross_case', 'המסמך הגיע מהלקוח לתיק אחר; לא ניתן להעביר אותו לתיק זה')
+    move = _check_move(db, doc, case, payload, actor)
     owner = payload.owner_identifier or client.identifier
     proposal = doc.proposal or {}
     issuer = payload.issuer or proposal.get('issuer') or (doc.analysis or {}).get('issuer') or ''
@@ -201,6 +230,7 @@ def assign(db, document_id, payload, actor):
     if req.status == 'not_required':
         fail(409, 'not_assignable', 'הפריט סומן כלא נדרש')
     check_identity(db, doc, req, payload.override_reason, actor)
+    _check_other_owner(db, doc, case, client, req, req_created, payload, actor)
     replaced = None
     if req.document_id and req.document_id != doc.id:
         if not payload.replace:
@@ -233,6 +263,12 @@ def assign(db, document_id, payload, actor):
     # A chosen line with another issuer is a staff correction of the issuer.
     _record_correction(doc, payload, owner, req.issuer or issuer, actor)
     record_issuer_match(doc, req, 'staff')
+    if req_created:
+        # N4: remembered so that undoing this filing can remove a line nobody else uses.
+        doc.analysis = {**(doc.analysis or {}), 'created_line': {'requirement_id': req.id, 'label': req.label}}
+    if move is not None:
+        audit(db, actor, 'document_moved', doc.id, from_case=move[0], to_case=case.id, reason=move[1])
+        doc.meta = {**(doc.meta or {}), 'moved_from_case': move[0]}
     doc.case_id = case.id
     doc.requirement_id = req.id
     doc.status = 'review'
@@ -251,13 +287,15 @@ def assign(db, document_id, payload, actor):
     return doc, case, req, {'case': case_created, 'requirement': req_created}, replaced_view
 
 
-def unassign(db, document_id, version, actor):
+def unassign(db, document_id, version, actor, remove_created_line=False):
     doc = load_document(db, document_id)
     if doc.status not in LINKED or not doc.requirement_id:
         fail(409, 'not_assignable', 'המסמך אינו משויך לפריט ברשימה')
     _claim_version(db, doc, version)
     old_case = doc.case_id
-    _free_requirement(db, doc)
+    freed = _free_requirement(db, doc)
+    if remove_created_line:
+        _remove_created_line(db, doc, freed, actor)
     doc.case_id = arrival_case_id(db, doc)
     doc.status = 'needs_matching'
     doc.assigned_by = ''
@@ -267,6 +305,32 @@ def unassign(db, document_id, version, actor):
     audit(db, actor, 'document_unassigned', doc.id, case_id=old_case)
     db.commit()
     return doc
+
+
+def created_line_of(db, doc):
+    """The line a staff filing of this document created, while that line holds nothing else."""
+    created = (doc.analysis or {}).get('created_line')
+    if not created:
+        return None
+    req = db.get(Requirement, created.get('requirement_id'))
+    if req is None or (req.document_id and req.document_id != doc.id):
+        return None
+    others = db.scalar(select(Document.id).where(Document.requirement_id == req.id, Document.id != doc.id))
+    if others:
+        return None
+    return {'requirement_id': req.id, 'label': req.label}
+
+
+def _remove_created_line(db, doc, freed, actor):
+    line = created_line_of(db, doc)
+    if line is None:
+        fail(409, 'line_in_use', 'השורה שנוספה בשיוך משמשת מסמך אחר ולכן לא הוסרה')
+    req = db.get(Requirement, line['requirement_id'])
+    db.flush()
+    db.delete(req)
+    doc.analysis = {k: v for k, v in (doc.analysis or {}).items() if k != 'created_line'}
+    audit(db, actor, 'requirement_removed', req.case_id, requirement_id=req.id, kind=req.kind,
+          reason='created by a filing that was undone')
 
 
 def dismiss(db, document_id, version, reason, actor):

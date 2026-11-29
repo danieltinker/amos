@@ -10,6 +10,7 @@ from sqlalchemy import select
 from ..contracts import KINDS
 from ..db import Case, Client, Contact, Document, Grant, Requirement
 from ..filing import issuer_compatible
+from ..identity import evidence
 from ..security import staff_profile
 
 SYSTEM_NAME = 'המערכת'
@@ -65,15 +66,38 @@ def requirement_view(r, client_view=False):
     return out
 
 
+MOVED_RECEIPT = 'הקובץ התקבל, והמשרד העביר אותו לטיפול. אין צורך בפעולה נוספת'
+
+
+def client_may_open(db, contact_id, d) -> bool:
+    """Principle C: a client opens only (1) what that contact uploaded and (2) documents filed to a
+    line of a case it may view AND already approved by the office."""
+    if d.contact_id == contact_id:
+        return True
+    if not d.case_id or not d.requirement_id or d.status != 'approved':
+        return False
+    grant = db.scalar(select(Grant).where(Grant.contact_id == contact_id, Grant.case_id == d.case_id))
+    return bool(grant and grant.can_view_documents)
+
+
 def visible_documents(db, case_id, viewer=None):
-    """The case's documents for staff; for a client contact, all of them only when its grant
-    allows viewing documents, otherwise just the files that contact uploaded itself (V11)."""
+    """The case's documents for staff. For a client contact (principle C): its own uploads into
+    this case (a moved one as a neutral receipt) and approved filed documents when it may view."""
     query = select(Document).where(Document.case_id == case_id).order_by(Document.created_at.desc())
-    if viewer is not None:
-        grant = db.scalar(select(Grant).where(Grant.contact_id == viewer, Grant.case_id == case_id))
-        if not (grant and grant.can_view_documents):
-            query = query.where(Document.contact_id == viewer)
-    return list(db.scalars(query))
+    if viewer is None:
+        return list(db.scalars(query))
+    docs = [d for d in db.scalars(query) if client_may_open(db, viewer, d)]
+    moved = db.scalars(select(Document).where(Document.contact_id == viewer, Document.case_id != case_id))
+    docs += [d for d in moved if (d.meta or {}).get('moved_from_case') == case_id]
+    return docs
+
+
+def client_document(d, case_id):
+    """The client's line for one of its documents; a moved upload names nobody."""
+    out = serialize_doc(d, client=True)
+    if d.case_id != case_id:
+        out.update(case_id=case_id, status='moved', requirement_id=None, explanation=MOVED_RECEIPT)
+    return out
 
 
 def case_data(db,c,client_view=False,viewer=None):
@@ -82,7 +106,8 @@ def case_data(db,c,client_view=False,viewer=None):
     docs=visible_documents(db,c.id,viewer if client_view else None)
     requirements=[requirement_view(r,client_view) for r in reqs]
     result={'id':c.id,'client_id':c.client_id,'name':customer.name,'year':c.year,'version':c.version,'closed':c.closed,
-            'requirements':requirements,'documents':[serialize_doc(d,client_view) for d in docs],
+            'requirements':requirements,
+            'documents':[client_document(d,c.id) if client_view else serialize_doc(d) for d in docs],
             'missing':sum(r.status in ['missing','needs_completion'] for r in reqs),
             'received':sum(r.status in ['received','approved'] for r in reqs),'total':len(reqs),
             'approved':sum(r.status in ['approved','not_required'] for r in reqs)}
@@ -223,10 +248,8 @@ def live_suggestion(db, suggestion, document_id):
 def live_explanation(d, live):
     """(code, sentence) for staff, kept true when the suggested line changed after reading."""
     from ..explanations import text
-    stored = d.suggestion or {}
-    if not live or live.get('action') == stored.get('action'):
-        return d.explanation_code, d.explanation
-    if live['action'] == 'slot_taken':
+    # "already received" only while the line really holds another document (V11d).
+    if live and live.get('action') == 'slot_taken':
         return 'slot_taken', text('slot_taken')
     if d.explanation_code == 'slot_taken':
         return 'line_free', text('line_free')
@@ -247,6 +270,7 @@ def suggestion_view(db, suggestion, issuer=None):
             'document_issuer': issuer,
             'requirement_options': requirement_options(db, suggestion, client, issuer),
             'candidates': candidate_briefs(db, suggestion.get('candidates') or []),
+            'hints': hint_briefs(db, suggestion.get('hints')),
             'existing': suggestion.get('existing')}
 
 
@@ -258,11 +282,6 @@ def candidate_briefs(db, client_ids):
         if client:
             out.append(client_brief(client))
     return out
-
-
-def person_identifiers(d):
-    hits = (d.analysis or {}).get('identifiers') or []
-    return list(dict.fromkeys(h['value'] for h in hits if h.get('context') == 'person_id' and h.get('value')))
 
 
 def _line_owner(db, requirement_id):
@@ -302,7 +321,7 @@ def _target_owner(db, d):
 def identity_warning(db, d):
     """`{text, identifiers: [{value, client}]}` when the document's own ID numbers do not include
     the owner of the line it is filed under or suggested for (V1); otherwise None."""
-    people = person_identifiers(d)
+    people = evidence(db, d.analysis)
     if not people:
         return None
     owner, name = _target_owner(db, d)
@@ -313,7 +332,28 @@ def identity_warning(db, d):
         client = db.scalar(select(Client).where(Client.identifier == value))
         identifiers.append({'value': value, 'client': {'id': client.id, 'name': client.name} if client else None})
     text = f'במסמך מופיעה ת״ז {", ".join(people)}, ולא ת״ז של {name} ({owner})'
-    return {'text': text, 'identifiers': identifiers}
+    override = (d.analysis or {}).get('identity_override')
+    override_view = None
+    if override:
+        override_view = {'reason': override.get('reason'), 'by': override.get('by'),
+                         'by_name': actor_name(db, override.get('by')), 'at': override.get('at')}
+    return {'text': text, 'identifiers': identifiers, 'override': override_view}
+
+
+def identity_note(db, d):
+    """`"no_id_found"` when the document gives no evidence about people at all (principle A)."""
+    if d.status == 'queued' or not d.analysis:
+        return None
+    return None if evidence(db, d.analysis) else 'no_id_found'
+
+
+def hint_briefs(db, hints):
+    out = []
+    for hint in hints or []:
+        client = db.get(Client, hint.get('client_id'))
+        if client:
+            out.append({'client': client_brief(client), 'reason': hint.get('reason')})
+    return out
 
 
 def filed_reasons(db, d) -> list[str]:
@@ -352,6 +392,7 @@ def inbox_item(db, d):
             'requirement_label': requirement.label if requirement else None, 'assigned_by': d.assigned_by,
             'suggestion': suggestion_view(db, live, document_issuer(d)), 'explanation': explanation,
             'meta': d.meta or {}, 'dismiss_reason': dismiss_reason(d), 'explanation_code': explanation_code,
-            'identity_warning': identity_warning(db, d), 'filed_reasons': filed_reasons(db, d), 'assigned_by_name': actor_name(db, d.assigned_by),
+            'identity_warning': identity_warning(db, d), 'identity_note': identity_note(db, d),
+            'filed_reasons': filed_reasons(db, d), 'assigned_by_name': actor_name(db, d.assigned_by),
             'reviewed_by_name': actor_name(db, (d.proposal or {}).get('reviewed_by')),
             'readable_pages': (d.analysis or {}).get('readable_pages')}

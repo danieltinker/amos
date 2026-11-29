@@ -77,6 +77,7 @@ MSG_BAD_VERSION = 'WHATSAPP_GRAPH_VERSION אינו בצורה vNN.N; העתיק�
 MSG_BAD_BASE = 'WHATSAPP_GRAPH_BASE חייב להתחיל ב־https://'
 
 REASON_NETWORK = 'אין חיבור לשרתי וואטסאפ'
+REASON_STORAGE_FULL = 'אין מספיק מקום פנוי בשרת; הקובץ יורד שוב כשיתפנה מקום'
 REASON_SERVER = 'שרתי וואטסאפ לא זמינים כרגע'
 REASON_URL_EXPIRED = 'קישור ההורדה פג תוקף'
 REASON_HOST = 'וואטסאפ הפנה לכתובת הורדה שאינה ברשימה המותרת ({host})'
@@ -512,6 +513,8 @@ def _store(factory, settings, claim, data, mime):
 
 def _existing_or_raise(db, media_key, exc):
     """`ingest` refused. A 409 for our own key means an earlier attempt already stored it."""
+    if exc.status_code == 507:
+        raise Transient(REASON_STORAGE_FULL)
     if exc.status_code == 409:
         earlier = db.scalar(select(Intake).where(Intake.key == media_key))
         if earlier is not None and earlier.document_id:

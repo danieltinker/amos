@@ -208,7 +208,9 @@ def test_scope_contact_cannot_reach_other_clients_cases(env):
     # Fix round 2 (V1): it came from Maya's contact but names Noam, so staff are asked to choose,
     # with Noam (named in the document) first.
     assert d.suggestion['client_id'] == 'demo-noam' and d.suggestion['action'] == 'choose_client'
-    assert d.suggestion['identity_conflict'] is True and d.suggestion['candidates'] == ['demo-noam', 'demo-maya']
+    # Fix round 4 (V11): only clients the document names are candidates; Maya is a sender hint.
+    assert d.suggestion['identity_conflict'] is True and d.suggestion['candidates'] == ['demo-noam']
+    assert {'client_id': 'demo-maya', 'reason': 'sender'} in d.suggestion['hints']
 
 
 def test_scope_office_general_inbox_files_automatically(env):

@@ -15,6 +15,7 @@ from .filing import AUTO_OWNER_BASES, Facts, build_suggestion, find_slot, is_res
 from .routing import Route, decide_route
 from .senders import resolve_sender
 from .explanations import explain
+from .identity import evidence
 from .storage import inspect, save_original, read_original
 
 def touch_case(db, case_id):
@@ -44,6 +45,37 @@ def safe_filename(raw: str) -> str:
     return name[:180] or 'document'
 
 
+BLOCKING_FILED = ('review', 'needs_completion', 'approved')
+BLOCKING_UNFILED = ('queued', 'needs_matching', 'restricted')
+
+
+def _office_copy(db, sha, case_id):
+    """The earlier copy that makes a staff or connector upload "already received" (principle D):
+    one in the same case; else one filed, under review or approved; else an unfiled office or
+    connector copy. A client's own unapproved portal upload and any dismissed document never block."""
+    if case_id:
+        same_case = db.scalar(select(Document).where(Document.sha256 == sha, Document.case_id == case_id))
+        if same_case:
+            return same_case
+    candidates = list(db.scalars(select(Document).where(Document.sha256 == sha).order_by(Document.created_at)))
+    for doc in candidates:
+        if doc.requirement_id and doc.status in BLOCKING_FILED and (doc.source != 'portal' or doc.status == 'approved'):
+            return doc
+    for doc in candidates:
+        if doc.source != 'portal' and doc.status in BLOCKING_UNFILED + BLOCKING_FILED:
+            return doc
+    return None
+
+
+def ensure_free_space(settings):
+    """Refuse new originals below TIK_MIN_FREE_MB (V17): 507 instead of a half-written store."""
+    import shutil
+    free_mb = shutil.disk_usage(settings.data_dir).free // (1024 * 1024)
+    if free_mb < settings.min_free_mb:
+        raise HTTPException(507, {'code': 'storage_full', 'retriable': True,
+                                  'message': 'אין מספיק מקום פנוי בשרת לשמירת מסמכים. הקובץ לא נשמר; פנו למנהל המערכת'})
+
+
 def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, actor,
            channel=None, entry=None, sender='', meta=None):
     existing_event = db.scalar(select(Intake).where(Intake.key==key))
@@ -60,6 +92,7 @@ def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, ac
     # parsed, stored or any row is written.
     malware.scan(data, settings)
     mime, pages = inspect(data, settings)
+    ensure_free_space(settings)
     sha = save_original(data, settings)
     context={'case_id':case_id,'contact_id':contact_id,'sha256':sha}
     # Portal: deduplicate only within the authorised case, so a client learns nothing about other
@@ -69,8 +102,7 @@ def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, ac
         same = db.scalar(select(Document).where(Document.sha256==sha, Document.case_id==case_id,
                         Document.contact_id==contact_id if case_id is None else True))
     else:
-        same = db.scalar(select(Document).where(Document.sha256==sha)
-                         .order_by(Document.requirement_id.is_(None), Document.created_at).limit(1))
+        same = _office_copy(db, sha, case_id)
     if not same and case_id is None and contact_id:
         allowed = select(Grant.case_id).where(Grant.contact_id==contact_id)
         matches = list(db.scalars(select(Document).where(Document.sha256==sha,Document.case_id.in_(allowed))))
@@ -375,7 +407,12 @@ def _code_from_suggestion(suggestion, facts) -> str:
     if suggestion.get('identity_conflict'):
         return 'identity_conflict'
     if action == 'choose_client':
-        return 'several_candidates' if len(suggestion.get('candidates') or []) > 1 else 'weak_hint'
+        if len(suggestion.get('candidates') or []) > 1:
+            return 'several_candidates'
+        hinted = {h['client_id'] for h in suggestion.get('hints') or []}
+        if len(hinted) > 1:
+            return 'only_hints'
+        return 'weak_hint' if hinted or suggestion.get('candidates') else 'owner_unknown'
     if action == 'new_client':
         return 'owner_unknown'
     if action == 'add_requirement':
@@ -405,7 +442,7 @@ def hinted_requirement(db, doc):
 
 def _file_into_hint(db, doc, proposal, facts, req):
     """Staff chose this line at upload. After the identity check, it is preferred."""
-    people = person_identifiers(doc.analysis)
+    people = evidence(db, doc.analysis)
     if people and req.owner_identifier not in people:
         return False, 'identity_conflict'
     if proposal is not None and proposal.kind and proposal.kind != req.kind:
@@ -427,11 +464,6 @@ def record_issuer_match(doc, req, basis):
     line). Approval honours it for this requirement only (app/api/documents.py `_contradicts`)."""
     doc.analysis = {**(doc.analysis or {}), 'issuer_match': {'requirement_id': req.id, 'basis': basis}}
 
-
-def person_identifiers(analysis) -> list[str]:
-    """Personal ID numbers the document itself contains (from the stored analysis summary)."""
-    hits = (analysis or {}).get('identifiers') or []
-    return list(dict.fromkeys(h['value'] for h in hits if h.get('context') == 'person_id' and h.get('value')))
 
 
 def _take_line(db, doc, req) -> bool:
