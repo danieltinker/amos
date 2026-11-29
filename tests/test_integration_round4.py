@@ -383,3 +383,39 @@ def test_not_on_list_sentence_and_neutral_sectors(office):
     assert clients['demo-dana']['sector_label'] == 'מתן שירותים'
     assert clients['demo-noam']['sector_label'] == 'חנות'
     assert clients['demo-dana']['occupation'] == 'מתן שירותים'
+
+
+# ---------------------------------------------------------------- after the UI's final walk
+
+def test_a_lines_document_id_is_hidden_unless_the_client_may_open_it(office):
+    app, client = office
+    doc_id = upload(client, 'provident-dana-2025.pdf')
+    process(client)
+    assert detail(client, doc_id)['requirement_id'] == 'demo-dana-2025-provident'
+    dana = portal_client(app, '050-0000003')
+    line = next(r for r in dana.get('/api/cases/demo-dana-2025').json()['requirements']
+                if r['id'] == 'demo-dana-2025-provident')
+    assert line['document_id'] is None and line['status'] == 'received'
+    assert approve(client, doc_id, 'demo-dana-2025-provident').status_code == 200
+    line = next(r for r in dana.get('/api/cases/demo-dana-2025').json()['requirements']
+                if r['id'] == 'demo-dana-2025-provident')
+    assert line['document_id'] == doc_id
+
+
+def test_storage_full_is_not_retriable_and_says_who_frees_space(tmp_path):
+    app = make_app(tmp_path, min_free_mb=10 ** 12)
+    client = staff_client(app)
+    r = client.post('/api/intake/uploads', data={'upload_id': 's2', 'channel': 'paper'},
+                    files={'file': ('p.pdf', he_bytes('provident-dana-2025.pdf'), 'application/pdf')})
+    detail_ = r.json()['detail']
+    assert r.status_code == 507 and detail_['retriable'] is False
+    assert 'לפנות מקום' in detail_['message']
+    e = client.post('/api/intake/email-file', data={'upload_id': 'e2'},
+                    files={'file': ('m.eml', b'From: a@example.invalid\r\nMessage-ID: <s@x.invalid>\r\n'
+                                    b'Content-Type: application/pdf; name="a.pdf"\r\n'
+                                    b'Content-Disposition: attachment; filename="a.pdf"\r\n'
+                                    b'Content-Transfer-Encoding: base64\r\n\r\n'
+                                    + __import__('base64').encodebytes(he_bytes('provident-dana-2025.pdf')),
+                                    'message/rfc822')})
+    assert e.status_code == 507 and e.json()['detail']['retriable'] is False
+    assert 'לפנות מקום' in e.json()['detail']['message']

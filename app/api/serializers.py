@@ -105,6 +105,12 @@ def case_data(db,c,client_view=False,viewer=None):
     reqs=list(db.scalars(select(Requirement).where(Requirement.case_id==c.id)))
     docs=visible_documents(db,c.id,viewer if client_view else None)
     requirements=[requirement_view(r,client_view) for r in reqs]
+    if client_view and viewer is not None:
+        # A line names its document only when this client session may open it (principle C).
+        for view,r in zip(requirements,reqs):
+            held=db.get(Document,r.document_id) if r.document_id else None
+            if held is None or not client_may_open(db,viewer,held):
+                view['document_id']=None
     result={'id':c.id,'client_id':c.client_id,'name':customer.name,'year':c.year,'version':c.version,'closed':c.closed,
             'requirements':requirements,
             'documents':[client_document(d,c.id) if client_view else serialize_doc(d) for d in docs],

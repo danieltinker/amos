@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, UploadFile, File, Form
 from sqlalchemy.exc import IntegrityError
 
 from ..connectors import email as email_connector
+from ..pipeline import STORAGE_FULL_MESSAGE
 from .deps import auth, error, factory_of, read_upload, require_staff, settings_of
 from .serializers import serialize_doc
 
@@ -39,7 +40,8 @@ async def email_file(request: Request, file: UploadFile = File(...), upload_id: 
             raise error(status, rejected.code, rejected.message)
         except email_connector.StorageFull:
             db.rollback()
-            raise error(507, 'storage_full', 'אין מספיק מקום פנוי בשרת לשמירת מסמכים. ההודעה לא נשמרה; פנו למנהל המערכת')
+            raise HTTPException(507, {'code': 'storage_full', 'retriable': False,
+                                      'message': STORAGE_FULL_MESSAGE})
         except email_connector.ScannerUnavailable:
             db.rollback()
             raise error(503, 'scanner_unavailable', email_connector.SCANNER_DOWN_MESSAGE)

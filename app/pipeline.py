@@ -67,13 +67,17 @@ def _office_copy(db, sha, case_id):
     return None
 
 
+STORAGE_FULL_MESSAGE = 'אין מספיק מקום פנוי בשרת, ולכן שום דבר לא נשמר. ניסיון חוזר לא יעזור: האחראי על המערכת צריך לפנות מקום בשרת'
+
+
 def ensure_free_space(settings):
     """Refuse new originals below TIK_MIN_FREE_MB (V17): 507 instead of a half-written store."""
     import shutil
     free_mb = shutil.disk_usage(settings.data_dir).free // (1024 * 1024)
     if free_mb < settings.min_free_mb:
-        raise HTTPException(507, {'code': 'storage_full', 'retriable': True,
-                                  'message': 'אין מספיק מקום פנוי בשרת לשמירת מסמכים. הקובץ לא נשמר; פנו למנהל המערכת'})
+        # Pressing retry cannot free a disk (round 4 follow-up): not retriable.
+        raise HTTPException(507, {'code': 'storage_full', 'retriable': False,
+                                  'message': STORAGE_FULL_MESSAGE})
 
 
 def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, actor,
