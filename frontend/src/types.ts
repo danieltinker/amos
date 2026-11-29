@@ -198,6 +198,7 @@ export interface ClientRecord {
   email: string;
   license: string;
   version: number;
+  sector_label?: string;
 }
 
 export interface ProfitSuggestion {
@@ -345,8 +346,10 @@ export interface Suggestion {
   requirement_options?: RequirementOption[];
   /** The issuer the document names (employer, bank), when the analyzer found one. */
   document_issuer?: string | null;
-  /** Clients the document could belong to, the one it names first. */
+  /** Clients whose ID number is in the document. */
   candidates?: ClientRef[];
+  /** Weaker signals: who sent it, what staff marked, who owns a line, a name in the text. */
+  hints?: { client: ClientRef; reason: 'sender' | 'staff_hint' | 'line_owner' | 'name_in_text' | string }[];
   /** The document already on the line, when `action == 'slot_taken'`. */
   existing?: { document_id: string; filename: string; status: DocumentStatus; created_at: number } | null;
 }
@@ -354,6 +357,9 @@ export interface Suggestion {
 export interface IdentityWarning {
   text: string;
   identifiers: { value: string; client: { id: string; name: string } | null }[];
+  /** The reason recorded when someone filed or approved anyway. */
+  reason?: string | null;
+  override_reason?: string | null;
 }
 
 export interface RequirementOption {
@@ -409,6 +415,10 @@ export interface InboxItem {
   identity_warning?: IdentityWarning | null;
   /** Why it was filed (the analyzer's reasons, or who filed it). */
   filed_reasons?: string[];
+  /** `no_id_found`: the document has no readable ID number at all. */
+  identity_note?: string | null;
+  /** For a portal upload: the client whose portal it came through. */
+  arrival_client?: { id: string; name: string } | null;
 }
 
 export type InboxTab = 'todo' | 'review' | 'done';
@@ -481,6 +491,8 @@ export interface DocumentDetail extends InboxItem {
   history: { actor: string; action: string; details: Record<string, unknown>; time: number }[];
   /** Short Hebrew analyzer notes for staff. */
   notes?: string[];
+  /** The list line that filing this document created, while it can still be removed. */
+  created_line?: { requirement_id: string; label: string } | null;
 }
 
 export interface AssignRequest {
@@ -499,6 +511,10 @@ export interface AssignRequest {
   replace?: boolean;
   /** Staff reason for filing although the document names someone else. */
   override_reason?: string;
+  /** Reason for filing under a new line in another person's name. */
+  other_owner_reason?: string;
+  /** Reason for moving a portal upload to another client's case. */
+  move_reason?: string;
 }
 
 export interface AssignResponse {
@@ -535,6 +551,8 @@ export interface ClientListItem {
   email: string;
   occupation: string;
   sector: Sector;
+  /** Neutral Hebrew label for the sector, from the server. */
+  sector_label?: string;
   entity_type: EntityType;
   version: number;
   cases: ClientCaseSummary[];

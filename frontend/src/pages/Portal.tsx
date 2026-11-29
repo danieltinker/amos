@@ -1,5 +1,5 @@
 import { useState, type ChangeEvent } from 'react';
-import { cases as casesApi } from '../api';
+import { cases as casesApi, isRetriable } from '../api';
 import { Brand } from '../components/Brand';
 import { FileName } from '../components/FileName';
 import { Button, IconButton } from '../components/Button';
@@ -205,6 +205,8 @@ interface UploadItem {
   progress: number;
   duplicate: boolean;
   error: string;
+  /** False when sending again cannot help (wrong type, too large). */
+  retriable?: boolean;
 }
 
 function uploadSummary(items: UploadItem[]): { kind: 'info' | 'warn'; text: string } | null {
@@ -213,7 +215,9 @@ function uploadSummary(items: UploadItem[]): { kind: 'info' | 'warn'; text: stri
   if (!stored && !failed) return null;
   if (!failed) return { kind: 'info', text: stored === 1 ? 'קיבלנו את הקובץ. הוא ממתין לבדיקת המשרד. אין צורך לשלוח שוב.' : `קיבלנו ${stored} קבצים. הם ממתינים לבדיקת המשרד. אין צורך לשלוח שוב.` };
   const storedText = stored === 1 ? 'קובץ אחד התקבל' : `${stored} קבצים התקבלו`;
-  const failedText = failed === 1 ? 'קובץ אחד לא הועלה — נסו שוב רק אותו.' : `${failed} קבצים לא הועלו — נסו שוב רק אותם.`;
+  const canRetry = items.some(i => i.state === 'failed' && i.retriable !== false);
+  const failedCount = failed === 1 ? 'קובץ אחד לא הועלה' : `${failed} קבצים לא הועלו`;
+  const failedText = canRetry ? `${failedCount} — אפשר לנסות שוב.` : `${failedCount}. הסיבה כתובה ליד הקובץ.`;
   return { kind: 'warn', text: stored ? `${storedText}. ${failedText}` : failedText };
 }
 
@@ -237,21 +241,25 @@ function PortalUpload({ caseData, onClose }: { caseData: CaseData; onClose: () =
 
   async function send() {
     setRunning(true);
-    for (const item of items.filter(i => i.state === 'selected' || i.state === 'failed')) {
+    for (const item of items.filter(i => i.state === 'selected' || (i.state === 'failed' && i.retriable !== false))) {
+      if (item.file.size > 20 * 1024 * 1024) {
+        update(item.key, { state: 'failed', error: 'הקובץ גדול מ־20 MB. אפשר לצלם שוב, או לשלוח קובץ קטן יותר.', retriable: false });
+        continue;
+      }
       update(item.key, { state: 'uploading', progress: 0, error: '' });
       try {
         const result = await casesApi.upload(caseData.id, item.file, item.key, item.file.name, progress => update(item.key, { progress }));
         update(item.key, { state: 'stored', progress: 100, duplicate: result.duplicate });
       } catch (problem) {
-        update(item.key, { state: 'failed', error: messageOf(problem) });
+        update(item.key, { state: 'failed', error: messageOf(problem), retriable: isRetriable(problem) });
       }
     }
     setRunning(false);
   }
 
-  const pending = items.filter(i => i.state === 'selected' || i.state === 'failed').length;
+  const pending = items.filter(i => i.state === 'selected' || (i.state === 'failed' && i.retriable !== false)).length;
   const summary = uploadSummary(items);
-  const anyFailed = items.some(i => i.state === 'failed');
+  const anyFailed = items.some(i => i.state === 'failed' && i.retriable !== false);
 
   return (
     <Dialog

@@ -10,6 +10,7 @@ let csrfToken = '';
 export function isRetriable(problem: unknown): boolean {
   if (!(problem instanceof ApiError)) return true;
   if (typeof problem.extra.retriable === 'boolean') return problem.extra.retriable;
+  if (problem.code === 'storage_full' || problem.status === 507) return false;
   return problem.status === 0 || problem.status >= 500 || problem.status === 409;
 }
 
@@ -154,7 +155,8 @@ export const documents = {
   previewUrl: (id: string, page: number) => assetUrl(`/documents/${id}/preview` + query({ page })),
   review: (id: string, request: T.ReviewRequest) => post<T.CaseDocument>(`/documents/${id}/review`, request),
   assign: (id: string, request: T.AssignRequest) => post<T.AssignResponse>(`/documents/${id}/assign`, request),
-  unassign: (id: string, version: number) => post<T.DocumentDetail>(`/documents/${id}/unassign`, { version }),
+  unassign: (id: string, version: number, removeCreatedLine = false) =>
+    post<T.DocumentDetail>(`/documents/${id}/unassign`, { version, ...(removeCreatedLine ? { remove_created_line: true } : {}) }),
   dismiss: (id: string, version: number, reason: string) =>
     post<T.DocumentDetail>(`/documents/${id}/dismiss`, { version, reason }),
   reanalyze: (id: string, version: number) => post<T.DocumentDetail>(`/documents/${id}/reanalyze`, { version }),

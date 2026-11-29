@@ -73,7 +73,7 @@ export const ENTITY_TYPES: [EntityType, string][] = [
 ];
 
 export const SECTORS: [Sector, string][] = [
-  ['services', 'נותן שירותים'],
+  ['services', 'שירותים'],
   ['shop', 'חנות'],
   ['other', 'אחר'],
 ];
