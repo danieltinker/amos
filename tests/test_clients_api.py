@@ -31,6 +31,9 @@ def new_client(c, **extra):
     return c.post('/api/clients', json=body)
 
 
+CONTACT_KEYS = {'id', 'name', 'phone', 'email', 'active', 'can_view_documents', 'client_id', 'created_at'}
+
+
 def grants(app, contact_id):
     with app.state.factory() as db:
         return {g.case_id: g.can_view_documents for g in db.query(Grant).filter_by(contact_id=contact_id)}
@@ -108,8 +111,9 @@ def test_add_contact_grants_every_open_case(env):
     assert r.status_code == 200, r.text
     contact = r.json()
     assert contact['phone'] == '972501234567' and contact['email'] == 'partner@example.invalid'
-    assert contact['client_id'] == 'demo-noam'
-    assert contact['grants'] == [{'case_id': 'demo-noam-2025', 'can_view_documents': False}]
+    assert contact['client_id'] == 'demo-noam' and contact['can_view_documents'] is False
+    assert set(contact) == CONTACT_KEYS
+    assert grants(app, contact['id']) == {'demo-noam-2025': False}
     listed = c.get('/api/clients/demo-noam/contacts').json()
     assert {x['id'] for x in listed} == {'demo-noam-contact', contact['id']}
 

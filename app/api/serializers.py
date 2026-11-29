@@ -3,10 +3,16 @@
 Client (portal) sessions get a fixed whitelist; `suggestion`, `analysis`, `meta`,
 `sender` and `assigned_by` are staff-only and never serialised for them.
 """
+from types import SimpleNamespace
+
 from sqlalchemy import select
 
 from ..contracts import KINDS
-from ..db import Case, Client, Contact, Document, Requirement
+from ..db import Case, Client, Contact, Document, Grant, Requirement
+from ..security import staff_profile
+
+SYSTEM_NAME = 'המערכת'
+SYSTEM_ACTORS = {'worker', 'auto', 'connector', 'system'}
 
 CLIENT_DOCUMENT_FIELDS = ['id', 'case_id', 'filename', 'mime', 'pages', 'source', 'status',
                           'requirement_id', 'version', 'created_at', 'explanation']
@@ -70,12 +76,33 @@ def requirement_brief(r):
     return {'case_id': r.case_id} | requirement_view(r)
 
 
-def contact_data(contact, grants=None):
-    out = {'id': contact.id, 'name': contact.name, 'phone': contact.phone, 'email': contact.email,
-           'active': contact.active, 'client_id': contact.client_id, 'created_at': contact.created_at}
-    if grants is not None:
-        out['grants'] = [{'case_id': g.case_id, 'can_view_documents': g.can_view_documents} for g in grants]
-    return out
+def can_view_documents(db, contact, client_id=None):
+    """Whether the contact may view documents in the client's cases (its enrolled client by default)."""
+    client_id = client_id or contact.client_id
+    query = select(Grant.can_view_documents).where(Grant.contact_id == contact.id)
+    if client_id:
+        query = query.join(Case, Case.id == Grant.case_id).where(Case.client_id == client_id)
+    return any(db.scalars(query))
+
+
+def contact_data(db, contact, client_id=None):
+    """The one contact shape used by every endpoint."""
+    return {'id': contact.id, 'name': contact.name, 'phone': contact.phone, 'email': contact.email,
+            'active': contact.active, 'can_view_documents': can_view_documents(db, contact, client_id),
+            'client_id': contact.client_id, 'created_at': contact.created_at}
+
+
+def actor_name(db, actor):
+    """A readable name for an audit/filing actor id, resolved on the server."""
+    if not actor:
+        return None
+    if actor in SYSTEM_ACTORS:
+        return SYSTEM_NAME
+    contact = db.get(Contact, actor)
+    if contact:
+        return contact.name
+    name = staff_profile(db, SimpleNamespace(role='staff', actor_id=actor))['display_name']
+    return name or actor
 
 
 def sender_label(db, address):
@@ -94,6 +121,24 @@ def sender_label(db, address):
     return address
 
 
+def requirement_options(db, suggestion, client):
+    """Open requirements of the suggested kind and owner in the suggested case, when there is a choice."""
+    case_id = suggestion.get('case_id')
+    kind = suggestion.get('kind')
+    if not case_id or not kind:
+        return []
+    owner = suggestion.get('owner_identifier') or (client.identifier if client else None)
+    query = select(Requirement).where(Requirement.case_id == case_id, Requirement.kind == kind,
+                                      Requirement.status != 'not_required').order_by(Requirement.issuer, Requirement.id)
+    if owner:
+        query = query.where(Requirement.owner_identifier == owner)
+    reqs = list(db.scalars(query))
+    if len(reqs) < 2:
+        return []
+    return [{'requirement_id': r.id, 'label': r.label, 'issuer': r.issuer, 'status': r.status,
+             'case_id': r.case_id} for r in reqs]
+
+
 def suggestion_view(db, suggestion):
     if not suggestion:
         return None
@@ -104,10 +149,11 @@ def suggestion_view(db, suggestion):
             'requirement_id': suggestion.get('requirement_id'), 'kind': kind,
             'kind_label': KINDS.get(kind) if kind else None, 'year': suggestion.get('year'),
             'owner_identifier': suggestion.get('owner_identifier'),
-            'reasons': list(suggestion.get('reasons', []))}
+            'reasons': list(suggestion.get('reasons', [])),
+            'requirement_options': requirement_options(db, suggestion, client)}
 
 
-def _effective(d):
+def effective_kind_year(d):
     """Kind/year as staff corrected them, else as proposed."""
     proposal = d.proposal or {}
     correction = proposal.get('staff_correction') or {}
@@ -119,7 +165,7 @@ def inbox_item(db, d):
     case = db.get(Case, d.case_id) if d.case_id else None
     client = db.get(Client, case.client_id) if case else None
     requirement = db.get(Requirement, d.requirement_id) if d.requirement_id else None
-    kind, year = _effective(d)
+    kind, year = effective_kind_year(d)
     if year is None and case is not None and requirement is not None:
         year = case.year
     return {'id': d.id, 'filename': d.filename, 'pages': d.pages, 'mime': d.mime, 'status': d.status,
@@ -129,4 +175,6 @@ def inbox_item(db, d):
             'client': client_brief(client), 'case_id': d.case_id, 'requirement_id': d.requirement_id,
             'requirement_label': requirement.label if requirement else None, 'assigned_by': d.assigned_by,
             'suggestion': suggestion_view(db, d.suggestion), 'explanation': d.explanation,
-            'meta': d.meta or {}}
+            'meta': d.meta or {}, 'assigned_by_name': actor_name(db, d.assigned_by),
+            'reviewed_by_name': actor_name(db, (d.proposal or {}).get('reviewed_by')),
+            'readable_pages': (d.analysis or {}).get('readable_pages')}

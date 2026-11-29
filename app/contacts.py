@@ -44,8 +44,3 @@ def contacts_for_client(db, client_id):
     granted = select(Grant.contact_id).where(Grant.case_id.in_(case_ids))
     return list(db.scalars(select(Contact).where((Contact.client_id == client_id) | Contact.id.in_(granted))
                            .order_by(Contact.created_at)))
-
-
-def grants_for(db, contact_id, client_id):
-    case_ids = select(Case.id).where(Case.client_id == client_id)
-    return list(db.scalars(select(Grant).where(Grant.contact_id == contact_id, Grant.case_id.in_(case_ids))))

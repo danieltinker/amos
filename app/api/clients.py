@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from ..contacts import contacts_for_client, grant_enrolled_contacts, grant_open_cases, grants_for
+from ..contacts import contacts_for_client, grant_enrolled_contacts, grant_open_cases
 from ..contracts import KINDS, NewClient
 from ..db import Case, Client, Contact, Requirement, audit
 from ..security import staff
@@ -123,6 +123,17 @@ def _load_client(db, client_id):
     return client
 
 
+@router.get('/api/clients/{client_id}')
+def get_client(client_id: str, request: Request):
+    """→ {client: <list item>, cases: [<full case data>], contacts: [<contact>]}."""
+    with factory_of(request)() as db:
+        require_staff(auth(request, db))
+        client = _load_client(db, client_id)
+        cases = db.scalars(select(Case).where(Case.client_id == client.id).order_by(Case.year.desc()))
+        return {'client': client_row(db, client), 'cases': [case_data(db, case) for case in cases],
+                'contacts': [contact_data(db, c, client.id) for c in contacts_for_client(db, client.id)]}
+
+
 @router.patch('/api/clients/{client_id}')
 def patch_client(client_id: str, payload: ClientPatch, request: Request):
     """The identifier is not editable here: requirements carry it as their owner."""
@@ -188,7 +199,7 @@ def list_contacts(client_id: str, request: Request):
     with factory_of(request)() as db:
         require_staff(auth(request, db))
         client = _load_client(db, client_id)
-        return [contact_data(c, grants_for(db, c.id, client.id)) for c in contacts_for_client(db, client.id)]
+        return [contact_data(db, c, client.id) for c in contacts_for_client(db, client.id)]
 
 
 def _normalized_contact_fields(phone, email):
@@ -235,7 +246,7 @@ def add_contact(client_id: str, payload: NewContact, request: Request):
         audit(db, a.actor_id, 'contact_granted', contact.id, client_id=client.id,
               can_view_documents=payload.can_view_documents)
         db.commit()
-        return contact_data(contact, grants_for(db, contact.id, client.id))
+        return contact_data(db, contact, client.id)
 
 
 @router.patch('/api/contacts/{contact_id}')
@@ -263,4 +274,4 @@ def patch_contact(contact_id: str, payload: ContactPatch, request: Request):
         audit(db, a.actor_id, 'contact_updated', contact.id,
               fields=sorted(k for k, v in payload.model_dump().items() if v is not None))
         db.commit()
-        return contact_data(contact)
+        return contact_data(db, contact)
