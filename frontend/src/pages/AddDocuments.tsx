@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
-import { documents, intake } from '../api';
+import { documents, intake, isRetriable } from '../api';
 import { FileName } from '../components/FileName';
 import { Button, IconButton } from '../components/Button';
 import { ClientPicker } from '../components/ClientPicker';
@@ -14,7 +14,7 @@ import { suggestionPhrase, whatOf } from '../lib/describe';
 import { DocumentPanel } from './DocumentPanel';
 import { CURRENT_TAX_YEAR, fileSize, newId, yearChoices } from '../lib/format';
 import { messageOf } from '../lib/hooks';
-import type { ClientRef, DocumentDetail, ManualChannel } from '../types';
+import type { ClientRef, DocumentDetail, ManualChannel, UploadResponse } from '../types';
 
 type Step = 'channel' | 'files' | 'results';
 
@@ -29,16 +29,22 @@ interface Line {
   error: string;
   documentId: string;
   duplicate: boolean;
+  duplicateOf?: UploadResponse['duplicate_of'];
+  /** False when trying again cannot help (wrong type, too large, empty). */
+  retriable?: boolean;
   detail: DocumentDetail | null;
   /** For attachments that came out of a saved email. */
   fromEmail?: string;
 }
 
-const CHANNELS: { id: ManualChannel; label: string; hint: string; icon: IconName }[] = [
-  { id: 'email', label: 'במייל', hint: 'קבצים ששמרתם מהמייל, או ההודעה כולה', icon: 'mail' },
-  { id: 'whatsapp', label: 'בוואטסאפ', hint: 'תמונות ומסמכים ששמרתם מהשיחה', icon: 'whatsapp' },
-  { id: 'paper', label: 'נמסרו במשרד', hint: 'מסמכים שסרקתם או צילמתם במשרד', icon: 'paper' },
+const CHANNELS: { id: ManualChannel; arrived: string; label: string; hint: string; icon: IconName }[] = [
+  { id: 'email', arrived: 'הגיעו במייל', label: 'במייל', hint: 'קבצים ששמרתם מהמייל, או ההודעה כולה', icon: 'mail' },
+  { id: 'whatsapp', arrived: 'הגיעו בוואטסאפ', label: 'בוואטסאפ', hint: 'תמונות ומסמכים ששמרתם מהשיחה', icon: 'whatsapp' },
+  { id: 'paper', arrived: 'נמסרו במשרד', label: 'נמסרו במשרד', hint: 'מסמכים שסרקתם או צילמתם במשרד', icon: 'paper' },
 ];
+
+const FILE_LIMIT_MB = 20;
+const EMAIL_LIMIT_MB = 25;
 
 const ACCEPT_FILES = 'application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png';
 const ACCEPT_EMAIL = ACCEPT_FILES + ',message/rfc822,.eml';
@@ -55,10 +61,12 @@ interface AddDocumentsProps {
   initialFiles?: File[];
   presetClient?: ClientRef | null;
   presetYear?: number;
+  /** The line on the client page the upload was started from. */
+  presetRequirementId?: string;
   onClose: () => void;
 }
 
-export function AddDocuments({ initialFiles = [], presetClient = null, presetYear, onClose }: AddDocumentsProps) {
+export function AddDocuments({ initialFiles = [], presetClient = null, presetYear, presetRequirementId, onClose }: AddDocumentsProps) {
   const [step, setStep] = useState<Step>('channel');
   const [channel, setChannel] = useState<ManualChannel>('paper');
   const [lines, setLines] = useState<Line[]>(() => initialFiles.map(lineFor));
@@ -126,19 +134,25 @@ export function AddDocuments({ initialFiles = [], presetClient = null, presetYea
       sender: sender.trim() || undefined,
       clientId: knowOwner && client ? client.id : undefined,
       year: knowOwner && client ? year : undefined,
+      requirementId: knowOwner && client && client.id === presetClient?.id && year === presetYear ? presetRequirementId : undefined,
       onProgress: progress => update(line.key, { progress }),
     });
-    update(line.key, { state: 'saved', progress: 100, documentId: result.document.id, duplicate: result.duplicate });
+    update(line.key, { state: 'saved', progress: 100, documentId: result.document.id, duplicate: result.duplicate, duplicateOf: result.duplicate_of ?? null });
     if (!result.duplicate) void watchAnalysis(line.key, result.document.id);
   }
 
   async function sendOne(line: Line) {
+    const limit = isEmailFile(line.file!) ? EMAIL_LIMIT_MB : FILE_LIMIT_MB;
+    if (line.file!.size > limit * 1024 * 1024) {
+      update(line.key, { state: 'failed', error: `הקובץ גדול מ־${limit} MB, ולכן לא נשלח. אפשר לבקש מהשולח קובץ קטן יותר.`, retriable: false });
+      return;
+    }
     update(line.key, { state: 'uploading', error: '', progress: 0 });
     try {
       if (isEmailFile(line.file!)) await sendEmail(line);
       else await sendFile(line);
     } catch (problem) {
-      update(line.key, { state: 'failed', error: messageOf(problem) });
+      update(line.key, { state: 'failed', error: messageOf(problem), retriable: isRetriable(problem) });
     }
   }
 
@@ -211,7 +225,7 @@ export function AddDocuments({ initialFiles = [], presetClient = null, presetYea
       {step === 'results' && <ResultsStep lines={lines} running={running} onRetry={retry} onOpen={line => setOpenLine(line.key)} />}
       {openDetail && (
         <DocumentPanel
-          id={openDetail.documentId}
+          id={openDetail.duplicateOf?.document_id ?? openDetail.documentId}
           focus="client"
           onClose={() => setOpenLine('')}
           onChanged={() => void refreshLine(openDetail.key, openDetail.documentId)}
@@ -276,7 +290,7 @@ function FilesStep(props: FilesStepProps) {
 
   return (
     <div className="stack">
-      <p className="chosen-channel"><Icon name={chosen.icon} /> הגיעו {chosen.label}</p>
+      <p className="chosen-channel"><Icon name={chosen.icon} /> {chosen.arrived}</p>
       <label className={'dropzone' + (over ? ' dropzone--over' : '')} onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={onDrop}>
         <Icon name="upload" size={32} />
         <b>גררו לכאן קבצים, או לחצו לבחירה</b>
@@ -310,7 +324,7 @@ function FilesStep(props: FilesStepProps) {
         />
       )}
 
-      <Checkbox label="אני יודעת של מי זה" checked={props.knowOwner} onChange={e => props.setKnowOwner(e.target.checked)} />
+       <Checkbox label="ידוע של מי המסמכים" checked={props.knowOwner} onChange={e => props.setKnowOwner(e.target.checked)} />
       {props.knowOwner && (
         <div className="field-grid owner-grid">
           <ClientPicker label="הלקוח" value={props.client} onChange={props.setClient} autoFocus={!props.client} />
@@ -330,9 +344,7 @@ function resultText(line: Line): { text: string; tone: 'ok' | 'wait' | 'busy' | 
     case 'uploading':
       return { text: `שומרים… ${line.progress}%`, tone: 'busy' };
     case 'saved':
-      return line.duplicate
-        ? { text: 'הקובץ הזה כבר התקבל קודם. לא נשמר פעם שנייה.', tone: 'neutral' }
-        : { text: 'נשמר ✓', tone: 'wait' };
+      return line.duplicate ? { text: duplicateText(line.duplicateOf), tone: 'neutral' } : { text: 'נשמר ✓', tone: 'wait' };
     case 'reading':
       return { text: 'נשמר ✓ · קוראים את המסמך…', tone: 'busy' };
     case 'skipped':
@@ -344,6 +356,12 @@ function resultText(line: Line): { text: string; tone: 'ok' | 'wait' | 'busy' | 
   }
 }
 
+function duplicateText(where: Line['duplicateOf']): string {
+  if (!where) return 'הקובץ הזה כבר התקבל קודם. לא נשמר פעם שנייה.';
+  const place = where.client ? `בתיק של ${shortName(where.client.name)}${where.year ? ` לשנת ${where.year}` : ''}` : 'בדואר הנכנס';
+  return `הקובץ הזה כבר התקבל קודם, והוא ${place}. לא נשמר פעם שנייה.`;
+}
+
 function describeDone(detail: DocumentDetail): { text: string; tone: 'ok' | 'wait' } {
   if (detail.client && detail.requirement_id) {
     const parts = ['זוהה: ' + (detail.kind_label ?? 'מסמך'), shortName(detail.client.name)];
@@ -352,6 +370,8 @@ function describeDone(detail: DocumentDetail): { text: string; tone: 'ok' | 'wai
     return { text: parts.join(' · '), tone: 'ok' };
   }
   const suggestion = detail.suggestion;
+  if (detail.identity_warning) return { text: `נשמר ✓ · ${detail.identity_warning.text} · מחכה לאישור שלך`, tone: 'wait' };
+  if (suggestion?.action === 'slot_taken') return { text: `נשמר ✓ · כבר יש בתיק ${suggestionPhrase(suggestion)} · מחכה להחלטה שלך`, tone: 'wait' };
   if (suggestion?.client) {
     return { text: `נראה כמו ${suggestionPhrase(suggestion)} · מחכה לאישור שלך`, tone: 'wait' };
   }
@@ -363,14 +383,28 @@ function describeDone(detail: DocumentDetail): { text: string; tone: 'ok' | 'wai
   return { text: 'נשמר ✓ · מחכה לשיוך שלך' + guess, tone: 'wait' };
 }
 
+function countText(n: number, one: string, many: string): string {
+  return n === 1 ? one : `${n} ${many}`;
+}
+
+/** New documents, copies and failures are counted separately. */
+function resultsHeading(lines: Line[]): string {
+  const fresh = lines.filter(line => ['saved', 'reading', 'done'].includes(line.state) && !line.duplicate).length;
+  const copies = lines.filter(line => line.duplicate).length;
+  const failed = lines.filter(line => line.state === 'failed');
+  const retriable = failed.filter(line => line.retriable !== false && line.file).length;
+  const parts: string[] = [];
+  if (fresh) parts.push(`נשמרו ${countText(fresh, 'מסמך חדש אחד', 'מסמכים חדשים')}.`);
+  if (copies) parts.push(`${countText(copies, 'קובץ אחד', 'קבצים')} כבר ${copies === 1 ? 'התקבל' : 'התקבלו'} קודם.`);
+  if (failed.length) parts.push(`${countText(failed.length, 'קובץ אחד לא נשמר', 'קבצים לא נשמרו')}.`);
+  if (retriable) parts.push(retriable === 1 ? 'אפשר לנסות שוב את הקובץ המסומן.' : 'אפשר לנסות שוב את הקבצים המסומנים.');
+  return parts.join(' ') || 'לא נשמרו מסמכים.';
+}
+
 function ResultsStep({ lines, running, onRetry, onOpen }: { lines: Line[]; running: boolean; onRetry: (line: Line) => void; onOpen: (line: Line) => void }) {
-  const saved = lines.filter(line => ['saved', 'reading', 'done'].includes(line.state)).length;
-  const failed = lines.filter(line => line.state === 'failed').length;
   return (
     <div className="stack">
-      <h3 className="step-title" aria-live="polite">
-        {running ? 'שומרים את המסמכים…' : failed ? `נשמרו ${saved} מסמכים. ${failed === 1 ? 'קובץ אחד לא נשמר' : `${failed} קבצים לא נשמרו`} — אפשר לנסות שוב רק אותו.` : `נשמרו ${saved === 1 ? 'מסמך אחד' : `${saved} מסמכים`}.`}
-      </h3>
+      <h3 className="step-title" aria-live="polite">{running ? 'שומרים את המסמכים…' : resultsHeading(lines)}</h3>
       <ul className="result-list" aria-live="polite" aria-relevant="additions text">
         {lines.map(line => {
           const result = resultText(line);
@@ -385,17 +419,17 @@ function ResultsStep({ lines, running, onRetry, onOpen }: { lines: Line[]; runni
                 <span className="result-line__text">{result.text}</span>
                 {line.state === 'uploading' && <progress max={100} value={line.progress} aria-label={'התקדמות ' + line.name} />}
               </span>
-              {line.state === 'done' && line.detail && !line.detail.requirement_id && (
+              {((line.state === 'done' && line.detail && !line.detail.requirement_id) || (line.duplicate && line.duplicateOf)) && (
                 <Button variant="secondary" onClick={() => onOpen(line)}>פתיחה</Button>
               )}
-              {line.state === 'failed' && line.file && (
+              {line.state === 'failed' && line.file && line.retriable !== false && (
                 <Button variant="secondary" icon="refresh" onClick={() => onRetry(line)} disabled={running}>ניסיון חוזר</Button>
               )}
             </li>
           );
         })}
       </ul>
-      {!running && saved > 0 && (
+      {!running && lines.some(line => line.state === 'done' && line.detail?.requirement_id) && (
         <Notice kind="info">מסמך ששויך לתיק עדיין מחכה לבדיקה ולאישור סופי בלשונית "לבדיקה ואישור".</Notice>
       )}
     </div>

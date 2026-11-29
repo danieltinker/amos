@@ -31,12 +31,17 @@ const TO_CONNECT: Partial<Record<ConnectionId, string>> = {
   scanner: 'מי שהתקין את המערכת יכול להפעיל בדיקת וירוסים לכל קובץ שנכנס. כשהיא פועלת, קובץ חשוד לא נשמר.',
 };
 
-const COUNT_LABELS: Record<string, string> = {
-  today: 'היום',
-  week: 'השבוע',
-  pending: 'ממתינים',
-  failed: 'נכשלו',
+/** What the counts mean on each card (the server gives one meaning per card). */
+const COUNT_LABELS: Record<string, Record<string, string>> = {
+  channel: { today: 'הגיעו היום', week: 'הגיעו השבוע', pending: 'מחכים לשיוך', failed: 'בעיות פתוחות' },
+  analysis: { today: 'נקראו היום', week: 'נקראו השבוע', pending: 'מחכים לקריאה', failed: 'לא נקראו' },
+  storage: { today: 'נשמרו היום', week: 'נשמרו השבוע' },
 };
+
+function countLabels(id: ConnectionId): Record<string, string> {
+  if (id === 'email' || id === 'whatsapp') return COUNT_LABELS.channel;
+  return COUNT_LABELS[id] ?? {};
+}
 
 function ConnectionCard({ connection, isAdmin }: { connection: Connection; isAdmin: boolean }) {
   const state = STATE[connection.state];
@@ -52,13 +57,14 @@ function ConnectionCard({ connection, isAdmin }: { connection: Connection; isAdm
       {connection.last_error && <Notice kind="error">{connection.last_error}</Notice>}
       {connection.last_success_at && <p className="muted small">עבד לאחרונה: {formatWhen(connection.last_success_at)}</p>}
       {counts.length > 0 && (
-        <p className="muted small">{counts.filter(([key]) => COUNT_LABELS[key]).map(([key, value]) => `${COUNT_LABELS[key]}: ${value}`).join(' · ')}</p>
+        <p className="muted small">{counts.filter(([key]) => countLabels(connection.id)[key]).map(([key, value]) => `${countLabels(connection.id)[key]}: ${value}`).join(' · ')}</p>
       )}
       {(connection.state !== 'connected' || connection.id === 'analysis') && TO_CONNECT[connection.id] && <p className="connection__how">{TO_CONNECT[connection.id]}</p>}
-      {isAdmin && connection.technical && (
+      {isAdmin && (connection.technical?.detail || connection.technical?.last_error) && (
         <details className="disclosure connection__technical">
           <summary><Icon name="chevron" size={16} />פרטים טכניים</summary>
-          <p className="ltr-block">{connection.technical}</p>
+          {connection.technical.detail && <p>{connection.technical.detail}</p>}
+          {connection.technical.last_error && <p>{connection.technical.last_error}</p>}
         </details>
       )}
     </article>

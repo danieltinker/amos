@@ -23,7 +23,7 @@ const PROFIT_THRESHOLD_AGOROT = 7_000_000;
 
 export function ClientPage({ id, year }: { id: string; year?: number }) {
   const loaded = useLoad(() => clients.get(id), [id]);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<{ requirementId?: string } | null>(null);
   const [openDoc, setOpenDoc] = useState<string | null>(null);
   const caseList = [...(loaded.data?.cases ?? [])].sort((a, b) => b.year - a.year);
   const current = caseList.find(item => item.year === year) ?? caseList[0];
@@ -58,7 +58,7 @@ export function ClientPage({ id, year }: { id: string; year?: number }) {
           </p>
         </div>
         <div className="page-header__actions">
-          {current && <Button icon="upload" large onClick={() => setAdding(true)} disabled={current.closed}>הוספת מסמכים</Button>}
+          {current && <Button icon="upload" large onClick={() => setAdding({})} disabled={current.closed}>הוספת מסמכים</Button>}
         </div>
       </header>
 
@@ -68,7 +68,7 @@ export function ClientPage({ id, year }: { id: string; year?: number }) {
         <div className="stack">
           {current ? (
             <>
-              <RequirementLists caseData={current} onOpenDocument={setOpenDoc} onUpload={() => setAdding(true)} onChanged={reload} />
+              <RequirementLists caseData={current} onOpenDocument={setOpenDoc} onUpload={requirementId => setAdding({ requirementId })} onChanged={reload} />
               <OtherDocuments caseData={current} onOpen={setOpenDoc} />
             </>
           ) : (
@@ -86,7 +86,8 @@ export function ClientPage({ id, year }: { id: string; year?: number }) {
         <AddDocuments
           presetClient={{ id: client.id, name: client.name, identifier: client.identifier }}
           presetYear={current.year}
-          onClose={() => { setAdding(false); void reload(); }}
+          presetRequirementId={adding.requirementId}
+          onClose={() => { setAdding(null); void reload(); }}
         />
       )}
       {openDoc && <DocumentPanel id={openDoc} onClose={() => setOpenDoc(null)} onChanged={() => void reload()} />}
@@ -148,7 +149,7 @@ const OPEN_STATUSES = ['missing', 'needs_completion'];
 
 interface RequirementActions {
   onOpenDocument: (id: string) => void;
-  onUpload: () => void;
+  onUpload: (requirementId?: string) => void;
   onChanged: () => Promise<void>;
 }
 
@@ -222,8 +223,9 @@ function RequirementRow({ requirement, caseData, onOpenDocument, onUpload, onCha
             </Button>
           )}
           {OPEN_STATUSES.includes(requirement.status) && !caseData.closed && !requirement.document_id && (
-            <Button variant="secondary" icon="upload" onClick={onUpload}>העלאה</Button>
+            <Button variant="secondary" icon="upload" onClick={() => onUpload(requirement.id)}>העלאה</Button>
           )}
+          {requirement.status === 'missing' && caseData.client && <CopyRequest requirement={requirement} caseData={caseData} />}
           {requirement.status === 'missing' && !waiving && !requirement.pending_client_request && (
             <Button variant="quiet" onClick={() => setWaiving(true)}>לא נדרש</Button>
           )}
@@ -245,6 +247,42 @@ function RequirementRow({ requirement, caseData, onOpenDocument, onUpload, onCha
       {error && <Notice kind="error">{error}</Notice>}
     </li>
   );
+}
+
+/** A ready, friendly request the office can paste into WhatsApp or an email. It only copies; nothing is sent. */
+export function requestText(requirement: Requirement, caseData: CaseData): string {
+  const first = shortName(caseData.name).split(' ')[0];
+  const from = requirement.issuer && !/^[A-Z0-9-]+$/.test(requirement.issuer) ? ` (מ${requirement.issuer})` : '';
+  return [
+    `שלום ${first},`,
+    `כדי להשלים את הטיפול בשנת המס ${caseData.year} חסר לנו עוד מסמך אחד: ${requirement.label}${from}.`,
+    'אפשר לשלוח אותו בוואטסאפ, במייל או דרך אזור המסמכים באתר המשרד. צילום ברור בטלפון מספיק.',
+    'תודה רבה!',
+  ].join('\n');
+}
+
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  }
+}
+
+function CopyRequest({ requirement, caseData }: { requirement: Requirement; caseData: CaseData }) {
+  const notify = useToast();
+  async function copy() {
+    const ok = await copyToClipboard(requestText(requirement, caseData));
+    notify(ok ? 'ההודעה הועתקה. אפשר להדביק אותה בוואטסאפ או במייל ללקוח.' : 'לא הצלחנו להעתיק. אפשר לנסות שוב.', { error: !ok });
+  }
+  return <Button variant="quiet" icon="mail" onClick={copy}>העתקת הודעה ללקוח</Button>;
 }
 
 /** The client wrote that they do not have this document. Staff either waive it or say it is still needed. */
@@ -325,11 +363,11 @@ function AddRequirement({ caseData, onAdded }: { caseData: CaseData; onAdded: ()
             </optgroup>
           ))}
         </SelectField>
-        <TextField label="מי הנפיק (לא חובה)" hint="כשיש כמה מעסיקים או בנקים" value={issuer} onChange={e => setIssuer(e.target.value)} />
+        <TextField label="מי הוציא את המסמך (לא חובה)" hint="כשיש כמה מעסיקים או בנקים" value={issuer} onChange={e => setIssuer(e.target.value)} />
       </div>
       <details className="disclosure">
-        <summary><Icon name="chevron" size={16} />המסמך של מישהו אחר במשפחה?</summary>
-        <TextField label="ת״ז של בעל המסמך" value={owner} placeholder={identifier} onChange={e => setOwner(e.target.value.replace(/\D/g, '').slice(0, 9))} inputMode="numeric" dir="ltr" />
+        <summary><Icon name="chevron" size={16} />המסמך על שם מישהו אחר במשפחה?</summary>
+        <TextField label="ת״ז של מי שהמסמך על שמו" value={owner} placeholder={identifier} onChange={e => setOwner(e.target.value.replace(/\D/g, '').slice(0, 9))} inputMode="numeric" dir="ltr" />
       </details>
       {error && <Notice kind="error">{error}</Notice>}
       <div className="row">

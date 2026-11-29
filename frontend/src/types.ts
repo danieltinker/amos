@@ -252,6 +252,8 @@ export interface UploadResponse {
   duplicate: boolean;
   document: CaseDocument;
   message: string;
+  /** Staff only: where the same file already is. */
+  duplicate_of?: { document_id: string; status: DocumentStatus; client: { id: string; name: string } | null; year: number | null } | null;
 }
 
 export interface ReviewRequest {
@@ -319,7 +321,7 @@ export interface Fixture {
 
 // ---------- v0.2: inbox and documents ----------
 
-export type SuggestionAction = 'assign' | 'add_requirement' | 'open_case' | 'choose_client' | 'new_client';
+export type SuggestionAction = 'assign' | 'add_requirement' | 'open_case' | 'choose_client' | 'new_client' | 'slot_taken';
 export type Confidence = 'high' | 'medium' | 'low';
 
 export interface ClientRef {
@@ -343,6 +345,15 @@ export interface Suggestion {
   requirement_options?: RequirementOption[];
   /** The issuer the document names (employer, bank), when the analyzer found one. */
   document_issuer?: string | null;
+  /** Clients the document could belong to, the one it names first. */
+  candidates?: ClientRef[];
+  /** The document already on the line, when `action == 'slot_taken'`. */
+  existing?: { document_id: string; filename: string; status: DocumentStatus; created_at: number } | null;
+}
+
+export interface IdentityWarning {
+  text: string;
+  identifiers: { value: string; client: { id: string; name: string } | null }[];
 }
 
 export interface RequirementOption {
@@ -392,6 +403,12 @@ export interface InboxItem {
   readable_pages: number[] | null;
   /** Staff-only reason a document was marked not relevant; `explanation` stays neutral. */
   dismiss_reason?: string | null;
+  /** Why the document is where it is; `explanation` holds the matching sentence. */
+  explanation_code?: string;
+  /** The document names someone other than the client it is filed or suggested for. */
+  identity_warning?: IdentityWarning | null;
+  /** Why it was filed (the analyzer's reasons, or who filed it). */
+  filed_reasons?: string[];
 }
 
 export type InboxTab = 'todo' | 'review' | 'done';
@@ -408,7 +425,9 @@ export interface InboxProblem {
   channel: Channel | '';
   sender_label: string;
   created_at: number;
+  status?: 'failed' | 'non_document';
   reason: string;
+  reason_text?: string;
   detail: string;
 }
 
@@ -476,6 +495,10 @@ export interface AssignRequest {
   create_requirement?: boolean;
   /** Add a second line for another issuer instead of filling the existing one. */
   new_line?: boolean;
+  /** Replace the document already on the line. */
+  replace?: boolean;
+  /** Staff reason for filing although the document names someone else. */
+  override_reason?: string;
 }
 
 export interface AssignResponse {
@@ -584,8 +607,8 @@ export interface Connection {
   detail: string;
   last_success_at: number | null;
   last_error: string | null;
-  /** Setup details for administrators (host names, settings to change). */
-  technical?: string | null;
+  /** The connector's own wording, for administrators only. */
+  technical?: { detail?: string | null; last_error?: string | null } | null;
   counts: Partial<Record<'today' | 'week' | 'pending' | 'failed', number>>;
 }
 

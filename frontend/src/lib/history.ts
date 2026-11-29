@@ -75,6 +75,15 @@ function sentenceBody(entry: HistoryEntry): string {
     case 'document_reanalysis_requested':
     case 'document_reanalyzed':
       return `${fileWord(entry)} נקרא שוב ${by}`;
+    case 'document_superseded':
+      return `${fileWord(entry)} הוחלף בגרסה חדשה ${by}`;
+    case 'document_reopened':
+      return withReason(entry, `האישור של ${documentWord(entry)} בוטל ${by}`);
+    case 'identity_override':
+      return withReason(entry, `${documentWord(entry)} שויך למרות ת״ז אחרת במסמך ${by}`);
+    case 'intake_acknowledged':
+    case 'problem_acknowledged':
+      return `בעיה בקליטה סומנה כטופלה ${by}`;
     case 'document_approve':
       return `${documentWord(entry)}${year} נבדק ואושר ${by}`;
     case 'document_request_completion':

@@ -6,6 +6,13 @@ import type * as T from './types';
 
 let csrfToken = '';
 
+/** False when the server says trying again cannot help (wrong type, too large, empty). */
+export function isRetriable(problem: unknown): boolean {
+  if (!(problem instanceof ApiError)) return true;
+  if (typeof problem.extra.retriable === 'boolean') return problem.extra.retriable;
+  return problem.status === 0 || problem.status >= 500 || problem.status === 409;
+}
+
 export function setCsrf(token: string): void {
   csrfToken = token;
 }
@@ -152,6 +159,7 @@ export const documents = {
     post<T.DocumentDetail>(`/documents/${id}/dismiss`, { version, reason }),
   reanalyze: (id: string, version: number) => post<T.DocumentDetail>(`/documents/${id}/reanalyze`, { version }),
   restore: (id: string, version: number) => post<T.DocumentDetail>(`/documents/${id}/restore`, { version }),
+  reopen: (id: string, version: number, reason: string) => post<T.DocumentDetail>(`/documents/${id}/reopen`, { version, reason }),
 };
 
 // ---------- intake and inbox ----------
@@ -163,11 +171,13 @@ export interface IntakeUpload {
   sender?: string;
   clientId?: string;
   year?: number;
+  requirementId?: string;
   onProgress?: (percent: number) => void;
 }
 
 export const intake = {
   inbox: (params: T.InboxQuery) => get<T.InboxResponse>('/inbox' + query({ ...params })),
+  acknowledge: (intakeId: string) => post<{ id: string; acknowledged_at: number }>(`/intake/${intakeId}/acknowledge`),
   upload: (upload: IntakeUpload) => intakeUpload(upload),
   emailFile: (file: File, uploadId: string, onProgress?: (p: number) => void) => {
     const form = new FormData();
@@ -185,6 +195,7 @@ function intakeUpload(upload: IntakeUpload): Promise<T.UploadResponse> {
   if (upload.sender) form.append('sender', upload.sender);
   if (upload.clientId) form.append('client_id', upload.clientId);
   if (upload.year) form.append('year', String(upload.year));
+  if (upload.requirementId) form.append('requirement_id', upload.requirementId);
   return call<T.UploadResponse>({ method: 'POST', path: '/intake/uploads', form, onProgress: upload.onProgress });
 }
 
