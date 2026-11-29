@@ -20,7 +20,7 @@ export function ForcedStep({ step, onDone, onSignOut }: { step: Step; onDone: ()
           </p>
         </div>
         {password ? <ChangePassword onDone={onDone} /> : <Authenticator enabled={false} onEnabled={onDone} />}
-        <Notice kind="info">אחרי השלב הזה תגיעו ישר לדואר הנכנס.</Notice>
+        <Notice kind="info">אחרי השלב הזה נפתח הדואר הנכנס.</Notice>
         <div><Button variant="quiet" icon="logout" onClick={onSignOut}>יציאה</Button></div>
       </div>
     </main>

@@ -159,7 +159,7 @@
 .req-row + .req-row { border-top: 1px solid var(--line); }
 .req-row__main { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; min-height: var(--target); }
 .req-row__main .grow { display: grid; line-height: 1.4; }
-.req-row__actions { display: flex; gap: var(--space-1); }
+.req-row__actions { display: flex; gap: var(--space-1); flex-wrap: wrap; }
 .profit-card { border-color: var(--attention-line); background: #fffaf0; display: grid; gap: var(--space-3); }
 .profit-card__list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .profit-card__list li { display: flex; align-items: center; gap: var(--space-3); padding: 6px 0; border-top: 1px solid var(--attention-line); }
@@ -240,3 +240,14 @@
 .client-request p { display: flex; gap: var(--space-2); align-items: baseline; flex-wrap: wrap; }
 .client-request svg { align-self: center; color: var(--attention-fg); }
 .connection__technical p { font-size: var(--text-sm); color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; text-align: start; }
+.inbox-row__file { font-size: var(--text-xs); color: var(--ink-3); overflow-wrap: anywhere; }
+.identity-warning { display: flex; gap: var(--space-2); align-items: flex-start; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--missing-bg); color: var(--missing-fg); border: 1px solid var(--missing-line); font-weight: 500; }
+.identity-warning svg { flex: none; margin-top: 3px; }
+.problems__meta { display: block; }
+.problems li { align-items: center; }
+.identity-box { display: flex; gap: var(--space-3); padding: var(--space-4); border: 2px solid var(--missing-fg); border-radius: var(--radius); background: var(--missing-bg); color: var(--missing-fg); }
+.identity-box svg { flex: none; }
+.identity-box p, .identity-box li { color: var(--ink); }
+.identity-box ul { margin: var(--space-2) 0 0; padding-inline-start: var(--space-5); }
+.quick-clients { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.quick-clients .chip[aria-pressed='true'] { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }

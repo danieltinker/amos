@@ -130,7 +130,7 @@ function PortalCase({ list, current, onSelect, onChanged }: { list: CaseData[]; 
 
       {current.documents.length > 0 && (
         <section aria-labelledby="portal-sent">
-          <h2 id="portal-sent" className="portal__section-title">הקבצים ששלחתם</h2>
+          <h2 id="portal-sent" className="portal__section-title">קבצים שהגיעו לתיק</h2>
           <ul className="receipts">
             {current.documents.map(doc => (
               <li key={doc.id}>

@@ -208,8 +208,8 @@ export function seedDb(now: number): MockDb {
   db.requirements.find(r => r.id === 'demo-maya-2024-106')!.document_id = 'doc-approved';
 
   db.problems = [
-    { id: 'p1', channel: 'email', sender_label: 'family.demo@example.invalid', created_at: now - 3.2 * HOUR, reason: 'במייל היה קובץ Word, ואת זה המערכת לא קוראת.', detail: 'בקשו מהשולח PDF או תמונה, או שמרו את הקובץ כ-PDF והוסיפו אותו ידנית.' },
-    { id: 'p2', channel: 'whatsapp', sender_label: '050-000-0777', created_at: now - 7 * HOUR, reason: 'תמונה מוואטסאפ לא ירדה.', detail: 'ניסינו חמש פעמים. בקשו מהשולח לשלוח אותה שוב.' },
+    { id: 'p1', channel: 'email', sender_label: 'family.demo@example.invalid', created_at: now - 3.2 * HOUR, reason: 'attachment_unsupported', reason_text: 'במייל היה קובץ Word, ואת זה המערכת לא קוראת.', detail: 'בקשו מהשולח PDF או תמונה, או שמרו את הקובץ כ-PDF והוסיפו אותו ידנית.' },
+    { id: 'p2', channel: 'whatsapp', sender_label: '050-000-0777', created_at: now - 7 * HOUR, reason: 'whatsapp_download_failed', reason_text: 'תמונה מוואטסאפ לא ירדה.', detail: 'ניסינו חמש פעמים. בקשו מהשולח לשלוח אותה שוב.' },
   ];
 
   db.users = [

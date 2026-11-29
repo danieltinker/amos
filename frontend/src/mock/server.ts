@@ -431,6 +431,20 @@ const routes: [string, RegExp, Handler][] = [
     save();
     return ok(documentDetail(doc));
   })],
+  ['POST', /^\/documents\/([^/]+)\/reopen$/, (m, { json }) => withDoc(m[1], doc => {
+    if (doc.status !== 'approved') return fail(409, 'המסמך לא אושר', 'not_approved');
+    const req = db.requirements.find(r => r.id === doc.requirement_id);
+    if (req) Object.assign(req, { status: 'received', version: req.version + 1 });
+    Object.assign(doc, { status: 'review', version: doc.version + 1 });
+    audit('document_reopened', doc.id, { reason: json.reason });
+    save();
+    return ok(documentDetail(doc));
+  })],
+  ['POST', /^\/intake\/([^/]+)\/acknowledge$/, m => {
+    db.problems = db.problems.filter(p => p.id !== m[1]);
+    save();
+    return ok({ id: m[1], acknowledged_at: now() });
+  }],
   ['POST', /^\/requirements\/([^/]+)\/client-request\/resolve$/, (m, { json }) => {
     const req = db.requirements.find(r => r.id === m[1]);
     if (!req) return fail(404, 'לא נמצא', 'not_found');
@@ -566,7 +580,7 @@ function withDoc(id: string, work: (doc: MockDocument) => Reply): Reply {
 
 function connections(): T.Connection[] {
   return [
-    { id: 'email', label: 'מייל', state: 'connected', detail: 'תיבת המייל office-docs@example.invalid נבדקת כל דקה. קבצים מצורפים נכנסים לדואר הנכנס.', last_success_at: now() - 50, last_error: null, counts: { today: 4, week: 19 }, technical: 'IMAP imap.example.invalid:993, תיקייה INBOX, בדיקה כל 60 שניות.' },
+    { id: 'email', label: 'מייל', state: 'connected', detail: 'תיבת המייל office-docs@example.invalid נבדקת כל דקה. קבצים מצורפים נכנסים לדואר הנכנס.', last_success_at: now() - 50, last_error: null, counts: { today: 4, week: 19 }, technical: { detail: 'IMAP imap.example.invalid:993, folder INBOX, poll 60 s', last_error: null } },
     { id: 'whatsapp', label: 'וואטסאפ', state: 'manual_only', detail: 'מספר הוואטסאפ העסקי עוד לא מחובר. מסמכים מוואטסאפ מוסיפים דרך "הוספת מסמכים".', last_success_at: null, last_error: null, counts: {} },
     { id: 'analysis', label: 'קריאת מסמכים', state: 'connected', detail: 'המסמכים נקראים בשרת של המשרד, כולל סריקות בעברית.', last_success_at: now() - 120, last_error: null, counts: { today: 6 } },
     { id: 'liram', label: 'לירם', state: 'simulator', detail: 'אין חיבור ללירם. יש רק כלי בדיקה שמדמה העברה.', last_success_at: null, last_error: null, counts: {} },

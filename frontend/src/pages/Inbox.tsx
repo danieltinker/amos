@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { documents, intake, operations } from '../api';
 import { Button } from '../components/Button';
 import { ChannelBadge } from '../components/ChannelBadge';
+import { FileName } from '../components/FileName';
 import { EmptyState } from '../components/EmptyState';
 import { Icon } from '../components/Icon';
 import { Notice } from '../components/Notice';
@@ -27,7 +28,7 @@ const EMPTY_TEXT: Record<InboxTab, { title: string; body: string }> = {
 };
 
 function greeting(name: string): string {
-  const hour = new Date().getHours();
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: 'numeric', hourCycle: 'h23', timeZone: 'Asia/Jerusalem' }).format(new Date()));
   const part = hour < 12 ? 'בוקר טוב' : hour < 17 ? 'צהריים טובים' : 'ערב טוב';
   return `${part}, ${name}`;
 }
@@ -81,6 +82,15 @@ export function Inbox({ tab }: { tab: InboxTab }) {
     }
   }
 
+  async function acknowledge(intakeId: string) {
+    try {
+      await intake.acknowledge(intakeId);
+      await inbox.reload();
+    } catch (problem) {
+      notify(messageOf(problem), { error: true });
+    }
+  }
+
   async function restore(item: InboxItem) {
     setAssigning(item.id);
     try {
@@ -131,7 +141,7 @@ export function Inbox({ tab }: { tab: InboxTab }) {
           </label>
         </div>
 
-        {tab === 'todo' && <Problems problems={inbox.data?.problems ?? []} />}
+        {tab === 'todo' && <Problems problems={inbox.data?.problems ?? []} onAcknowledge={acknowledge} />}
         {inbox.error && <Notice kind="error">{inbox.error}</Notice>}
 
         {inbox.data && inbox.data.items.length > 0 && (
@@ -200,12 +210,14 @@ function InboxRow({ item, names, busy, onOpen, onAssign, onRestore }: {
           {description.what}
         </button>
         {description.whose && <span className="inbox-row__whose">{description.whose}</span>}
+        <span className="inbox-row__file"><FileName>{item.filename}</FileName></span>
         <span className="inbox-row__meta muted">
           <time dateTime={new Date(item.created_at * 1000).toISOString()} title={formatFull(item.created_at)}>{formatWhen(item.created_at)}</time> · <bdi>{senderOf(item)}</bdi>
         </span>
       </div>
       <div className="inbox-row__say">
         <Status tone={status.tone} label={status.label} />
+        {description.warning && <p className="identity-warning"><Icon name="alert" size={18} />{description.warning}</p>}
         <p>{description.sentence}</p>
       </div>
       <div className="inbox-row__actions">
@@ -222,7 +234,7 @@ function InboxRow({ item, names, busy, onOpen, onAssign, onRestore }: {
   );
 }
 
-function Problems({ problems }: { problems: InboxProblem[] }) {
+function Problems({ problems, onAcknowledge }: { problems: InboxProblem[]; onAcknowledge: (id: string) => void }) {
   if (!problems.length) return null;
   return (
     <section className="problems" aria-labelledby="problems-title">
@@ -234,12 +246,12 @@ function Problems({ problems }: { problems: InboxProblem[] }) {
         {problems.map(problem => (
           <li key={problem.id}>
             <span className="grow">
-              <b>{problem.reason}</b>
-              {problem.detail && <span className="muted"> {problem.detail}</span>}
+              <b>{problem.reason_text || problem.detail || 'משהו לא נקלט.'}</b>
+              <span className="muted small problems__meta">
+                {problem.channel ? CHANNEL_LABEL[problem.channel] : ''}{problem.sender_label ? <> · <bdi>{problem.sender_label}</bdi></> : ''} · {formatWhen(problem.created_at)}
+              </span>
             </span>
-            <span className="muted small nowrap">
-              {problem.channel ? CHANNEL_LABEL[problem.channel] : ''}{problem.sender_label ? ` · ${problem.sender_label}` : ''} · {formatWhen(problem.created_at)}
-            </span>
+            <Button variant="secondary" onClick={() => onAcknowledge(problem.id)}>טופל</Button>
           </li>
         ))}
       </ul>

@@ -15,6 +15,8 @@ export interface RowDescription {
   primary: RowAction;
   /** "זה לא נכון" next to a confident suggestion. */
   secondary: boolean;
+  /** Shown prominently: the document names someone else. */
+  warning?: string;
 }
 
 export function whatOf(item: Pick<InboxItem, 'kind' | 'kind_label' | 'year'>): string {
@@ -41,10 +43,18 @@ export function assignLabel(action: Suggestion['action'], year: number | null): 
 function oneClickAllowed(suggestion: Suggestion): boolean {
   const known = Boolean(suggestion.client && suggestion.kind && suggestion.year);
   const action = ['assign', 'add_requirement', 'open_case'].includes(suggestion.action);
-  return known && action && suggestion.confidence === 'high';
+  const lineChoiceNeeded = (suggestion.requirement_options?.length ?? 0) > 0;
+  return known && action && suggestion.confidence === 'high' && !lineChoiceNeeded;
+}
+
+function namesOf(candidates: { name: string }[]): string {
+  const names = candidates.map(c => shortName(c.name));
+  if (names.length <= 1) return names.join('');
+  return names.slice(0, -1).join(', ') + ' או ל' + names[names.length - 1];
 }
 
 function describeSuggestion(item: InboxItem, suggestion: Suggestion): Pick<RowDescription, 'sentence' | 'primary' | 'secondary'> {
+  const kindWord = suggestion.kind_label ?? 'המסמך';
   if (suggestion.action === 'new_client') {
     const id = suggestion.owner_identifier ? ` ${suggestion.owner_identifier}` : '';
     return {
@@ -53,16 +63,34 @@ function describeSuggestion(item: InboxItem, suggestion: Suggestion): Pick<RowDe
       secondary: false,
     };
   }
-  if (suggestion.action === 'choose_client' || !suggestion.client) {
+  if (suggestion.action === 'slot_taken') {
+    const whose = suggestion.client ? ` של ${shortName(suggestion.client.name)}` : '';
+    const year = suggestion.year ? ` לשנת ${suggestion.year}` : '';
     return {
-      sentence: 'יש כמה לקוחות שיכולים להתאים. צריך לבחור את הנכון.',
+      sentence: `כבר התקבל ${kindWord}${whose}${year}. צריך להחליט מה לעשות במסמך הזה.`,
+      primary: { kind: 'open', label: 'בחירה מה לעשות', focus: 'client' },
+      secondary: false,
+    };
+  }
+  const candidates = suggestion.candidates ?? [];
+  if (suggestion.action === 'choose_client' || !suggestion.client) {
+    if (candidates.length >= 2) {
+      return {
+        sentence: `${kindWord} יכול להתאים ל${namesOf(candidates)}. צריך לבחור.`,
+        primary: { kind: 'open', label: 'בחירת לקוח', focus: 'client' },
+        secondary: false,
+      };
+    }
+    const hint = candidates[0] ?? suggestion.client;
+    return {
+      sentence: hint ? `אולי זה ${kindWord} של ${shortName(hint.name)}. כדאי לבדוק לפני השיוך.` : item.explanation || 'לא ברור של מי המסמך.',
       primary: { kind: 'open', label: 'בחירת לקוח', focus: 'client' },
       secondary: false,
     };
   }
   const phrase = suggestionPhrase(suggestion);
   const restricted = item.status === 'restricted' ? ' הגיע בוואטסאפ, ולכן מחכה לאישור שלך.' : '';
-  if (oneClickAllowed(suggestion) && !restricted) {
+  if (oneClickAllowed(suggestion) && !restricted && !item.identity_warning) {
     return {
       sentence: `נראה שזה ${phrase}.`,
       primary: { kind: 'assign', label: assignLabel(suggestion.action, suggestion.year) },
@@ -70,7 +98,7 @@ function describeSuggestion(item: InboxItem, suggestion: Suggestion): Pick<RowDe
     };
   }
   return {
-    sentence: `אולי זה ${phrase}.${restricted || ' כדאי להציץ לפני השיוך.'}`,
+    sentence: `אולי זה ${phrase}.${restricted || (item.explanation ? ` ${item.explanation}` : ' כדאי לבדוק לפני השיוך.')}`,
     primary: { kind: 'open', label: 'בדיקה ושיוך', focus: 'client' },
     secondary: false,
   };
@@ -94,7 +122,8 @@ export function describeItem(item: InboxItem, names: Record<string, string> = {}
   const what = whatOf(item.kind ? item : { kind: item.suggestion?.kind ?? null, kind_label: item.suggestion?.kind_label ?? null, year: item.suggestion?.year ?? null });
   // Said once: the owner's name when filed, otherwise the sentence below speaks for itself.
   const whose = item.client ? shortName(item.client.name) : '';
-  const base = { what, whose, secondary: false };
+  const warning = item.identity_warning?.text || undefined;
+  const base = { what, whose, secondary: false, warning };
   switch (item.status) {
     case 'queued':
       return { ...base, sentence: 'המערכת בודקת איזה מסמך זה ושל מי הוא. זה לוקח כמה שניות.', primary: { kind: 'none' } };
@@ -103,9 +132,11 @@ export function describeItem(item: InboxItem, names: Record<string, string> = {}
       return { ...base, sentence: 'הגיע בוואטסאפ וצריך אישור שלך לפני שיוך.', primary: { kind: 'open', label: 'בדיקה ושיוך', focus: 'client' } };
     case 'needs_matching':
       if (item.suggestion) return { ...base, ...describeSuggestion(item, item.suggestion) };
-      return { ...base, sentence: 'לא הצלחנו לזהות של מי המסמך.', primary: { kind: 'open', label: 'בחירת לקוח', focus: 'client' } };
+      return { ...base, sentence: item.explanation || 'לא הצלחנו לזהות של מי המסמך.', primary: { kind: 'open', label: 'בחירת לקוח', focus: 'client' } };
     case 'review':
       return { ...base, sentence: filedSentence(item, names), primary: { kind: 'open', label: 'פתיחה ובדיקה', focus: 'review' } };
+    case 'superseded':
+      return { ...base, sentence: 'הוחלף בגרסה חדשה של אותו מסמך.', primary: { kind: 'open', label: 'פתיחה' } };
     case 'needs_completion':
       return {
         ...base,
@@ -116,8 +147,6 @@ export function describeItem(item: InboxItem, names: Record<string, string> = {}
       return { ...base, sentence: `נבדק ואושר בתיק של ${whose}.`, primary: { kind: 'open', label: 'פתיחה' } };
     case 'dismissed':
       return { ...base, sentence: dismissedSentence(item), primary: { kind: 'restore', label: 'החזרה לטיפול' } };
-    case 'superseded':
-      return { ...base, sentence: 'הוחלף בגרסה חדשה של אותו מסמך.', primary: { kind: 'open', label: 'פתיחה' } };
   }
 }
 
