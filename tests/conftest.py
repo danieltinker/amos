@@ -1,0 +1,106 @@
+"""Shared test setup.
+
+By default this file does nothing and every test uses its own SQLite file, as in v0.1.0.
+
+With TIK_TEST_POSTGRES=1 the whole suite runs against a real PostgreSQL server:
+
+- one server is started for the session from the `pgserver` wheel (it bundles the PostgreSQL
+  binaries, so no system installation or Docker is needed; see requirements-dev.txt);
+- every test gets a brand-new, empty database through the DATABASE_URL environment variable,
+  which `Settings.database_url` reads as its default;
+- the database is dropped after the test, so tests cannot leak state into each other.
+
+Tests that only make sense on SQLite can use the `sqlite_only` marker or check `USING_POSTGRES`.
+"""
+import os
+import uuid
+
+import pytest
+
+USING_POSTGRES = os.getenv('TIK_TEST_POSTGRES') == '1'
+
+
+def pytest_configure(config):
+    config.addinivalue_line('markers', 'sqlite_only(reason): test depends on the SQLite file layout')
+
+
+def pytest_collection_modifyitems(config, items):
+    if not USING_POSTGRES:
+        return
+    for item in items:
+        marker = item.get_closest_marker('sqlite_only')
+        # test_backup.py exercises scripts/backup_test.py, which copies the SQLite file directly.
+        # It is left unmodified, so it is skipped here by file name.
+        sqlite_file = item.path.name == 'test_backup.py'
+        if marker is not None or sqlite_file:
+            reason = 'SQLite-specific: copies the SQLite database file (PostgreSQL backups are covered by test_backup_postgres.py)'
+            if marker is not None and marker.args:
+                reason = marker.args[0]
+            item.add_marker(pytest.mark.skip(reason=reason))
+
+
+@pytest.fixture(scope='session')
+def postgres_server(tmp_path_factory):
+    """One PostgreSQL server for the whole session, or None when running on SQLite."""
+    if not USING_POSTGRES:
+        yield None
+        return
+    try:
+        import pgserver
+    except ImportError:
+        pytest.exit('TIK_TEST_POSTGRES=1 needs the pgserver package: pip install -r requirements-dev.txt', returncode=4)
+    data_dir = tmp_path_factory.mktemp('postgres')
+    server = pgserver.get_server(data_dir, cleanup_mode='delete')
+    try:
+        yield server
+    finally:
+        server.cleanup()
+
+
+def _admin_url(server):
+    from sqlalchemy.engine import make_url
+    return make_url(server.get_uri()).set(drivername='postgresql+psycopg')
+
+
+def _run_admin(server, statement):
+    import psycopg
+    url = make_libpq_url(server)
+    with psycopg.connect(url, autocommit=True) as connection:
+        connection.execute(statement)
+
+
+def make_libpq_url(server, database='postgres'):
+    """A plain libpq URL (for psycopg and pg_dump) pointing at one database of the test server."""
+    from sqlalchemy.engine import make_url
+    return make_url(server.get_uri()).set(database=database).render_as_string(hide_password=False)
+
+
+@pytest.fixture
+def postgres_database(postgres_server):
+    """Name of this test's fresh database, or None on SQLite."""
+    if postgres_server is None:
+        yield None
+        return
+    name = 'tik_' + uuid.uuid4().hex[:16]
+    _run_admin(postgres_server, f'CREATE DATABASE "{name}"')
+    try:
+        yield name
+    finally:
+        # Application engines from the test may still hold pooled connections; FORCE closes them.
+        _run_admin(postgres_server, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@pytest.fixture(autouse=True)
+def _database_url_per_test(request, monkeypatch):
+    """Point Settings at this test's PostgreSQL database. A no-op on SQLite."""
+    if not USING_POSTGRES:
+        yield
+        return
+    if request.node.get_closest_marker('skip') is not None:
+        yield
+        return
+    server = request.getfixturevalue('postgres_server')
+    name = request.getfixturevalue('postgres_database')
+    url = _admin_url(server).set(database=name).render_as_string(hide_password=False)
+    monkeypatch.setenv('DATABASE_URL', url)
+    yield
