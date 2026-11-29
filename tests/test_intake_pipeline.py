@@ -473,6 +473,12 @@ def route_for(channel, kind, **settings):
     ('whatsapp', '867', {}, (False, 'whatsapp_restricted')),
     ('paper', 'id', {}, (False, 'identity_document')),
     ('email', 'id', {}, (False, 'identity_document')),
+    ('paper', None, {}, (False, 'unclassified_not_allowed')),
+    ('email', 'no-local', {}, (False, 'unclassified_not_allowed')),
+    ('portal', None, {}, (False, 'unclassified_not_allowed')),
+    ('paper', None, {'external_allow_unclassified': True}, (True, 'allowed')),
+    ('whatsapp', None, {'external_allow_unclassified': True}, (False, 'whatsapp_restricted')),
+    ('paper', 'id', {'external_allow_unclassified': True}, (False, 'identity_document')),
 ])
 def test_decide_route_table(channel, kind, settings, expected):
     route = route_for(channel, kind, **settings)

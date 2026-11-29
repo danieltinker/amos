@@ -408,7 +408,8 @@ def test_login_failure_is_recorded_in_plain_words_without_credentials(env, box, 
     assert value['last_error'] == 'שרת הדואר דחה את ההתחברות: בדקו את שם המשתמש ואת סיסמת האפליקציה'
     assert value['failures'] == 1
     card = [c for c in client.get('/api/connections').json() if c['id'] == 'email'][0]
-    assert card['state'] == 'error' and card['last_error'] == value['last_error']
+    assert card['state'] == 'error' and card['technical']['last_error'] == value['last_error']
+    assert card['last_error'] and 'סיסמ' not in card['last_error']
     everything = repr(value) + caplog.text + repr(card) + client.get('/api/connections').text
     assert PASSWORD not in everything
     assert 'AUTHENTICATIONFAILED' not in everything

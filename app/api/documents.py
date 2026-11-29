@@ -14,6 +14,7 @@ from ..security import staff, allowed_case
 from ..storage import read_original
 from ..warnings_he import staff_notes
 from .deps import auth, error, factory_of, require_staff, settings_of
+from .history import Resolver
 from .serializers import case_data, inbox_item, requirement_brief, serialize_doc
 
 router = APIRouter()
@@ -29,6 +30,9 @@ class AssignRequest(BaseModel):
     requirement_id: str | None = None
     create_case: bool = False
     create_requirement: bool = True
+    # File into a new requirement line (with `issuer`, else the document's issuer) instead of an
+    # existing line of the same kind.
+    new_line: bool = False
 
 
 class VersionRequest(BaseModel):
@@ -48,8 +52,10 @@ def documents(request:Request):
 
 
 def _history(db, document_id):
-    rows = db.scalars(select(Audit).where(Audit.object_id == document_id).order_by(Audit.created_at))
-    return [{'actor': r.actor, 'action': r.action, 'details': r.details, 'time': r.created_at} for r in rows]
+    """This document's audit entries, oldest first, in the same shape as `/api/history` items."""
+    rows = db.scalars(select(Audit).where(Audit.object_id == document_id).order_by(Audit.created_at, Audit.id))
+    resolver = Resolver(db)
+    return [resolver.item(row) for row in rows]
 
 
 def document_detail(db, d):
@@ -98,13 +104,28 @@ def preview(document_id: str, request: Request, page: int = 1):
         if page < 1 or page > d.pages:
             raise error(422, 'bad_page', 'אין עמוד כזה במסמך')
         data = read_original(d, cfg)
+    return Response(_render_preview(cfg, data, d.mime, page), media_type='image/png')
+
+
+def _render_preview(cfg, data, mime, page):
+    """One page as PNG. In staging (`analysis_isolation == 'process'`) the rendering runs in the
+    same limited child process as analysis, so a hostile file cannot hurt the web process."""
     try:
-        png = analysis.render_page(data, d.mime, page)
+        if cfg.analysis_isolation == 'process':
+            from ..analysis import engine
+            try:
+                return engine.render_page_isolated(data, mime, page)
+            except engine.PreviewFailed as failed:
+                if failed.timed_out:
+                    raise error(504, 'preview_timeout', 'הצגת העמוד לקחה יותר מדי זמן; אפשר לפתוח את הקובץ המקורי')
+                raise error(422, 'preview_failed', 'לא הצלחנו להציג את העמוד; אפשר לפתוח את הקובץ המקורי')
+        return analysis.render_page(data, mime, page)
     except ImportError:
         raise error(501, 'preview_unavailable', 'תצוגה מקדימה אינה זמינה בשרת זה')
+    except HTTPException:
+        raise
     except Exception:
         raise error(422, 'preview_failed', 'לא הצלחנו להציג את העמוד; אפשר לפתוח את הקובץ המקורי')
-    return Response(png, media_type='image/png')
 
 
 def _contradicts(p, case, r):

@@ -2207,6 +2207,11 @@
             "type": "boolean",
             "title": "Create Requirement",
             "default": true
+          },
+          "new_line": {
+            "type": "boolean",
+            "title": "New Line",
+            "default": false
           }
         },
         "type": "object",

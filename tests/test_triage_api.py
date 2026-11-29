@@ -138,10 +138,11 @@ def test_inbox_tabs_counts_and_item_shape(env):
     assert set(item) == {'id', 'filename', 'pages', 'mime', 'status', 'version', 'channel', 'source', 'entry',
                          'sender', 'sender_label', 'created_at', 'kind', 'kind_label', 'year', 'client', 'case_id',
                          'requirement_id', 'requirement_label', 'assigned_by', 'suggestion', 'explanation', 'meta',
-                         'assigned_by_name', 'reviewed_by_name', 'readable_pages'}
+                         'assigned_by_name', 'reviewed_by_name', 'readable_pages', 'dismiss_reason'}
     assert item['kind'] == '106' and item['kind_label'] == 'טופס 106' and item['client'] is None
     assert set(item['suggestion']) == {'action', 'confidence', 'client', 'case_id', 'requirement_id', 'kind',
-                                       'kind_label', 'year', 'owner_identifier', 'reasons', 'requirement_options'}
+                                       'kind_label', 'year', 'owner_identifier', 'reasons', 'requirement_options',
+                                       'document_issuer'}
     assert item['suggestion']['requirement_options'] == [] and item['readable_pages'] == [1]
     assert item['suggestion']['client'] == {'id': 'demo-maya', 'name': 'מאיה לוי · דוגמה', 'identifier': MAYA}
     assert item['meta']['subject'] == 'טופס' and item['sender_label'] == 'someone@example.invalid'

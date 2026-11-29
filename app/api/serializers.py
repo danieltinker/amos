@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from ..contracts import KINDS
 from ..db import Case, Client, Contact, Document, Grant, Requirement
+from ..filing import issuer_compatible
 from ..security import staff_profile
 
 SYSTEM_NAME = 'המערכת'
@@ -20,8 +21,18 @@ CLIENT_PUBLIC_FIELDS = ['id', 'name', 'identifier', 'entity_type', 'sector', 'oc
                         'email', 'license', 'version']
 
 
+from ..triage import DISMISSED_EXPLANATION as PORTAL_DISMISSED
+
+
+def dismiss_reason(d):
+    return (d.meta or {}).get('dismiss_reason') if d.status == 'dismissed' else None
+
+
 def serialize_doc(d, client=False):
     out = {k: getattr(d, k) for k in CLIENT_DOCUMENT_FIELDS}
+    if client and d.status == 'dismissed':
+        # Rows dismissed before v0.2 integration carried the staff reason in `explanation`.
+        out['explanation'] = PORTAL_DISMISSED
     if not client:
         out.update(proposal=d.proposal, sha256=d.sha256, byte_count=d.byte_count, supersedes=d.supersedes,
                    channel=d.channel, entry=d.entry, assigned_by=d.assigned_by)
@@ -121,25 +132,41 @@ def sender_label(db, address):
     return address
 
 
-def requirement_options(db, suggestion, client):
-    """Open requirements of the suggested kind and owner in the suggested case, when there is a choice."""
+def document_issuer(d):
+    """The issuer the document names, as read (proposal first, then the analysis summary)."""
+    return (d.proposal or {}).get('issuer') or (d.analysis or {}).get('issuer') or None
+
+
+def option_view(r):
+    return {'requirement_id': r.id, 'label': r.label, 'issuer': r.issuer, 'status': r.status,
+            'case_id': r.case_id}
+
+
+def open_requirements(db, case_id, kind, owner):
+    """Every requirement of this kind (and owner) in the case that is not waived."""
+    query = select(Requirement).where(Requirement.case_id == case_id, Requirement.kind == kind,
+                                      Requirement.status != 'not_required').order_by(Requirement.issuer, Requirement.id)
+    if owner:
+        query = query.where(Requirement.owner_identifier == owner)
+    return list(db.scalars(query))
+
+
+def requirement_options(db, suggestion, client, issuer=None):
+    """The lines staff may choose from: listed when the choice is not unique, or when the single
+    line expects another issuer than the one the document names (an unknown issuer fits any)."""
     case_id = suggestion.get('case_id')
     kind = suggestion.get('kind')
     if not case_id or not kind:
         return []
     owner = suggestion.get('owner_identifier') or (client.identifier if client else None)
-    query = select(Requirement).where(Requirement.case_id == case_id, Requirement.kind == kind,
-                                      Requirement.status != 'not_required').order_by(Requirement.issuer, Requirement.id)
-    if owner:
-        query = query.where(Requirement.owner_identifier == owner)
-    reqs = list(db.scalars(query))
-    if len(reqs) < 2:
-        return []
-    return [{'requirement_id': r.id, 'label': r.label, 'issuer': r.issuer, 'status': r.status,
-             'case_id': r.case_id} for r in reqs]
+    reqs = open_requirements(db, case_id, kind, owner)
+    differs = bool(issuer) and len(reqs) == 1 and not issuer_compatible(reqs[0].issuer, issuer)
+    if len(reqs) >= 2 or differs:
+        return [option_view(r) for r in reqs]
+    return []
 
 
-def suggestion_view(db, suggestion):
+def suggestion_view(db, suggestion, issuer=None):
     if not suggestion:
         return None
     client = db.get(Client, suggestion['client_id']) if suggestion.get('client_id') else None
@@ -150,7 +177,8 @@ def suggestion_view(db, suggestion):
             'kind_label': KINDS.get(kind) if kind else None, 'year': suggestion.get('year'),
             'owner_identifier': suggestion.get('owner_identifier'),
             'reasons': list(suggestion.get('reasons', [])),
-            'requirement_options': requirement_options(db, suggestion, client)}
+            'document_issuer': issuer,
+            'requirement_options': requirement_options(db, suggestion, client, issuer)}
 
 
 def effective_kind_year(d):
@@ -174,7 +202,7 @@ def inbox_item(db, d):
             'kind': kind, 'kind_label': KINDS.get(kind) if kind else None, 'year': year,
             'client': client_brief(client), 'case_id': d.case_id, 'requirement_id': d.requirement_id,
             'requirement_label': requirement.label if requirement else None, 'assigned_by': d.assigned_by,
-            'suggestion': suggestion_view(db, d.suggestion), 'explanation': d.explanation,
-            'meta': d.meta or {}, 'assigned_by_name': actor_name(db, d.assigned_by),
+            'suggestion': suggestion_view(db, d.suggestion, document_issuer(d)), 'explanation': d.explanation,
+            'meta': d.meta or {}, 'dismiss_reason': dismiss_reason(d), 'assigned_by_name': actor_name(db, d.assigned_by),
             'reviewed_by_name': actor_name(db, (d.proposal or {}).get('reviewed_by')),
             'readable_pages': (d.analysis or {}).get('readable_pages')}

@@ -18,6 +18,8 @@ from .senders import resolve_sender
 FINAL_STATUSES = ('approved', 'superseded')
 ASSIGNABLE = ('needs_matching', 'restricted', 'review', 'needs_completion', 'dismissed')
 LINKED = ('review', 'needs_completion')
+# Neutral and safe for the portal: never the staff reason.
+DISMISSED_EXPLANATION = 'המשרד טיפל במסמך זה; אין צורך בפעולה נוספת'
 
 
 def fail(status, code, message):
@@ -79,7 +81,37 @@ def _find_case(db, client, year, create):
     return case, True
 
 
+def _issuer_fits(expected, found):
+    """For staff filing: an unknown document issuer does not rule a line out."""
+    return not found or issuer_compatible(expected, found)
+
+
+def _options(reqs):
+    return [{'requirement_id': r.id, 'label': r.label, 'issuer': r.issuer, 'status': r.status,
+             'case_id': r.case_id} for r in reqs]
+
+
+def _choose(reqs):
+    raise HTTPException(409, {'code': 'choose_requirement',
+                              'message': 'יש ברשימה כמה פריטים מסוג זה; בחרו פריט, או הוסיפו שורה חדשה',
+                              'options': _options(reqs)})
+
+
+def _new_line(db, case, payload, owner, issuer):
+    req = Requirement(case_id=case.id, kind=payload.kind, label=KINDS[payload.kind],
+                      owner_identifier=owner, issuer=issuer or '')
+    db.add(req)
+    db.flush()
+    return req, True
+
+
 def _pick_requirement(db, case, payload, owner, issuer, doc_id):
+    """The requirement line to file into.
+
+    With `requirement_id`, that line (even when its issuer differs; the caller records it).
+    Otherwise a single free line whose issuer fits; several, or only lines of another issuer:
+    `409 choose_requirement` with the options, unless `new_line` asks for a new line.
+    """
     if payload.requirement_id:
         req = db.get(Requirement, payload.requirement_id)
         if not req or req.case_id != case.id:
@@ -88,25 +120,27 @@ def _pick_requirement(db, case, payload, owner, issuer, doc_id):
             fail(409, 'not_assignable', 'סוג המסמך אינו תואם לפריט שנבחר')
         return req, False
     query = select(Requirement).where(Requirement.case_id == case.id, Requirement.kind == payload.kind,
-                                      Requirement.owner_identifier == owner)
-    reqs = [r for r in db.scalars(query) if not issuer or issuer_compatible(r.issuer, issuer)]
-    held = [r for r in reqs if r.document_id == doc_id]
+                                      Requirement.owner_identifier == owner).order_by(Requirement.issuer, Requirement.id)
+    same_kind = list(db.scalars(query))
+    held = [r for r in same_kind if r.document_id == doc_id]
     if held:
         return held[0], False
-    free = [r for r in reqs if not r.document_id and r.status != 'not_required']
-    if len(free) > 1:
-        fail(409, 'not_assignable', 'יש כמה פריטים מתאימים ברשימה; בחרו פריט')
-    if free:
+    if payload.new_line:
+        return _new_line(db, case, payload, owner, issuer)
+    open_lines = [r for r in same_kind if r.status != 'not_required']
+    fitting = [r for r in same_kind if _issuer_fits(r.issuer, issuer)]
+    free = [r for r in fitting if not r.document_id and r.status != 'not_required']
+    if len(free) == 1:
         return free[0], False
-    if reqs:
-        return reqs[0], False  # taken or waived: reported by the caller
+    if len(free) > 1:
+        _choose(open_lines)
+    if len(fitting) < len(same_kind) and open_lines:
+        _choose(open_lines)           # only lines expecting another issuer (or taken ones)
+    if fitting:
+        return fitting[0], False      # taken or waived: reported by the caller
     if not payload.create_requirement:
         fail(409, 'not_assignable', 'המסמך אינו ברשימת החומרים של התיק')
-    req = Requirement(case_id=case.id, kind=payload.kind, label=KINDS[payload.kind],
-                      owner_identifier=owner, issuer=issuer)
-    db.add(req)
-    db.flush()
-    return req, True
+    return _new_line(db, case, payload, owner, issuer)
 
 
 def _record_correction(doc, payload, owner, issuer, actor):
@@ -137,7 +171,8 @@ def assign(db, document_id, payload, actor):
     if arrival and arrival != case.id:
         fail(409, 'cross_case', 'המסמך הגיע מהלקוח לתיק אחר; לא ניתן להעביר אותו לתיק זה')
     owner = payload.owner_identifier or client.identifier
-    issuer = payload.issuer or ''
+    proposal = doc.proposal or {}
+    issuer = payload.issuer or proposal.get('issuer') or (doc.analysis or {}).get('issuer') or ''
     req, req_created = _pick_requirement(db, case, payload, owner, issuer, doc.id)
     if req.status == 'not_required':
         fail(409, 'not_assignable', 'הפריט סומן כלא נדרש')
@@ -154,7 +189,8 @@ def assign(db, document_id, payload, actor):
     if not taken.rowcount:
         db.rollback()
         fail(409, 'conflict', 'הפריט ברשימה השתנה; רעננו')
-    _record_correction(doc, payload, owner, issuer, actor)
+    # A chosen line with another issuer is a staff correction of the issuer.
+    _record_correction(doc, payload, owner, req.issuer or issuer, actor)
     doc.case_id = case.id
     doc.requirement_id = req.id
     doc.status = 'review'
@@ -196,7 +232,9 @@ def dismiss(db, document_id, version, reason, actor):
     _claim_version(db, doc, version)
     _free_requirement(db, doc)
     doc.status = 'dismissed'
-    doc.explanation = 'סומן כלא רלוונטי: ' + reason
+    # The reason is staff-only (it may name people); `explanation` is shown in the portal too.
+    doc.meta = {**(doc.meta or {}), 'dismiss_reason': reason}
+    doc.explanation = DISMISSED_EXPLANATION
     if doc.case_id:
         touch_case(db, doc.case_id)
     audit(db, actor, 'document_dismissed', doc.id, reason=reason)
@@ -239,7 +277,7 @@ def _stored_facts(doc):
     summary = doc.analysis or {}
     hits = summary.get('identifiers') or []
     identifiers = [h['value'] for h in hits if h.get('value')]
-    valid = [h['value'] for h in hits if h.get('checksum_valid') and h.get('context') in ('person_id', 'unknown')]
+    valid = [h['value'] for h in hits if h.get('checksum_valid') and h.get('context') == 'person_id']
     owner = proposal.get('owner_identifier')
     if owner and owner not in identifiers:
         identifiers.append(owner)
@@ -262,6 +300,7 @@ def restore(db, document_id, version, actor, settings):
     # The WhatsApp restriction still applies to restored WhatsApp material.
     doc.status = 'restricted' if is_restricted(doc, kind, settings) else 'needs_matching'
     doc.explanation = 'הוחזר לטיפול; המסמך מחכה לשיוך'
+    doc.meta = {k: v for k, v in (doc.meta or {}).items() if k != 'dismiss_reason'}
     if not doc.suggestion:
         sender_clients = resolve_sender(db, doc.sender).client_ids if doc.sender else []
         doc.suggestion = build_suggestion(db, doc, _stored_facts(doc), sender_clients)

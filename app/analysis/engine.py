@@ -294,3 +294,42 @@ def analyze_isolated(data: bytes, mime: str, filename: str = '', settings=None) 
         return from_payload(json.loads(completed.stdout))
     except (ValueError, TypeError):
         return _failed('analysis output could not be read')
+
+
+# ---------------------------------------------------------------- isolated page preview
+
+RENDER_WALL_SECONDS = 30.0
+
+
+class PreviewFailed(Exception):
+    """The isolated renderer gave no image. `timed_out` tells a time limit from a failure."""
+
+    def __init__(self, reason: str, timed_out: bool = False):
+        super().__init__(reason)
+        self.timed_out = timed_out
+
+
+def render_page_isolated(data: bytes, mime: str, page: int = 1, max_px: int = 1600,
+                         wall_seconds: float = RENDER_WALL_SECONDS) -> bytes:
+    """`render_page` in a child process with the same CPU, memory and file limits as analysis,
+    and a wall-clock timeout. Raises PreviewFailed instead of returning a partial image."""
+    limits = LIMITS
+    request = {'mode': 'render', 'mime': mime or '', 'page': int(page), 'max_px': int(max_px),
+               'cpu_seconds': min(limits.cpu_seconds, int(wall_seconds) + 5),
+               'memory_bytes': limits.memory_bytes, 'file_bytes': limits.file_bytes}
+    command = [sys.executable, '-I', '-c',
+               'import sys; sys.path.insert(0, sys.argv[1]); '
+               'from app.analysis._child import main; main()',
+               str(PACKAGE_ROOT), json.dumps(request)]
+    try:
+        completed = subprocess.run(command, input=data, capture_output=True, timeout=wall_seconds,
+                                   env=_child_environment(), cwd=str(PACKAGE_ROOT), check=False)
+    except subprocess.TimeoutExpired:
+        raise PreviewFailed('time limit exceeded', timed_out=True)
+    except OSError as error:
+        raise PreviewFailed(f'could not start: {type(error).__name__}')
+    if completed.returncode != 0 or not completed.stdout.startswith(b'\x89PNG'):
+        raise PreviewFailed(f'renderer failed (exit {completed.returncode})')
+    if len(completed.stdout) > limits.output_bytes:
+        raise PreviewFailed('image too large')
+    return completed.stdout

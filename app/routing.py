@@ -35,4 +35,8 @@ def decide_route(document, local, settings) -> Route:
         return Route(False, 'whatsapp_restricted')
     if kind == 'id':
         return Route(False, 'identity_document')
+    if kind is None and not getattr(settings, 'external_allow_unclassified', False):
+        # Unrecognised locally (it could be an ID card the reader missed): stays local unless the
+        # owner opted in with TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes.
+        return Route(False, 'unclassified_not_allowed')
     return Route(True, 'allowed')

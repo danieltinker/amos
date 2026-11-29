@@ -27,6 +27,12 @@ def main():
     request = json.loads(sys.argv[2])
     _apply_limits(request)
     data = sys.stdin.buffer.read()
+    if request.get('mode') == 'render':
+        from .engine import render_page
+        png = render_page(data, request['mime'], int(request['page']), int(request['max_px']))
+        sys.stdout.buffer.write(png)
+        sys.stdout.buffer.flush()
+        return
     from .engine import analyze, to_payload
     result = analyze(data, request['mime'], request['filename'], _Settings(request))
     sys.stdout.buffer.write(json.dumps(to_payload(result), ensure_ascii=False).encode('utf-8'))

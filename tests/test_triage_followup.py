@@ -222,14 +222,23 @@ def test_requirement_options_for_two_employers(env):
     app, c = env
     c.post(f'/api/cases/{CASE}/requirements', json={'kind': '106', 'owner_identifier': MAYA, 'issuer': 'EMPLOYER-B'})
     doc_id = connector_doc(app)
-    process(app, c)
+    process(app, c, analyzer(issuer='EMPLOYER-A'))
     options = detail(c, doc_id)['suggestion']['requirement_options']
+    assert detail(c, doc_id)['suggestion']['document_issuer'] == 'EMPLOYER-A'
     assert [(o['issuer'], o['status'], o['case_id']) for o in options] == [('EMPLOYER-A', 'missing', CASE),
                                                                          ('EMPLOYER-B', 'missing', CASE)]
     assert set(options[0]) == {'requirement_id', 'label', 'issuer', 'status', 'case_id'}
     with app.state.factory() as db:
         db.get(Requirement, CASE + '-106').status = 'not_required'
         db.commit()
+    # One line left, but it expects another issuer than the document names: still a choice.
+    suggestion = detail(c, doc_id)['suggestion']
+    assert [o['issuer'] for o in suggestion['requirement_options']] == ['EMPLOYER-B']
+    with app.state.factory() as db:
+        db.get(Requirement, CASE + '-106').status = 'missing'
+        db.get(Requirement, [o['requirement_id'] for o in options if o['issuer'] == 'EMPLOYER-B'][0]).status = 'not_required'
+        db.commit()
+    # One line left whose issuer fits: nothing to choose.
     assert detail(c, doc_id)['suggestion']['requirement_options'] == []
     inbox_item = c.get('/api/inbox').json()['items'][0]
     assert inbox_item['suggestion']['requirement_options'] == []

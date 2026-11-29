@@ -80,6 +80,9 @@ class Settings:
     claude_model: str = field(default_factory=lambda: _env('TIK_CLAUDE_MODEL'))
     provider_privacy_approved: str = field(default_factory=lambda: _env('TIK_PROVIDER_PRIVACY_APPROVED').lower())
     external_channels: frozenset = field(default_factory=lambda: _env_set('TIK_EXTERNAL_CHANNELS'))
+    # A document the local reader could not classify stays local unless this is `yes` (§6.2 rule 5).
+    external_allow_unclassified: bool = field(
+        default_factory=lambda: _env('TIK_EXTERNAL_ALLOW_UNCLASSIFIED', 'no').strip().lower() == 'yes')
     whatsapp_restricted_kinds: frozenset = field(
         default_factory=lambda: _env_set('TIK_WHATSAPP_RESTRICTED_KINDS', '106,867,id'))
 
@@ -174,6 +177,9 @@ class Settings:
             raise RuntimeError('TIK_PORTAL_ENABLED=1 needs an OTP delivery channel: set TIK_SMTP_HOST and TIK_SMTP_FROM')
 
     def _check_choices(self):
+        raw_unclassified = _env('TIK_EXTERNAL_ALLOW_UNCLASSIFIED', 'no').strip().lower()
+        if raw_unclassified not in ('yes', 'no'):
+            raise RuntimeError('TIK_EXTERNAL_ALLOW_UNCLASSIFIED must be yes or no')
         if self.external_extractor not in ('none', 'claude'):
             raise RuntimeError('TIK_EXTERNAL_EXTRACTOR must be none or claude')
         if self.ocr not in ('auto', 'off'):

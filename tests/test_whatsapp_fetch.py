@@ -441,7 +441,8 @@ def test_rejected_token_is_a_connector_error_and_keeps_the_attempts(wa, meta):
     staff(client)
     card = next(c for c in client.get('/api/connections').json() if c['id'] == 'whatsapp')
     assert card['state'] == 'error'
-    assert 'the access token was rejected' in card['last_error']
+    # Clerks read a plain sentence; the connector's wording is in `technical` (admins only).
+    assert card['last_error'] and 'the access token was rejected' in card['technical']['last_error']
     # Paused: no new request, no attempt used, however often the worker runs.
     make_due(app)
     for _ in range(5):

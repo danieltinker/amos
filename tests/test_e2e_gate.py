@@ -227,3 +227,39 @@ def test_the_real_adapter_is_reached_only_through_the_gate(tmp_path, monkeypatch
     assert len(sent) == 1
     assert detail(client, allowed)['analysis']['external'] == {'called': True, 'ok': True}
     assert 'external' not in detail(client, refused)['analysis']
+
+
+def deliver_unclassified(app, client, mailbox):
+    """The irrelevant flyer (no kind found locally) through every non-WhatsApp channel."""
+    ids = {'portal': portal_upload(app, 'demo-dana-2025', '050-0000003', 'irrelevant-flyer.pdf'),
+           'paper': upload(client, 'email-signature.png', 'paper'),
+           'manual email': upload(client, 'car-insurance-ambiguous-dana.pdf', 'email')}
+    saved = client.post('/api/intake/email-file', data={'upload_id': 'eml-u'},
+                        files={'file': ('m.eml', eml('vehicle-license-dana.pdf'), 'message/rfc822')})
+    ids['saved eml'] = saved.json()['documents'][0]['document']['id']
+    process(client)
+    return ids
+
+
+def test_unclassified_documents_stay_local_by_default(tmp_path, monkeypatch, mailbox):
+    app, log = gated_app(tmp_path, monkeypatch)
+    client = staff_client(app)
+    ids = deliver_unclassified(app, client, mailbox)
+    classified = {detail(client, d)['sha256'] for d in ids.values() if detail(client, d)['analysis'].get('kind')}
+    assert set(external_calls(log)) == classified          # only what the local reader recognised
+    for label, doc_id in ids.items():
+        doc = detail(client, doc_id)
+        if doc['analysis'].get('kind') is None:
+            assert doc['analysis']['route'] == {'external': False, 'reason': 'unclassified_not_allowed'}, label
+    assert sum(detail(client, d)['analysis']['route']['reason'] == 'unclassified_not_allowed' for d in ids.values()) >= 3
+
+
+def test_unclassified_documents_go_out_only_when_the_owner_opts_in(tmp_path, monkeypatch, mailbox):
+    app, log = gated_app(tmp_path, monkeypatch, external_allow_unclassified=True)
+    client = staff_client(app)
+    ids = deliver_unclassified(app, client, mailbox)
+    unclassified = [detail(client, d) for d in ids.values()]
+    unclassified = [d for d in unclassified if d['analysis'].get('kind') is None]
+    assert unclassified and all(d['analysis']['route']['external'] for d in unclassified)
+    assert set(external_calls(log)) >= {d['sha256'] for d in unclassified}
+    assert_every_call_was_allowed_first(log)

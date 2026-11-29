@@ -92,7 +92,8 @@ def test_connections_shape_without_secrets(tmp_path):
         cards = r.json()
         assert [x['id'] for x in cards] == ['email', 'whatsapp', 'analysis', 'liram', 'storage', 'scanner']
         for card in cards:
-            assert set(card) == {'id', 'label', 'state', 'detail', 'last_success_at', 'last_error', 'counts'}
+            assert set(card) == {'id', 'label', 'state', 'detail', 'last_success_at', 'last_error', 'counts',
+                                 'technical'}
         assert next(x for x in cards if x['id'] == 'liram')['state'] == 'simulator'
         assert 'secret-value' not in r.text and 'k' * 40 not in r.text
 
