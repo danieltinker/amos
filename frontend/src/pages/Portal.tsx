@@ -280,7 +280,7 @@ function PortalUpload({ caseData, onClose }: { caseData: CaseData; onClose: () =
         {items.length > 0 && (
           <ul className="result-list" aria-live="polite">
             {items.map(item => (
-              <li key={item.key} className={'result-line result-line--' + (item.state === 'stored' ? 'wait' : item.state === 'failed' ? 'fail' : item.state === 'uploading' ? 'busy' : 'neutral')}>
+              <li key={item.key} className={'result-line result-line--' + (item.state === 'stored' ? 'ok' : item.state === 'failed' ? 'fail' : item.state === 'uploading' ? 'busy' : 'neutral')}>
                 <span className="result-line__icon" aria-hidden="true">{item.state === 'uploading' ? <span className="spinner" /> : <Icon name={item.state === 'failed' ? 'alert' : item.state === 'stored' ? 'check' : 'file'} />}</span>
                 <span className="grow">
                   <b className="file-line__name">{item.file.name}</b>

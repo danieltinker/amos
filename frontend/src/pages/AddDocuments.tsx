@@ -66,7 +66,10 @@ export function AddDocuments({ initialFiles = [], presetClient = null, presetYea
   const [year, setYear] = useState(presetYear ?? CURRENT_TAX_YEAR);
   const [running, setRunning] = useState(false);
   const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
   function update(key: string, patch: Partial<Line>) {
     setLines(list => list.map(line => (line.key === key ? { ...line, ...patch } : line)));

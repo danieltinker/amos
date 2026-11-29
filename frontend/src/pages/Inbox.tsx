@@ -186,7 +186,7 @@ function InboxRow({ item, names, busy, onOpen, onAssign }: {
         </button>
         <span className="inbox-row__whose">{description.whose}</span>
         <span className="inbox-row__meta muted">
-          {senderOf(item)} · <time dateTime={new Date(item.created_at * 1000).toISOString()} title={formatFull(item.created_at)}>{formatWhen(item.created_at)}</time>
+          <time dateTime={new Date(item.created_at * 1000).toISOString()} title={formatFull(item.created_at)}>{formatWhen(item.created_at)}</time> · <bdi>{senderOf(item)}</bdi>
         </span>
       </div>
       <div className="inbox-row__say">

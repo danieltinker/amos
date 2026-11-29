@@ -20,7 +20,7 @@
 }
 .inbox-row__title:hover { color: var(--primary); text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--primary-line); }
 .inbox-row__whose { font-weight: 500; color: var(--ink-2); }
-.inbox-row__meta { font-size: var(--text-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inbox-row__meta { font-size: var(--text-sm); overflow-wrap: anywhere; }
 .inbox-row__say { display: grid; gap: var(--space-2); justify-items: start; min-width: 0; }
 .inbox-row__say p { color: var(--ink); }
 .inbox-row__actions { display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 170px; }
@@ -79,7 +79,7 @@
 .dropzone--small { padding: var(--space-5); }
 .file-list, .result-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .file-line { display: flex; align-items: center; gap: var(--space-3); padding: 4px 4px 4px var(--space-3); padding-inline-start: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); }
-.file-line__name { font-weight: 500; overflow-wrap: anywhere; }
+.file-line__name { font-weight: 500; overflow-wrap: anywhere; unicode-bidi: plaintext; }
 .owner-grid { grid-template-columns: 2fr 1fr; }
 @media (max-width: 640px) { .owner-grid { grid-template-columns: 1fr; } }
 .samples__list { display: flex; flex-wrap: wrap; gap: var(--space-2); padding-top: var(--space-2); }
@@ -102,7 +102,7 @@
 .doc-panel__facts { grid-area: facts; padding: var(--space-5); overflow-y: auto; display: grid; gap: var(--space-5); align-content: start; border-inline-end: 1px solid var(--line); }
 .viewer { grid-area: viewer; display: flex; flex-direction: column; min-height: 0; background: #e6eae8; }
 .viewer__bar { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4); background: var(--surface); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-.viewer__name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viewer__name { unicode-bidi: plaintext; text-align: start; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .viewer__zoom { min-width: 48px; text-align: center; font-size: var(--text-sm); color: var(--ink-3); }
 .viewer__canvas { flex: 1; overflow: auto; padding: var(--space-5); display: grid; justify-items: center; align-content: start; }
 .viewer__canvas img { max-width: none; background: #fff; box-shadow: 0 1px 3px rgb(24 38 43 / 18%); }

@@ -88,7 +88,7 @@ export function describeItem(item: InboxItem, names: Record<string, string> = {}
   const base = { what, whose, secondary: false };
   switch (item.status) {
     case 'queued':
-      return { ...base, sentence: 'קוראים את המסמך…', primary: { kind: 'none' } };
+      return { ...base, sentence: 'המערכת בודקת איזה מסמך זה ושל מי הוא. זה לוקח כמה שניות.', primary: { kind: 'none' } };
     case 'restricted':
       if (item.suggestion) return { ...base, ...describeSuggestion(item, item.suggestion) };
       return { ...base, sentence: 'הגיע בוואטסאפ וצריך אישור שלך לפני שיוך.', primary: { kind: 'open', label: 'בדיקה ושיוך', focus: 'client' } };

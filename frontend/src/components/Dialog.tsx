@@ -12,6 +12,9 @@ interface DialogProps {
   headerExtra?: ReactNode;
 }
 
+/** Open dialogs, innermost last. Only the innermost one answers Escape and Tab. */
+const openDialogs: HTMLElement[] = [];
+
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex="0"]';
 
 function visibleFocusables(root: HTMLElement): HTMLElement[] {
@@ -29,6 +32,11 @@ function trapTab(event: KeyboardEvent, root: HTMLElement) {
   const first = nodes[0];
   const last = nodes[nodes.length - 1];
   const active = document.activeElement;
+  if (!active || !root.contains(active)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+    return;
+  }
   if (event.shiftKey && (active === first || active === root)) {
     event.preventDefault();
     last.focus();
@@ -53,7 +61,9 @@ export function Dialog({ title, onClose, size = 'normal', footer, children, lock
     document.body.style.overflow = 'hidden';
     const autofocus = root.querySelector<HTMLElement>('[data-autofocus]');
     (autofocus ?? root).focus();
+    openDialogs.push(root);
     function onKey(event: KeyboardEvent) {
+      if (openDialogs[openDialogs.length - 1] !== root) return;
       if (event.key === 'Escape' && !lockedRef.current) {
         event.preventDefault();
         event.stopPropagation();
@@ -61,9 +71,10 @@ export function Dialog({ title, onClose, size = 'normal', footer, children, lock
       }
       if (event.key === 'Tab') trapTab(event, root);
     }
-    root.addEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey);
     return () => {
-      root.removeEventListener('keydown', onKey);
+      document.removeEventListener('keydown', onKey);
+      openDialogs.splice(openDialogs.indexOf(root), 1);
       document.body.style.overflow = overflow;
       previous?.focus?.();
     };

@@ -36,6 +36,11 @@ export function buildHistoryIndex(cases: CaseData[], docs: CaseDocument[], label
   return index;
 }
 
+/** Keeps a Latin file name readable inside a Hebrew sentence. */
+function isolate(text: string): string {
+  return '\u2068' + text + '\u2069';
+}
+
 function detail(entry: AuditEntry, key: string): string {
   const value = entry.details?.[key];
   return value === undefined || value === null ? '' : String(value);
@@ -49,7 +54,7 @@ function byWhom(entry: AuditEntry, names: Record<string, string>): string {
 function documentPhrase(index: HistoryIndex, id: string): { who: string; what: string } {
   const doc = index.document[id];
   if (!doc) return { who: '', what: 'מסמך' };
-  return { who: doc.client, what: doc.label ?? doc.filename };
+  return { who: doc.client, what: doc.label ?? isolate(doc.filename) };
 }
 
 function prefixed(who: string, sentence: string): string {
@@ -82,20 +87,20 @@ export function historySentence(entry: AuditEntry, index: HistoryIndex, names: R
       return prefixed(requirement?.client ?? '', `הלקוח כתב שאין לו ${requirement?.label ?? 'את המסמך'}: ${detail(entry, 'reason')}`);
     case 'document_stored': {
       const source = SOURCE_WORD[detail(entry, 'source')] ?? '';
-      return prefixed(doc.who, `${index.document[id]?.filename ?? 'מסמך'} התקבל ${source}`.trim());
+      return prefixed(doc.who, `${isolate(index.document[id]?.filename ?? 'מסמך')} התקבל ${source}`.trim());
     }
     case 'duplicate_received':
-      return prefixed(doc.who, `${index.document[id]?.filename ?? 'מסמך'} נשלח שוב. זה אותו קובץ, ולא נשמר פעם שנייה`);
+      return prefixed(doc.who, `${isolate(index.document[id]?.filename ?? 'מסמך')} נשלח שוב. זה אותו קובץ, ולא נשמר פעם שנייה`);
     case 'document_processed':
       return detail(entry, 'status') === 'review'
         ? prefixed(doc.who, `${doc.what} שויך לתיק ${index.document[id]?.year ?? ''} אוטומטית`)
-        : prefixed(doc.who, `${index.document[id]?.filename ?? 'מסמך'} נקרא ומחכה לשיוך`);
+        : prefixed(doc.who, `${isolate(index.document[id]?.filename ?? 'מסמך')} נקרא ומחכה לשיוך`);
     case 'document_assigned':
       return prefixed(doc.who, `${doc.what} שויך לתיק ${index.document[id]?.year ?? ''} ${by}`);
     case 'document_unassigned':
       return prefixed(doc.who, `${doc.what} הוצא מהתיק ${by}`);
     case 'document_dismissed':
-      return prefixed(doc.who, `${index.document[id]?.filename ?? 'מסמך'} סומן כלא רלוונטי ${by}${detail(entry, 'reason') ? `: ${detail(entry, 'reason')}` : ''}`);
+      return prefixed(doc.who, `${isolate(index.document[id]?.filename ?? 'מסמך')} סומן כלא רלוונטי ${by}${detail(entry, 'reason') ? `: ${detail(entry, 'reason')}` : ''}`);
     case 'document_approve':
       return prefixed(doc.who, `${doc.what} ${index.document[id]?.year ?? ''} נבדק ואושר ${by}`);
     case 'document_request_completion':
