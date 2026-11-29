@@ -1,7 +1,10 @@
 """Connection cards for the settings screen (spec §7 Operations). No secrets.
 
 Every card's `counts` uses only the keys `today`, `week`, `pending`, `failed`; a key that does
-not apply to a card is left out.
+not apply to a card is left out. When a connector's own `status()` reports a count, that number
+wins: the connector knows what it counts (for WhatsApp every received message, for email the
+documents still waiting and the problems of the last 14 days). The generic counts here only fill
+keys a connector does not report.
 """
 import time
 
@@ -28,7 +31,7 @@ def _card(card_id, label, status, counts):
     return {'id': card_id, 'label': label, 'state': status.get('state', 'manual_only'),
             'detail': status.get('detail', ''), 'last_success_at': status.get('last_success_at'),
             'last_error': status.get('last_error'),
-            'counts': _standard(status.get('counts')) | _standard(counts)}
+            'counts': _standard(counts) | _standard(status.get('counts'))}
 
 
 def _safe_status(fn, *args):

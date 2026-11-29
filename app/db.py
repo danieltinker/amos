@@ -2,7 +2,7 @@ import logging
 import time
 import uuid
 from pathlib import Path
-from sqlalchemy import create_engine, event, inspect, text, String, Integer, Float, JSON, UniqueConstraint, ForeignKey
+from sqlalchemy import create_engine, event, inspect, text, BigInteger, String, Integer, Float, JSON, UniqueConstraint, ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 logger = logging.getLogger(__name__)
@@ -195,6 +195,8 @@ class StaffUser(Base):
     must_change_password: Mapped[bool] = mapped_column(default=False)
     totp_secret: Mapped[str | None] = mapped_column(String, nullable=True)
     totp_enabled: Mapped[bool] = mapped_column(default=False)
+    # v0.2 (0004): the last authenticator time step accepted; older or equal steps are refused.
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[float] = mapped_column(Float, default=0)
     password_changed_at: Mapped[float] = mapped_column(Float, default=0)

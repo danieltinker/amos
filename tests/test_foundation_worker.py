@@ -58,13 +58,29 @@ def test_step_failures_are_logged_without_details(env, monkeypatch, caplog):
 
 
 def test_not_implemented_connectors_are_quiet(env, monkeypatch, caplog):
+    # Both connectors exist now; simulate a step that is not implemented in this checkout.
     app, _ = env
-    app.state.runtime.settings.imap_host = 'imap.example.invalid'
-    app.state.runtime.settings.imap_user = 'box'
-    app.state.runtime.settings.imap_password = 'x'
+
+    def not_implemented(*args, **kwargs):
+        raise NotImplementedError
+
+    monkeypatch.setattr(worker.email_connector, 'poll', not_implemented)
+    monkeypatch.setattr(worker.whatsapp_connector, 'fetch_pending', not_implemented)
     with caplog.at_level(logging.WARNING, logger='app.worker'):
         worker.run_once(app.state.runtime)
     assert not caplog.records
+
+
+def test_a_failing_step_is_logged_by_type_only(env, monkeypatch, caplog):
+    app, _ = env
+
+    def explode(*args, **kwargs):
+        raise ValueError('secret-looking detail 000000001')
+
+    monkeypatch.setattr(worker.email_connector, 'poll', explode)
+    with caplog.at_level(logging.WARNING, logger='app.worker'):
+        worker.run_once(app.state.runtime)
+    assert [r.getMessage() for r in caplog.records] == ['Worker step email failed (ValueError)']
 
 
 def test_email_poll_respects_interval(env, monkeypatch):

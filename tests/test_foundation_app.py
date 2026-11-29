@@ -104,16 +104,6 @@ def test_connections_manual_only_by_default(env):
     assert states['email'] == 'manual_only' and states['whatsapp'] == 'manual_only'
 
 
-def test_staff_password_and_user_admin_are_stubs(env):
-    _, c = env
-    login(c)
-    for path in ['/api/auth/staff-login', '/api/auth/staff/password', '/api/auth/staff/mfa/setup',
-                 '/api/staff-users']:
-        r = c.post(path, json={})
-        assert r.status_code == 501 and r.json()['detail']['code'] == 'not_implemented'
-    assert c.get('/api/staff-users').status_code == 501
-
-
 def test_staging_has_no_test_routes_or_docs(staging):
     _, c = staging
     for method, path in [('post', '/api/test/staff-login'), ('post', '/api/test/process-jobs'),
@@ -191,11 +181,3 @@ def test_webhook_records_awaiting_media(env):
     with app.state.factory() as db:
         intake = db.query(Intake).one()
         assert intake.status == 'awaiting_media' and intake.sender == '972500000001' and intake.message_id == 'm-1'
-
-
-def test_email_file_endpoint_reports_not_implemented(env):
-    _, c = env
-    login(c)
-    r = c.post('/api/intake/email-file', data={'upload_id': 'e1'},
-               files={'file': ('m.eml', b'From: a@example.invalid\r\n\r\nhi', 'message/rfc822')})
-    assert r.status_code == 501 and r.json()['detail']['code'] == 'not_implemented'

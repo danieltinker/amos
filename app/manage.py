@@ -122,6 +122,7 @@ def cmd_reset_password(args, settings) -> int:
         if args.reset_mfa:
             user.totp_enabled = False
             user.totp_secret = None
+            user.totp_last_step = None
             details['mfa_reset'] = True
         audit(db, 'cli', 'staff_user.updated', user.id, **details)
         db.commit()

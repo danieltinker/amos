@@ -111,6 +111,7 @@ def _apply_change(db, user, payload) -> dict:
     if payload.reset_mfa and (user.totp_enabled or user.totp_secret):
         user.totp_enabled = False
         user.totp_secret = None
+        user.totp_last_step = None
         changed['mfa_reset'] = True
     return changed
 

@@ -499,7 +499,9 @@ def test_status_counts_problems_and_pending(env, box):
     box.add(message(pdf=None))
     poll(app)
     card = [c for c in client.get('/api/connections').json() if c['id'] == 'email'][0]
-    assert card['counts'] == {'today': 1, 'week': 1, 'pending': 1, 'failed': 1, 'documents': 1}
+    # Connection cards carry only the four standard keys (today, week, pending, failed); the
+    # connector's own numbers win over the generic ones.
+    assert card['counts'] == {'today': 1, 'week': 1, 'pending': 1, 'failed': 1}
 
 
 def test_manual_only_status_still_counts(tmp_path):

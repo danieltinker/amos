@@ -14,7 +14,7 @@ import time
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from .db import AuthEvent, AuthSession, Contact, Grant, StaffUser, audit
@@ -235,7 +235,13 @@ def decrypt_secret(settings, stored: str) -> str:
 
 
 def use_totp_code(db, settings, user, code: str, now: float | None = None) -> bool:
-    """Accept a code once. A step already used by this user is refused (no replay)."""
+    """Accept a code once, and only for a time step later than the last accepted one.
+
+    RFC 6238 §5.2: after a code for step S has been used, no code for S or an earlier step is
+    accepted, even while it is still inside the ±1 step window. The check is a compare-and-set
+    on `staff_users.totp_last_step`, so two simultaneous sign-ins with the same code cannot
+    both succeed.
+    """
     if not user.totp_secret:
         return False
     try:
@@ -246,12 +252,12 @@ def use_totp_code(db, settings, user, code: str, now: float | None = None) -> bo
     step = matching_totp_step(secret, code, now)
     if step is None:
         return False
-    key = keyed_digest(settings, 'totp-step', f'{user.id}:{step}')
-    used = db.scalar(select(func.count()).select_from(AuthEvent).where(
-        AuthEvent.key_digest == key, AuthEvent.kind == 'totp_used'))
-    if used:
+    newer = or_(StaffUser.totp_last_step.is_(None), StaffUser.totp_last_step < step)
+    taken = db.execute(update(StaffUser).where(StaffUser.id == user.id, newer)
+                       .values(totp_last_step=step).execution_options(synchronize_session=False))
+    if taken.rowcount != 1:
         return False
-    db.add(AuthEvent(key_digest=key, kind='totp_used'))
+    user.totp_last_step = step
     return True
 
 

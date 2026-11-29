@@ -1,4 +1,5 @@
 """Inbox, document detail, preview and the triage actions (spec §7 Intake and review)."""
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import time
@@ -487,7 +488,9 @@ def test_review_override_reason_and_confirm_complete(env):
 
 # ---------------------------------------------------------------- preview
 
-def test_preview_without_engine_is_501(env):
+def test_preview_without_engine_is_501(env, monkeypatch):
+    # The engine is installed now; simulate a checkout without it (the import then fails).
+    monkeypatch.setitem(sys.modules, 'app.analysis.engine', None)
     app, c = env
     doc_id = connector_doc(app)
     r = c.get(f'/api/documents/{doc_id}/preview')

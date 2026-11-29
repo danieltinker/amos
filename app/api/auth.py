@@ -281,6 +281,7 @@ def staff_mfa_setup(request: Request):
             raise error(409, 'mfa_already_enabled', 'אפליקציית אימות כבר מוגדרת לחשבון הזה')
         secret = security.new_totp_secret()
         user.totp_secret = security.encrypt_secret(cfg, secret)
+        user.totp_last_step = None
         audit(db, user.id, 'staff.mfa_setup_started', user.id)
         db.commit()
         return {'secret': secret, 'otpauth_uri': security.otpauth_uri(secret, user.username)}
@@ -323,6 +324,7 @@ def staff_mfa_disable(payload: MfaDisableRequest, request: Request):
             raise error(403, 'invalid', 'הקוד שגוי')
         user.totp_enabled = False
         user.totp_secret = None
+        user.totp_last_step = None
         audit(db, user.id, 'staff.mfa_disabled', user.id)
         db.commit()
         return {'ok': True, 'mfa_enabled': False}

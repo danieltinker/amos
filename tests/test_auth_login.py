@@ -174,10 +174,32 @@ def test_login_with_authenticator(staging_app):
     window = {current_code(staging_app, user_id, offset_steps=k) for k in (-1, 0, 1)}
     wrong = login(fresh, code=next(c for c in ['000000', '111111', '222222', '333333'] if c not in window))
     assert wrong.status_code == 401 and detail_code(wrong) == 'invalid'
-    good = login(fresh, code=current_code(staging_app, user_id, offset_steps=1))
+    # Compute the code once: recomputing it for the replay could land in the next 30-second
+    # step and produce a different, legitimately unused code (the old cause of a flaky run).
+    next_code = current_code(staging_app, user_id, offset_steps=1)
+    good = login(fresh, code=next_code)
     assert good.status_code == 200 and good.json()['mfa_enabled'] is True
-    replay = login(make_client(staging_app), code=current_code(staging_app, user_id, offset_steps=1))
+    replay = login(make_client(staging_app), code=next_code)
     assert replay.status_code == 401 and detail_code(replay) == 'invalid'
+
+
+def test_an_older_code_is_refused_after_a_newer_one(staging_app):
+    """RFC 6238 §5.2: once step S+1 was used, the still-in-window code of step S is refused."""
+    user_id = add_user(staging_app)
+    with staging_app.state.factory() as db:
+        user = db.get(StaffUser, user_id)
+        user.totp_secret = security.encrypt_secret(staging_app.state.settings, security.new_totp_secret())
+        user.totp_enabled = True
+        db.commit()
+    now = (security.totp_step() + 0.5) * security.TOTP_STEP   # the middle of a step: no boundary
+    newer = current_code(staging_app, user_id, now=now, offset_steps=1)
+    older = current_code(staging_app, user_id, now=now)
+    with staging_app.state.factory() as db:
+        user = db.get(StaffUser, user_id)
+        assert security.use_totp_code(db, staging_app.state.settings, user, newer, now) is True
+        db.commit()
+        assert security.use_totp_code(db, staging_app.state.settings, user, older, now) is False
+        assert security.use_totp_code(db, staging_app.state.settings, user, newer, now) is False
 
 
 def test_mfa_required_is_shown_only_after_the_right_password(staging_app):
