@@ -169,16 +169,63 @@ ambiguous: staff decide.
 | Render for OCR | 3300 px long side, 12 MP | `reading.RENDER_*` |
 | Isolated process | 150 s wall clock, 150 s CPU, 2 GiB address space, 64 MiB file writes, no core dumps | `engine.IsolationLimits` |
 
-`analyze_isolated` starts `python -I` with a minimal environment (no API keys or secrets), applies the
-limits in the child before reading any byte, passes the file on stdin and reads JSON from stdout. A
-timeout, crash or limit hit returns a `LocalAnalysis` whose only content is a warning. tesseract
-inherits the memory and CPU limits and runs with `OMP_THREAD_LIMIT=1`. The limits are module
-constants, not settings (the spec keeps all settings in `app/config.py`); tests replace
-`engine.LIMITS`.
+`analyze_isolated` starts `python -I` with a minimal environment (no API keys or secrets). The child
+applies the limits, loads pdfium and Pillow under them, and only then reads the file from stdin; it
+writes JSON to stdout. tesseract inherits the memory and CPU limits and runs with
+`OMP_THREAD_LIMIT=1`. The limits are module constants, not settings (the spec keeps all settings in
+`app/config.py`); tests replace `engine.LIMITS`.
+
+### Failure contract of the isolated run
+
+Every way the child can fail returns a `LocalAnalysis` with **no facts** (no pages, kind, year,
+identifiers, issuer or fields) and **exactly one warning**, `analysis process failed: <reason>`:
+
+| Reason | When |
+| --- | --- |
+| `timeout` | the wall-clock limit was reached and the child was killed |
+| `cpu_limit` | the CPU limit was reached (SIGXCPU) |
+| `memory_limit` | the child raised `MemoryError` (address-space limit); it exits with code 3 rather than reporting a "damaged file" |
+| `file_limit` | the file-size limit was reached (SIGXFSZ; CPython ignores this signal, so a Python child reports it as `exit_error`) |
+| `killed` | SIGKILL from outside, for example the kernel's out-of-memory killer |
+| `crashed` | any other signal (abort, segmentation fault, bus error) |
+| `start_failed` | the process could not be started, or the child could not load its libraries (exit code 4) |
+| `exit_error` | any other non-zero exit |
+| `bad_output` | exit 0, but stdout is not the expected JSON object |
+| `output_too_large` | more output than `IsolationLimits.output_bytes` |
+
+The prefix is `engine.ISOLATION_FAILURE`, the reasons `engine.ISOLATION_REASONS`. `app/warnings_he.py`
+maps the prefix to the staff note "לא הצלחנו לקרוא את המסמך. אפשר לשייך אותו ידנית." The preview
+runner (`render_page_isolated`) raises `PreviewFailed` with the same reasons. Stub children force
+every reason in `tests/test_analysis_isolation.py`.
+
+Which reason a too-small memory limit produces depends on the interpreter and allocator. On the
+development machine a 40 MiB limit aborted the child (SIGABRT). On GitHub's runner the same limit
+let the libraries load, and the `MemoryError` was then caught inside the analysis and reported as an
+ordinary analysis warning. That gap is closed: in the child a `MemoryError` always ends as
+`memory_limit`, and library-loading failures end as `start_failed`.
+
+### Is the default memory limit safe?
+
+The limit is `RLIMIT_AS` (address space, not resident memory), 2 GiB, for the child and again for
+each tesseract run. I measured the smallest limit at which each workload still gave the same
+result as an unlimited run (Python 3.12.3, pypdfium2 5.15.2, tesseract 5.3.4, Ubuntu 24.04):
+
+| Workload | Smallest working limit |
+| --- | --- |
+| Text PDF, 2 pages or 50 pages | 47 MiB |
+| OCR of a scan (PNG) or phone photo (JPEG) | 103 MiB |
+| OCR of an image-only PDF page | 135 MiB |
+| A 14,000-point PDF page (rendered at the 12 MP cap) | 159 MiB |
+| A 30 MP PNG or JPEG (the largest the pixel cap admits) | 271 MiB |
+
+The default leaves about 7.5 times the worst measured case. The interpreter alone needs about
+41 MiB of address space, so limits under about 50 MiB fail every document. Resident memory is far
+lower than these figures. A container memory limit (cgroup) is separate from `RLIMIT_AS`; if it is
+hit, the kernel kills the child, and the result is `killed`.
 
 Hostile input never raises: corrupt or truncated PDFs, broken images, unsupported types, a PDF with
-1,200 pages, a PNG header claiming 60,000 × 60,000 pixels, a 14,000-point page and an analysis that
-exceeds the time limit are all tested.
+1,200 pages, a PNG header claiming 60,000 × 60,000 pixels, a 14,000-point page, and real time, CPU
+and memory limits being hit are all tested.
 
 ## Measured results on the synthetic set
 

@@ -44,3 +44,15 @@ def test_tilted_scan_is_read():
     result = analyze(as_jpeg(tilted), 'image/jpeg', 'tilted.jpg')
     assert result.kind == '867'
     assert result.year == 2025
+
+
+@needs_tesseract
+def test_tesseract_has_hebrew_english_and_orientation_data():
+    """The OCR tests skip only when the tesseract binary is missing. Missing language data must fail
+    loudly instead: without heb/eng nothing is read, without osd turned scans are not fixed.
+    Debian/Ubuntu packages: tesseract-ocr tesseract-ocr-heb tesseract-ocr-eng tesseract-ocr-osd."""
+    import subprocess
+    listed = subprocess.run([reading.tesseract_path(), '--list-langs'], capture_output=True, text=True, timeout=30)
+    languages = set((listed.stdout + listed.stderr).split())
+    missing = {'heb', 'eng', 'osd'} - languages
+    assert not missing, f'tesseract language data missing: {sorted(missing)}'

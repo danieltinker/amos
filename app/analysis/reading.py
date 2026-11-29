@@ -146,6 +146,8 @@ def open_pdf(data: bytes):
     import pypdfium2 as pdfium
     try:
         return pdfium.PdfDocument(data)
+    except MemoryError:
+        raise
     except Exception as error:  # pdfium raises its own error types for damaged files
         raise ReadError('pdf could not be opened') from error
 
@@ -171,7 +173,7 @@ def open_image(data: bytes) -> Image.Image:
             if image.format == 'JPEG':
                 image.draft('RGB', (RENDER_LONG_SIDE, RENDER_LONG_SIDE))
             image.load()
-    except ReadError:
+    except (ReadError, MemoryError):
         raise
     except Exception as error:
         raise ReadError('image could not be opened') from error

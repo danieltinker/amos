@@ -99,12 +99,73 @@ def test_message_without_attachments():
     assert 'מתי צריך לשלוח' in parsed.body_preview
 
 
+def _image_facts(data: bytes) -> tuple:
+    with Image.open(BytesIO(data)) as picture:
+        return picture.format, picture.mode, picture.size
+
+
+def _message_facts(raw: bytes) -> list[tuple]:
+    """What must be equal on every machine: every part's headers in order, the MIME tree, and each
+    leaf's decoded payload. Image parts are compared by format, mode and pixel size only, because
+    their encoded bytes depend on the local Pillow, zlib and libjpeg builds."""
+    from email.parser import BytesParser
+    message = BytesParser(policy=policy.SMTP).parsebytes(raw)
+    facts = []
+    for part in message.walk():
+        headers = tuple((name, str(value)) for name, value in part.items())
+        if part.is_multipart():
+            facts.append(('container', headers, part.preamble, part.epilogue))
+            continue
+        payload = part.get_payload(decode=True)
+        if part.get_content_maintype() == 'image':
+            facts.append(('image', headers, _image_facts(payload)))
+        else:
+            facts.append(('leaf', headers, payload))
+    return facts
+
+
 def test_samples_build_reproducibly(tmp_path):
+    """The committed samples are the source of truth; a rebuild must agree with them in everything
+    except the encoder's bytes of the images."""
     import runpy
     module = runpy.run_path(str(SAMPLES / 'build.py'))
     module['build'](tmp_path)
     for name in module['SAMPLES']:
-        assert (tmp_path / name).read_bytes() == (SAMPLES / name).read_bytes(), name
+        rebuilt = _message_facts((tmp_path / name).read_bytes())
+        committed = _message_facts((SAMPLES / name).read_bytes())
+        assert len(rebuilt) == len(committed), name
+        for number, (new, old) in enumerate(zip(rebuilt, committed)):
+            assert new == old, f'{name}: part {number} ({old[0]}) differs'
+
+
+def _parse(raw: bytes):
+    from email.parser import BytesParser
+    return BytesParser(policy=policy.SMTP).parsebytes(raw)
+
+
+def _replace_payload(part, data: bytes):
+    """Swap a base64 part's bytes and keep its headers as they are (a different encoder's output)."""
+    import base64
+    part.set_payload(base64.encodebytes(data).decode('ascii'))
+
+
+def test_reproducibility_check_ignores_image_encoding_but_not_content():
+    committed = (SAMPLES / 'photo-and-logo.eml').read_bytes()
+    message = _parse(committed)
+    photo = next(part for part in message.walk() if part.get_content_type() == 'image/jpeg')
+    picture = Image.open(BytesIO(photo.get_payload(decode=True)))
+    other_encoder = BytesIO()
+    picture.save(other_encoder, 'JPEG', quality=60)
+    _replace_payload(photo, other_encoder.getvalue())
+    assert _message_facts(message.as_bytes(policy=policy.SMTP)) == _message_facts(committed)
+    smaller = BytesIO()
+    picture.resize((600, 800)).save(smaller, 'JPEG')
+    _replace_payload(photo, smaller.getvalue())
+    assert _message_facts(message.as_bytes(policy=policy.SMTP)) != _message_facts(committed)
+    message = _parse(committed)
+    text = next(part for part in message.walk() if part.get_content_type() == 'text/plain')
+    text.set_payload('Changed text.\r\n')
+    assert _message_facts(message.as_bytes(policy=policy.SMTP)) != _message_facts(committed)
 
 
 # ---------------------------------------------------------------- encoded headers and names
