@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: tik_test
+      POSTGRES_USER: tik_test
+      POSTGRES_PASSWORD: ${TIK_TEST_DB_PASSWORD:?Set an isolated test database password}
+    volumes:
+      - test_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tik_test -d tik_test"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    networks: [private_test]
+  app:
+    build: .
+    environment:
+      TIK_ENV: test
+      TIK_DATA_DIR: /data
+      DATABASE_URL: postgresql+psycopg://tik_test:${TIK_TEST_DB_PASSWORD:?Set an isolated test database password}@db/tik_test
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - test_objects:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [private_test]
+volumes:
+  test_postgres:
+  test_objects:
+networks:
+  private_test:
+    internal: true

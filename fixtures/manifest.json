@@ -1,0 +1,237 @@
+{
+  "106": {
+    "file": "106.pdf",
+    "label": "Form 106 / two pages",
+    "sha256": "27a4eec8adc2297e1672cf513900d2bc7886e28537380ed6a37fe8ed3f749215",
+    "proposal": {
+      "kind": "106",
+      "year": 2025,
+      "owner_identifier": "000000001",
+      "issuer": "EMPLOYER-A",
+      "pages_covered": [
+        1,
+        2
+      ],
+      "complete": true,
+      "fields": [
+        {
+          "label": "הכנסת שכר לדוגמה",
+          "source_code": "158",
+          "value": "120000.00",
+          "page": 1,
+          "evidence": "Synthetic source field 158: 120000.00"
+        },
+        {
+          "label": "מס שנוכה לדוגמה",
+          "source_code": "042",
+          "value": "12000.00",
+          "page": 2,
+          "evidence": "Synthetic source field 042: 12000.00"
+        }
+      ],
+      "provider": "fixture",
+      "warnings": [
+        "Synthetic fixture. Target Liram mapping unverified."
+      ]
+    }
+  },
+  "provident": {
+    "file": "provident.pdf",
+    "label": "Provident fund certificate",
+    "sha256": "41c07efe5b30100cbf36104ec3da7d3661326e90181374831858f191a5e6f3f3",
+    "proposal": {
+      "kind": "provident",
+      "year": 2025,
+      "owner_identifier": "000000001",
+      "issuer": null,
+      "pages_covered": [
+        1
+      ],
+      "complete": true,
+      "fields": [
+        {
+          "label": "הפקדות לדוגמה",
+          "source_code": null,
+          "value": "6000.00",
+          "page": 1,
+          "evidence": "Synthetic total contributions 6000.00"
+        }
+      ],
+      "provider": "fixture",
+      "warnings": [
+        "Synthetic fixture. Target Liram mapping unverified."
+      ]
+    }
+  },
+  "106-old-year": {
+    "file": "106-old-year.pdf",
+    "label": "Previous year 106",
+    "sha256": "37bbce85fe0b574787b22579ee6d0142e150b1efb17de47942a1b41d52eeebe5",
+    "proposal": {
+      "kind": "106",
+      "year": 2024,
+      "owner_identifier": "000000001",
+      "issuer": "EMPLOYER-A",
+      "pages_covered": [
+        1
+      ],
+      "complete": true,
+      "fields": [],
+      "provider": "fixture",
+      "warnings": [
+        "Synthetic fixture. Target Liram mapping unverified."
+      ]
+    }
+  },
+  "106-other-person": {
+    "file": "106-other-person.pdf",
+    "label": "Another owner 106",
+    "sha256": "9dad33bdb74d3390baa48f731b90465aed543106305851be25f3b33a1bd7460a",
+    "proposal": {
+      "kind": "106",
+      "year": 2025,
+      "owner_identifier": "000000003",
+      "issuer": "EMPLOYER-A",
+      "pages_covered": [
+        1
+      ],
+      "complete": true,
+      "fields": [],
+      "provider": "fixture",
+      "warnings": [
+        "Synthetic fixture. Target Liram mapping unverified."
+      ]
+    }
+  },
+  "106-employer-b": {
+    "file": "106-employer-b.pdf",
+    "label": "Second employer 106",
+    "sha256": "ebc6ddd30c6cc1e690c150910796e97f94f2b42e5fbbbd1d9fab8237a2b5c0c5",
+    "proposal": {
+      "kind": "106",
+      "year": 2025,
+      "owner_identifier": "000000001",
+      "issuer": "EMPLOYER-B",
+      "pages_covered": [
+        1
+      ],
+      "complete": true,
+      "fields": [],
+      "provider": "fixture",
+      "warnings": [
+        "Synthetic fixture. Target Liram mapping unverified."
+      ]
+    }
+  },
+  "106-corrected": {
+    "file": "106-corrected.pdf",
+    "label": "Corrected 106",
+    "sha256": "dbe52636f06abcf432021a166d6ecf1ab7261774423a2ef63b574b41544b07cb",
+    "proposal": {
+      "kind": "106",
+      "year": 2025,
+      "owner_identifier": "000000001",
+      "issuer": "EMPLOYER-A",
+      "pages_covered": [
+        1
+      ],
+      "complete": true,
+      "fields": [
+        {
+          "label": "הכנסת שכר מתוקנת",
+          "source_code": "158",
+          "value": "121000.00",
+          "page": 1,
+          "evidence": "Corrected synthetic total 121000.00"
+        }
+      ],
+      "provider": "fixture",
+      "warnings": [
+        "Synthetic fixture. Target Liram mapping unverified."
+      ]
+    }
+  },
+  "receipt": {
+    "file": "receipt.pdf",
+    "label": "Receipt / payment evidence only",
+    "sha256": "980c721d957c9a28fea6c354af606403ab62ea92aa6404d091009693472b5905",
+    "proposal": {
+      "kind": "receipt",
+      "year": 2025,
+      "owner_identifier": "000000001",
+      "issuer": null,
+      "pages_covered": [
+        1
+      ],
+      "complete": true,
+      "fields": [
+        {
+          "label": "סכום קבלה",
+          "source_code": null,
+          "value": "500.00",
+          "page": 1,
+          "evidence": "Receipt total 500.00; no tax invoice"
+        }
+      ],
+      "provider": "fixture",
+      "warnings": [
+        "Synthetic fixture. Target Liram mapping unverified."
+      ]
+    }
+  },
+  "tax-invoice": {
+    "file": "tax-invoice.pdf",
+    "label": "Tax invoice / sample",
+    "sha256": "99d036b78fff2dd65c0405ff311a33a0015432a4de18530c4fc5c29d5db6ba74",
+    "proposal": {
+      "kind": "tax_invoice",
+      "year": 2025,
+      "owner_identifier": "000000001",
+      "issuer": null,
+      "pages_covered": [
+        1
+      ],
+      "complete": true,
+      "fields": [
+        {
+          "label": "סכום לפני מע״מ",
+          "source_code": null,
+          "value": "1000.00",
+          "page": 1,
+          "evidence": "Net 1000.00"
+        },
+        {
+          "label": "מע״מ מופיע",
+          "source_code": null,
+          "value": "180.00",
+          "page": 1,
+          "evidence": "VAT shown 180.00; deductibility requires review"
+        }
+      ],
+      "provider": "fixture",
+      "warnings": [
+        "Synthetic fixture. Target Liram mapping unverified."
+      ]
+    }
+  },
+  "partial": {
+    "file": "partial.pdf",
+    "label": "Incomplete source document",
+    "sha256": "1a5f4e2f2e4b31a7c61e646bf4d5fb2a38b139473880ca6069f6390fe63021d3",
+    "proposal": {
+      "kind": "provident",
+      "year": 2025,
+      "owner_identifier": "000000001",
+      "issuer": null,
+      "pages_covered": [
+        1
+      ],
+      "complete": false,
+      "fields": [],
+      "provider": "fixture",
+      "warnings": [
+        "Synthetic fixture. Target Liram mapping unverified."
+      ]
+    }
+  }
+}
