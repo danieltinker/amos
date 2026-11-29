@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError } from '../api';
+import { ApiError, troubleSentence } from '../api';
 
 export interface Loaded<T> {
   data: T | null;
@@ -70,8 +70,8 @@ export function useDebounced<T>(value: T, ms: number): T {
 }
 
 export function messageOf(problem: unknown): string {
-  if (problem instanceof ApiError) return problem.message;
-  return 'משהו השתבש. נסו שוב בעוד רגע.';
+  if (problem instanceof ApiError) return problem.message || troubleSentence();
+  return troubleSentence();
 }
 
 /** Run an action with a busy flag and a readable error. Returns the result or null on failure. */

@@ -44,13 +44,31 @@ const GENERIC_MESSAGES: Record<number, string> = {
   429: 'יותר מדי ניסיונות. המתינו כמה דקות ונסו שוב.',
 };
 
+/** Who reads the error: office staff, or a client in the portal. Only changes whom to tell. */
+let audience: 'staff' | 'client' = 'staff';
+export function setErrorAudience(value: 'staff' | 'client'): void {
+  audience = value;
+}
+
+/** The calm sentence for anything unexpected: our side, try again, whom to tell. */
+export function troubleSentence(): string {
+  return audience === 'client'
+    ? 'משהו השתבש אצלנו. נסו שוב בעוד רגע, ואם זה חוזר — פנו למשרד בטלפון או בוואטסאפ.'
+    : 'משהו השתבש אצלנו. נסו שוב בעוד רגע, ואם זה חוזר — ספרו למי שאחראי על המערכת במשרד.';
+}
+
+/** Only a Hebrew sentence from the server reaches the screen; "Internal Server Error" and the like never do. */
+function readable(text: unknown): string {
+  return typeof text === 'string' && /[\u0590-\u05FF]/.test(text) ? text.trim() : '';
+}
+
 function errorFrom(status: number, body: unknown): ApiError {
   const detail = (body as T.ApiErrorBody | null)?.detail;
-  const fallback = GENERIC_MESSAGES[status] ?? 'משהו השתבש. נסו שוב בעוד רגע.';
-  if (typeof detail === 'string') return new ApiError(status, '', detail || fallback);
+  const fallback = GENERIC_MESSAGES[status] ?? troubleSentence();
+  if (typeof detail === 'string') return new ApiError(status, '', readable(detail) || fallback);
   if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
     const shaped = detail as { code?: string; message?: string } & Record<string, unknown>;
-    return new ApiError(status, shaped.code ?? '', shaped.message || fallback, shaped);
+    return new ApiError(status, shaped.code ?? '', readable(shaped.message) || fallback, shaped);
   }
   return new ApiError(status, '', fallback);
 }

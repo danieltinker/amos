@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ApiError, catalog as catalogApi, session, setCsrf, staffUsers, transportKind, whenForcedStep } from './api';
+import { ApiError, catalog as catalogApi, session, setCsrf, staffUsers, transportKind, whenForcedStep, setErrorAudience } from './api';
 import { Banner } from './components/Banner';
 import { ToastProvider } from './components/Toast';
 import { AppContext, type AppState } from './lib/app';
@@ -94,6 +94,7 @@ export function App() {
   if (failure) return <div className="boot-message" role="alert">{failure}</div>;
   if (!loaded) return <div className="boot-message" aria-live="polite">פותחים את תיק…</div>;
 
+  if (state) setErrorAudience(state.me.role === 'client' ? 'client' : 'staff');
   return (
     <ToastProvider>
       <Banner environment={loaded.config.environment} mock={transportKind === 'mock'} />
