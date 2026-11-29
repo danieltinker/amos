@@ -249,17 +249,20 @@ def _claim(factory, now) -> Claim | None:
             _mark_failed_in(db, row, MSG_GAVE_UP.format(attempts=row.attempts, reason=MSG_STALE_LEASE))
             db.commit()
             return None
+        # Read everything before the update: the session would refresh `row` from it.
+        claim = Claim(intake_id=row.id, attempt=row.attempts + 1, payload=dict(row.payload or {}),
+                      sender=row.sender or '', message_id=row.message_id or '')
         taken = db.execute(
             update(Intake)
             .where(Intake.id == row.id, Intake.status == row.status,
                    Intake.attempts == row.attempts, Intake.next_attempt_at == row.next_attempt_at)
-            .values(status='fetching', attempts=Intake.attempts + 1, next_attempt_at=now + LEASE_SECONDS))
+            .values(status='fetching', attempts=Intake.attempts + 1, next_attempt_at=now + LEASE_SECONDS)
+            .execution_options(synchronize_session=False))
         if taken.rowcount != 1:
             db.rollback()
             return None
         db.commit()
-        return Claim(intake_id=row.id, attempt=row.attempts + 1, payload=dict(row.payload or {}),
-                     sender=row.sender or '', message_id=row.message_id or '')
+        return claim
 
 
 def _mark_failed_in(db, row, reason):
