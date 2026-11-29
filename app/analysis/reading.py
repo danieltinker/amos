@@ -12,7 +12,7 @@ import subprocess
 import time
 import warnings
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 from .bidi import COMMON_WORDS, repair_reversed_lines, visual_line_to_logical
 
@@ -232,11 +232,14 @@ def estimate_skew(gray: Image.Image) -> float:
 
     Coarse search in 1-degree steps, then half a degree either side of the best coarse angle.
     """
-    width, height = gray.size
-    # The middle of the page only: photo borders and dark background would dominate the profile.
-    small = gray.crop((width // 8, height // 10, width - width // 8, height - height // 10))
-    small.thumbnail((700, 700))
-    ink = ImageOps.invert(ImageOps.autocontrast(small)).point(lambda value: 255 if value > 110 else 0)
+    small = gray.copy()
+    small.thumbnail((900, 900))
+    # An edge map: text strokes stay, solid blocks (banners, dark photo background) become thin
+    # outlines, so they cannot dominate the profile. The outer margin is dropped.
+    edges = ImageOps.autocontrast(small).filter(ImageFilter.FIND_EDGES)
+    width, height = edges.size
+    inner = edges.crop((width // 12, height // 12, width - width // 12, height - height // 12))
+    ink = inner.point(lambda value: 255 if value > 60 else 0)
     scores = {0.0: _row_profile_sharpness(ink, 0.0)}
     limit = int(DESKEW_MAX_DEGREES)
     for angle in range(-limit, limit + 1):
