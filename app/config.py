@@ -93,6 +93,9 @@ class Settings:
         default_factory=lambda: _env('TIK_EXTERNAL_ALLOW_UNCLASSIFIED', 'no').strip().lower() == 'yes')
     whatsapp_restricted_kinds: frozenset = field(
         default_factory=lambda: _env_set('TIK_WHATSAPP_RESTRICTED_KINDS', '106,867,id'))
+    # How long one request to the external reader may take, and the most PDF pages it is sent.
+    claude_timeout_seconds: int = field(default_factory=lambda: _env_int('TIK_CLAUDE_TIMEOUT_SECONDS', 120))
+    claude_max_pages: int = field(default_factory=lambda: _env_int('TIK_CLAUDE_MAX_PAGES', 20))
 
     # Email over IMAP (§8.1).
     imap_host: str = field(default_factory=lambda: _env('TIK_IMAP_HOST'))
@@ -197,6 +200,11 @@ class Settings:
         unknown = set(self.external_channels) - set(CHANNELS)
         if unknown:
             raise RuntimeError('TIK_EXTERNAL_CHANNELS accepts only portal, paper, email, whatsapp')
+        if not 10 <= int(self.claude_timeout_seconds) <= 600:
+            raise RuntimeError('TIK_CLAUDE_TIMEOUT_SECONDS must be between 10 and 600')
+        if not 1 <= int(self.claude_max_pages) <= 100:
+            # 100 pages is the documented per-request limit below a 1M-token context window.
+            raise RuntimeError('TIK_CLAUDE_MAX_PAGES must be between 1 and 100')
         if self.workers < 0:
             raise RuntimeError('TIK_WORKERS must be 0 or more')
 

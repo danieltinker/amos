@@ -69,9 +69,10 @@ def _card(card_id, label, status, counts, admin=False, extra_detail=''):
     detail = PLAIN.get(card_id, {}).get(state, '') + extra_detail
     raw_error = status.get('last_error')
     technical = {'detail': status.get('detail', ''), 'last_error': raw_error} if admin else None
+    plain_error = status.get('plain_error') or PLAIN_ERROR
     return {'id': card_id, 'label': label, 'state': state, 'detail': detail,
             'last_success_at': status.get('last_success_at'),
-            'last_error': PLAIN_ERROR if raw_error else None, 'technical': technical,
+            'last_error': plain_error if raw_error else None, 'technical': technical,
             'counts': _standard(counts)}
 
 
@@ -140,6 +141,59 @@ def analysis_status(cfg):
     return {'state': 'connected', 'detail': detail}
 
 
+READER_UNKNOWN = 'לא ניתן לקרוא כרגע את מצב הקריאה עם Claude.'
+
+
+def _number(value) -> str:
+    return f'{int(value):,}'
+
+
+def reader_view(db, cfg, admin=False) -> dict:
+    """Whether reading with Claude is on, its pause or last error in plain Hebrew, and its usage
+    today and this week (documents read, tokens). Technical detail for admins only; never the key."""
+    from .. import reader_state
+    from ..routing import provider_configured
+    enabled = provider_configured(cfg) and cfg.external_extractor == 'claude' and bool(cfg.external_channels)
+    state = reader_state.read_state(db)
+    usage = reader_state.usage_summary(db)
+    pause = reader_state.pause_of(state, cfg) if enabled else None
+    last_error = state.get('last_error')
+    if last_error and float(state.get('last_success_at') or 0) > float(state.get('last_error_at') or 0):
+        last_error = None
+    if not enabled:
+        text, mode = 'קריאה עם Claude כבויה: המסמכים נקראים רק בשרת של המשרד.', 'off'
+    elif pause:
+        until = time.strftime('%H:%M', time.localtime(pause['until']))
+        why = reader_state.PAUSE_WHY.get(pause['reason'], 'הייתה בעיה בחשבון')
+        text, mode = reader_state.PAUSED_TEXT.format(until=until, why=why) + '.', 'paused'
+    else:
+        text, mode = 'קריאה עם Claude פעילה למסמכים שמותר לשלוח.', 'error' if last_error else 'on'
+    text += (f' היום נקראו {usage["read_today"]} מסמכים, ב־7 הימים האחרונים {usage["read_week"]}.'
+             f' טוקנים ב־7 הימים האחרונים: {_number(usage["input_tokens_week"])} קלט,'
+             f' {_number(usage["output_tokens_week"])} פלט.')
+    view = {'enabled': enabled, 'state': mode, 'text': text, 'usage': usage,
+            'paused_until': pause['until'] if pause else None,
+            'last_success_at': state.get('last_success_at'),
+            'last_error': reader_state.PLAIN_ERRORS.get(last_error, reader_state.PLAIN_ERRORS['error'])
+            if last_error else None,
+            'last_error_at': state.get('last_error_at') if last_error else None}
+    view['technical'] = ({'model': cfg.claude_model or None, 'last_error_code': state.get('last_error'),
+                          'last_error_status': state.get('last_error_status'),
+                          'last_error_request_id': state.get('last_error_request_id'),
+                          'last_error_at': state.get('last_error_at'), 'pause_reason': state.get('pause_reason'),
+                          'channels': sorted(cfg.external_channels),
+                          'allow_unclassified': bool(cfg.external_allow_unclassified)} if admin else None)
+    return view
+
+
+def _with_reader_error(status, reader):
+    """The analysis card shows the reader's last error (in plain Hebrew) when there is one."""
+    if reader.get('last_error') or reader.get('state') == 'paused':
+        return {**status, 'last_error': reader.get('technical', {}).get('last_error_code') if reader.get('technical')
+                else 'external_reader', 'plain_error': reader.get('last_error') or reader['text']}
+    return status
+
+
 def storage_status(cfg):
     (cfg.data_dir / 'objects').stat()
     return {'state': 'connected', 'detail': 'אחסון מקומי פרטי בשרת'}
@@ -159,12 +213,23 @@ def connections(request: Request):
         require_staff(a)
         admin = is_admin(db, a)
         external = EXTERNAL_NOTE if cfg.external_extractor != 'none' else ''
+        local_status = analysis_status(cfg)
+        try:
+            reader = reader_view(db, cfg, admin)
+        except Exception as exc:
+            reader = {'enabled': False, 'state': 'error', 'text': READER_UNKNOWN,
+                      'technical': {'error': type(exc).__name__} if admin else None}
+        analysis_card = _card('analysis', 'קריאת מסמכים', _with_reader_error(local_status, reader),
+                              analysis_counts(db), admin,
+                              (external + ' ' + reader['text']) if local_status['state'] == 'connected' else '')
+        analysis_card['reader'] = reader
+        if admin and analysis_card['technical'] is not None:
+            analysis_card['technical']['reader'] = reader.get('technical')
         return [
             _card('email', 'מייל', _safe_status(email_connector.status, db, cfg), email_counts(db), admin),
             _card('whatsapp', 'וואטסאפ', _safe_status(whatsapp_connector.status, db, cfg), whatsapp_counts(db),
                   admin),
-            _card('analysis', 'קריאת מסמכים', analysis_status(cfg), analysis_counts(db), admin,
-                  external if analysis_status(cfg)['state'] == 'connected' else ''),
+            analysis_card,
             _card('liram', 'לירם', {'state': 'simulator', 'detail': 'liram: contract simulator only, no connection'},
                   {}, admin),
             _card('storage', 'שמירת קבצים', _safe_status(storage_status, cfg), _arrivals(db), admin),

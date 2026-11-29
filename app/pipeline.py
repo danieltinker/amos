@@ -16,7 +16,7 @@ from .filing import AUTO_OWNER_BASES, Facts, build_suggestion, find_slot, is_res
 from .routing import Route, decide_route
 from .senders import resolve_sender
 from .explanations import explain
-from .identity import evidence
+from .identity import identity_against
 from .storage import inspect, save_original, read_original
 
 def touch_case(db, case_id):
@@ -254,7 +254,7 @@ def _evaluate(db, settings, doc, data, extractor, analyzer, external) -> Outcome
     outcome.analysis = local.summary()
     outcome.route = decide_route(doc, local, settings)
     if outcome.route.external and external is not None:
-        _call_external(outcome, external, doc, data, local, owner, db, scope)
+        _call_external(outcome, external, doc, data, local, owner, db, scope, settings)
     return outcome
 
 
@@ -300,46 +300,125 @@ def _local_proposal(doc, local, owner) -> Proposal:
                     provider='local', warnings=list(local.warnings[:10]))
 
 
-def _call_external(outcome, external, doc, data, local, owner, db, scope):
-    """Only reached after `decide_route` allowed it. On failure the local result stands."""
-    outcome.external_called = True
-    try:
-        result = external.extract(doc.sha256, data, doc.mime)
-    except Exception as exc:
-        logger.warning('External extraction failed for document %s (%s)', doc.id, type(exc).__name__)
-        outcome.analysis['external'] = {'called': True, 'ok': False}
-        if outcome.proposal is not None:
-            outcome.proposal.warnings.append('external extraction failed; local result kept')
+EXTERNAL_FAILED = 'external reading failed'
+EXTERNAL_SKIPPED = 'external reading skipped: {code}'
+EXTERNAL_PAUSED = 'external reading paused'
+NUMBER_TOKEN = '(?<![0-9]){}(?![0-9])'
+
+
+def _local_has_number(local, number) -> bool:
+    """The local reading found this number in the document: as an identifier hit, or as a whole
+    number in its own text (never inside a longer number)."""
+    if any(hit.value == number for hit in local.identifiers):
+        return True
+    import re
+    pattern = re.compile(NUMBER_TOKEN.format(re.escape(number)))
+    return any(pattern.search(page.text or '') for page in local.pages)
+
+
+def _external_note(outcome, warning):
+    outcome.analysis.setdefault('warnings', [])
+    outcome.analysis['warnings'] = list(outcome.analysis['warnings']) + [warning]
+
+
+def _record_external(db, settings, doc, external, *, outcome_code, result=None, error=None):
+    from . import reader_state
+    usage = result.usage if result is not None else (error.usage if error is not None else None)
+    reader_state.record_call(
+        db.get_bind(), settings, object_id=doc.id, actor='worker',
+        model=(result.model if result is not None else getattr(external, 'model', None)),
+        outcome=outcome_code,
+        request_id=(result.request_id if result is not None else getattr(error, 'request_id', None)),
+        status=getattr(error, 'status', None),
+        input_tokens=usage.input_tokens if usage else 0, output_tokens=usage.output_tokens if usage else 0,
+        seconds=result.seconds if result is not None else None,
+        pauses=bool(getattr(error, 'pauses', False)), sent=getattr(error, 'sent', True))
+
+
+def _call_external(outcome, external, doc, data, local, owner, db, scope, settings):
+    """Only reached after `decide_route` allowed it. On any failure the local result stands, the
+    document gets a short note for staff and the call is recorded (outcome, request id, tokens)."""
+    from . import reader_state
+    from .claude_reader import ReaderError
+    model = getattr(external, 'model', None)
+    pause = reader_state.paused(db, settings)
+    if pause:
+        # A rejected key or an exhausted balance: nothing is sent until the pause ends.
+        outcome.analysis['external'] = {'called': False, 'ok': False, 'outcome': 'paused',
+                                        'provider': 'claude', 'model': model}
+        _external_note(outcome, EXTERNAL_PAUSED)
         return
-    outcome.analysis['external'] = {'called': True, 'ok': True}
+    try:
+        result = external.read(data, doc.mime, pages=doc.pages)
+    except ReaderError as error:
+        outcome.external_called = error.sent
+        logger.warning('External reading of document %s: %s (HTTP %s, request %s)', doc.id, error.code,
+                       error.status, error.request_id)
+        outcome.analysis['external'] = {'called': error.sent, 'ok': False, 'outcome': error.code,
+                                        'provider': 'claude', 'model': model, 'request_id': error.request_id}
+        _external_note(outcome, EXTERNAL_SKIPPED.format(code=error.code) if not error.sent else EXTERNAL_FAILED)
+        if error.sent or error.usage.input_tokens:
+            _record_external(db, settings, doc, external, outcome_code=error.code, error=error)
+        return
+    except Exception as exc:
+        outcome.external_called = True
+        logger.warning('External reading of document %s failed (%s)', doc.id, type(exc).__name__)
+        outcome.analysis['external'] = {'called': True, 'ok': False, 'outcome': 'error',
+                                        'provider': 'claude', 'model': model}
+        _external_note(outcome, EXTERNAL_FAILED)
+        _record_external(db, settings, doc, external, outcome_code='error')
+        return
+    outcome.external_called = True
+    _record_external(db, settings, doc, external, outcome_code='ok', result=result)
+    _merge_external(outcome, result, doc, local, owner, db, scope)
+
+
+def _merge_external(outcome, result, doc, local, owner, db, scope):
+    """The merge rules (docs/DOCUMENT_ANALYSIS.md, "Reading with Claude"):
+
+    1. The local kind and year win; a kind found only by the model never files automatically.
+    2. A model-proposed owner files automatically only when the local reading found the same
+       number in the document and it is a known owner in scope; otherwise it blocks filing.
+    3. Completeness and readable pages always come from the local reading.
+    4. The model's ID numbers are stored as evidence that can only speak *against* a filing
+       (app/identity.py `identity_against`); they never add candidates or file anything.
+    5. Printed fields are kept as observations (never a target code).
+    """
+    reading = result.reading
+    outcome.analysis['external'] = {
+        'called': True, 'ok': True, 'outcome': 'ok', 'provider': 'claude', 'model': result.model,
+        'request_id': result.request_id, 'kind': reading.kind, 'year': reading.year,
+        'identifiers': [i.model_dump() for i in reading.identifiers],
+        'pages_read': reading.pages_read, 'complete': reading.complete,
+        'image_downscaled': result.image_downscaled}
     warnings = []
-    kind = local.kind or result.kind
-    if not local.kind and result.kind:
+    kind = local.kind or reading.kind
+    if not local.kind and reading.kind:
         # A kind only the model supplied never files automatically (it can be steered by the text).
         outcome.kind_blocked = True
-    if local.kind and result.kind != local.kind:
+    if local.kind and reading.kind and reading.kind != local.kind:
         warnings.append('external kind disagrees with local analysis; local kept')
-    year = local.year or result.year
-    if local.year and result.year and result.year != local.year:
+    year = local.year or reading.year
+    if local.year and reading.year and reading.year != local.year:
         warnings.append('external year disagrees with local analysis; local kept')
     final_owner = owner
-    if not owner and result.owner_identifier:
-        final_owner = result.owner_identifier
+    if not owner and reading.owner_identifier:
+        final_owner = reading.owner_identifier
         known = known_identifiers(db, scope.case_ids, [final_owner])
-        if local.contains(final_owner) and known:
+        if known and _local_has_number(local, final_owner):
             outcome.owner_basis = 'identifier_in_document'
         else:
-            # A model-proposed owner that the local text does not contain blocks automatic filing.
+            # A model-proposed owner that the local reading did not find blocks automatic filing.
             outcome.owner_basis = 'model'
             outcome.owner_blocked = True
-    elif owner and result.owner_identifier and result.owner_identifier != owner:
+    elif owner and reading.owner_identifier and reading.owner_identifier != owner:
         warnings.append('external owner disagrees with the identifier in the document; local kept')
-    fields = [f for f in result.fields if 1 <= f.page <= doc.pages and not f.target_code]
+    fields = [f for f in reading.fields if 1 <= f.page <= doc.pages and not f.target_code]
     outcome.proposal = Proposal(kind=kind, year=year, owner_identifier=final_owner,
-                                issuer=local.issuer or result.issuer,
+                                issuer=local.issuer or reading.issuer,
                                 pages_covered=sorted(p for p in local.readable_pages() if 1 <= p <= doc.pages),
                                 complete=_local_complete(doc, local), fields=fields, provider='claude',
-                                warnings=list(local.warnings[:10]) + result.warnings[:10] + warnings)
+                                warnings=list(local.warnings[:10]) + reading.warnings[:5] + warnings)
     outcome.provider = 'claude'
     outcome.facts.kind = kind
     outcome.facts.year = year
@@ -375,6 +454,8 @@ def _apply(db, settings, doc, outcome: Outcome):
         code = None   # decided from the suggestion below (owner unknown / several / weak hint)
     elif not proposal.year:
         code = 'year_unknown'
+    elif _identity_conflict(db, doc, proposal):
+        code = 'identity_conflict'
     else:
         filed, code = _file_automatically(db, doc, proposal, scope, outcome.facts)
     if filed:
@@ -447,8 +528,7 @@ def hinted_requirement(db, doc):
 
 def _file_into_hint(db, doc, proposal, facts, req):
     """Staff chose this line at upload. After the identity check, it is preferred."""
-    people = evidence(db, doc.analysis, doc.proposal)
-    if people and req.owner_identifier not in people:
+    if identity_against(db, doc.analysis, req.owner_identifier, doc.proposal):
         return False, 'identity_conflict'
     if proposal is not None and proposal.kind and proposal.kind != req.kind:
         return False, 'not_on_list'
@@ -481,6 +561,13 @@ def _take_line(db, doc, req) -> bool:
     doc.case_id, doc.requirement_id = req.case_id, req.id
     touch_case(db, req.case_id)
     return True
+
+
+def _identity_conflict(db, doc, proposal) -> bool:
+    """Automatic filing never overrides: the external reader's ID numbers speaking against the
+    owner stop it (the local evidence already chose the owner)."""
+    return bool(proposal.owner_identifier) and bool(
+        identity_against(db, doc.analysis, proposal.owner_identifier, doc.proposal))
 
 
 def _file_automatically(db, doc, proposal, scope, facts):
