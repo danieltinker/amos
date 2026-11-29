@@ -1,6 +1,8 @@
 """FastAPI application factory. `app.main:app` is what uvicorn serves."""
 from contextlib import asynccontextmanager
 import json
+import logging
+import secrets
 
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.staticfiles import StaticFiles
@@ -85,6 +87,45 @@ class BodyLimit:
         await send({'type': 'http.response.body', 'body': body})
 
 
+SERVER_ERROR_MESSAGE = ('משהו השתבש אצלנו ולכן הפעולה לא הושלמה. נסו שוב בעוד רגע. אם זה חוזר, '
+                        'מסרו לאחראי על המערכת את מספר הפנייה')
+error_log = logging.getLogger('app.errors')
+
+
+class ServerErrors:
+    """No request ends in a bare 500 (fix round 5). An unexpected exception becomes
+    `500 {"detail": {"code": "server_error", "message", "request_id"}}`; the log holds only the
+    exception type and that short request id, never a traceback with values."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        started = False
+
+        async def tracked_send(message):
+            nonlocal started
+            if message['type'] == 'http.response.start':
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracked_send)
+        except Exception as exc:
+            request_id = secrets.token_hex(4)
+            error_log.error('Request %s failed (%s)', request_id, type(exc).__name__)
+            if started:
+                return
+            body = json.dumps({'detail': {'code': 'server_error', 'message': SERVER_ERROR_MESSAGE,
+                                          'request_id': request_id}}, ensure_ascii=False).encode()
+            await send({'type': 'http.response.start', 'status': 500,
+                        'headers': [(b'content-type', b'application/json'),
+                                    (b'content-length', str(len(body)).encode())]})
+            await send({'type': 'http.response.body', 'body': body})
+
+
 def _install_security_headers(app, cfg):
     @app.middleware('http')
     async def security_headers(request,call_next):
@@ -132,6 +173,7 @@ def create_app(settings=None):
     # the limit is the largest upload (an .eml) plus room for the multipart envelope.
     app.add_middleware(BodyLimit, limit=max(cfg.max_bytes, cfg.email_max_bytes) + 2_000_000)
     _install_security_headers(app, cfg)
+    app.add_middleware(ServerErrors)      # outermost of ours: catches everything below it
     register_routes(app, cfg)
     static = ROOT / 'dist'
     if static.exists():

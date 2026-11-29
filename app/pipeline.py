@@ -7,6 +7,7 @@ from pathlib import Path
 from sqlalchemy import select, update, or_, and_
 from fastapi import HTTPException
 from . import analysis
+from .config import debug_tracebacks
 from . import malware
 from .analysis.types import LocalAnalysis, normalize
 from .contracts import KINDS, ExtractedField, Proposal
@@ -214,7 +215,7 @@ def process_job(factory, settings, extractor, analyzer=None, external=None):
     except Exception as exc:
         # Never log document contents: the exception type is enough to find the cause.
         logger.warning('Processing failed for document %s (%s); original retained', doc_id, type(exc).__name__)
-        logger.debug('Processing failure detail', exc_info=True)
+        logger.debug('Processing failure detail', exc_info=debug_tracebacks())
         with factory() as db:
             job = db.get(Job,job_id)
             job.status='failed'
@@ -446,7 +447,7 @@ def hinted_requirement(db, doc):
 
 def _file_into_hint(db, doc, proposal, facts, req):
     """Staff chose this line at upload. After the identity check, it is preferred."""
-    people = evidence(db, doc.analysis)
+    people = evidence(db, doc.analysis, doc.proposal)
     if people and req.owner_identifier not in people:
         return False, 'identity_conflict'
     if proposal is not None and proposal.kind and proposal.kind != req.kind:

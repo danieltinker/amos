@@ -64,7 +64,9 @@ class Grant(Base):
 
 class Requirement(Base):
     __tablename__ = 'requirements'
-    __table_args__ = (UniqueConstraint('case_id', 'kind', 'owner_identifier', 'issuer'),)
+    # v0.2 (0006): `occurrence` numbers lines of one kind, owner and issuer (1, 2, …).
+    __table_args__ = (UniqueConstraint('case_id', 'kind', 'owner_identifier', 'issuer', 'occurrence',
+                                       name='uq_requirements_line'),)
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
     case_id: Mapped[str] = mapped_column(ForeignKey('cases.id'))
     kind: Mapped[str] = mapped_column(String)
@@ -78,6 +80,7 @@ class Requirement(Base):
     # v0.2 (0003): the client's pending "I don't have this" text, until staff decide.
     client_request: Mapped[str] = mapped_column(String, default='')
     client_request_at: Mapped[float] = mapped_column(Float, default=0)
+    occurrence: Mapped[int] = mapped_column(Integer, default=1)
 
 class Document(Base):
     __tablename__ = 'documents'
@@ -277,7 +280,8 @@ def run_migrations(engine, revision='head'):
 
 def make_engine(settings):
     args = {'check_same_thread': False, 'timeout': 20} if settings.database_url.startswith('sqlite') else {}
-    engine = create_engine(settings.database_url, connect_args=args, pool_pre_ping=True)
+    # hide_parameters: database errors never print row values (ID numbers, names) into logs.
+    engine = create_engine(settings.database_url, connect_args=args, pool_pre_ping=True, hide_parameters=True)
     if settings.database_url.startswith('sqlite'):
         @event.listens_for(engine, 'connect')
         def pragma(connection, _):

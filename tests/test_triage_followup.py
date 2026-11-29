@@ -227,7 +227,7 @@ def test_requirement_options_for_two_employers(env):
     assert detail(c, doc_id)['suggestion']['document_issuer'] == 'EMPLOYER-A'
     assert [(o['issuer'], o['status'], o['case_id']) for o in options] == [('EMPLOYER-A', 'missing', CASE),
                                                                          ('EMPLOYER-B', 'missing', CASE)]
-    assert set(options[0]) == {'requirement_id', 'label', 'issuer', 'status', 'case_id'}
+    assert set(options[0]) == {'requirement_id', 'label', 'issuer', 'status', 'case_id', 'occurrence'}
     with app.state.factory() as db:
         db.get(Requirement, CASE + '-106').status = 'not_required'
         db.commit()

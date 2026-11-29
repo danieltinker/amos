@@ -90,7 +90,7 @@ def _issuer_fits(expected, found):
 
 def _options(reqs):
     return [{'requirement_id': r.id, 'label': r.label, 'issuer': r.issuer, 'status': r.status,
-             'case_id': r.case_id} for r in reqs]
+             'case_id': r.case_id, 'occurrence': r.occurrence} for r in reqs]
 
 
 CHOOSE_ONE = 'ברשימה יש פריט אחד מסוג זה, ממנפיק אחר או שכבר התקבל; בחרו אותו, או הוסיפו שורה חדשה'
@@ -103,8 +103,16 @@ def _choose(reqs):
 
 
 def _new_line(db, case, payload, owner, issuer):
-    req = Requirement(case_id=case.id, kind=payload.kind, label=KINDS[payload.kind],
-                      owner_identifier=owner, issuer=issuer or '')
+    """A new line; a second line of the same kind, owner and issuer gets the next `occurrence`
+    (two accounts at one bank) and shows it in its label: "אישור בנק 867 (2)"."""
+    issuer = issuer or ''
+    existing = db.scalars(select(Requirement.occurrence).where(
+        Requirement.case_id == case.id, Requirement.kind == payload.kind,
+        Requirement.owner_identifier == owner, Requirement.issuer == issuer))
+    occurrence = max(list(existing) or [0]) + 1
+    label = KINDS[payload.kind] if occurrence == 1 else f'{KINDS[payload.kind]} ({occurrence})'
+    req = Requirement(case_id=case.id, kind=payload.kind, label=label, owner_identifier=owner,
+                      issuer=issuer, occurrence=occurrence)
     db.add(req)
     db.flush()
     return req, True
@@ -172,7 +180,7 @@ MIN_REASON = 5
 def check_identity(db, doc, req, override_reason, actor):
     """Filing or approving under a line whose owner the document does not name needs an explicit,
     audited override (principle A: labelled or not, typed or scanned). No evidence, no block."""
-    people = evidence(db, doc.analysis)
+    people = evidence(db, doc.analysis, doc.proposal)
     if not people or req.owner_identifier in people:
         return
     if not override_reason or len(override_reason.strip()) < MIN_REASON:

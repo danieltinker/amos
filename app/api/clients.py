@@ -178,8 +178,9 @@ def add_case(client_id: str, payload: NewCase, request: Request):
         for r in copied:
             key = (r.kind, r.owner_identifier, r.issuer)
             seen.add(key)
+            # Every line is copied, a second line of one issuer too (its occurrence is kept).
             db.add(Requirement(case_id=case.id, kind=r.kind, label=r.label, owner_identifier=r.owner_identifier,
-                               issuer=r.issuer))
+                               issuer=r.issuer, occurrence=r.occurrence))
         for kind in payload.requirements or []:
             key = (kind, client.identifier, '')
             if key not in seen:

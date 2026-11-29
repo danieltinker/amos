@@ -15,7 +15,7 @@ import socket
 import threading
 import time
 
-from .config import ROOT, Settings
+from .config import ROOT, Settings, debug_tracebacks
 from .connectors import email as email_connector
 from .connectors import whatsapp as whatsapp_connector
 from .db import ConnectorState, current_revision, database, head_revision
@@ -60,7 +60,7 @@ def _step(name, fn):
         logger.debug('Worker step %s is not implemented yet', name)
     except Exception as exc:
         logger.error('Worker step %s failed (%s)', name, type(exc).__name__)
-        logger.debug('Worker step %s failure detail', name, exc_info=True)
+        logger.debug('Worker step %s failure detail', name, exc_info=debug_tracebacks())
     return False
 
 

@@ -53,6 +53,12 @@ def _env_list(name, default=''):
     return tuple(x.strip().lower() for x in raw.split(',') if x.strip())
 
 
+def debug_tracebacks() -> bool:
+    """Tracebacks at DEBUG only in the test environment: outside it, a database error's own text
+    (PostgreSQL quotes the failing row) must never reach a log (fix round 5)."""
+    return _env('TIK_ENV', 'test').strip().lower() == 'test'
+
+
 @dataclass
 class Settings:
     environment: str = field(default_factory=lambda: _env('TIK_ENV', 'test').strip().lower() or 'test')

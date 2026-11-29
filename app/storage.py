@@ -31,6 +31,7 @@ SIGNATURES = [
     (b'{\\rtf', 'מסמך RTF'),
 ]
 SUPPORTED = 'נתמכים קובצי PDF, JPG ו־PNG בלבד'
+ARCHIVES = ('קובץ RAR', 'קובץ 7z')
 
 
 def detected_type(data: bytes) -> str | None:
@@ -48,11 +49,18 @@ def detected_type(data: bytes) -> str | None:
 def _unsupported(data):
     found = detected_type(data)
     if found and 'HEIC' in found:
-        return FileRefused('unsupported_type', f'זו {found}. {SUPPORTED}: אפשר להמיר ל־JPG או לצלם שוב')
+        return FileRefused('unsupported_type', f'זוהי {found}. {SUPPORTED}: אפשר להמיר אותה ל־JPG או לצלם שוב')
     if found:
         # Hebrew agreement: "זוהי תמונת…" (feminine), "זהו קובץ/מסמך…" (masculine).
-        pronoun = 'זוהי' if found.startswith('תמונת') else 'זהו'
-        return FileRefused('unsupported_type', f'{pronoun} {found}. {SUPPORTED}: אפשר לשמור אותו כ־PDF')
+        feminine = found.startswith('תמונת')
+        pronoun, it = ('זוהי', 'אותה') if feminine else ('זהו', 'אותו')
+        if found in ARCHIVES:
+            advice = 'יש לחלץ ממנו את הקבצים ולהוסיף אותם בנפרד'
+        elif 'ZIP' in found:
+            advice = 'אפשר לשמור אותו כ־PDF, ואם זה קובץ ZIP – לחלץ ממנו את הקבצים'
+        else:
+            advice = f'אפשר לשמור {it} כ־PDF'
+        return FileRefused('unsupported_type', f'{pronoun} {found}. {SUPPORTED}: {advice}')
     return FileRefused('unsupported_type', f'סוג הקובץ אינו נתמך. {SUPPORTED}')
 
 

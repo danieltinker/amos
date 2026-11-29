@@ -36,6 +36,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from .. import malware
+from ..config import debug_tracebacks
 from ..db import ConnectorState, Intake
 from ..pipeline import ingest
 from ..senders import resolve_sender
@@ -312,7 +313,7 @@ def _handle(factory, settings, http, claim):
     except Exception as exc:
         # Unexpected: retry with back-off. Type name only; the message may hold a URL.
         logger.warning('WhatsApp intake %s: unexpected %s', claim.intake_id, type(exc).__name__)
-        logger.debug('WhatsApp intake failure detail', exc_info=True)
+        logger.debug('WhatsApp intake failure detail', exc_info=debug_tracebacks())
         _on_transient(factory, claim, REASON_UNKNOWN)
 
 

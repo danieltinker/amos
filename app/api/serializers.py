@@ -48,7 +48,7 @@ def serialize_doc(d, client=False):
     return out
 
 
-REQUIREMENT_FIELDS = ['id', 'kind', 'label', 'issuer', 'status', 'reason', 'document_id', 'version']
+REQUIREMENT_FIELDS = ['id', 'kind', 'label', 'issuer', 'status', 'reason', 'document_id', 'version', 'occurrence']
 
 
 def pending_client_request(r):
@@ -198,7 +198,7 @@ def document_issuer(d):
 
 def option_view(r):
     return {'requirement_id': r.id, 'label': r.label, 'issuer': r.issuer, 'status': r.status,
-            'case_id': r.case_id}
+            'case_id': r.case_id, 'occurrence': r.occurrence}
 
 
 def open_requirements(db, case_id, kind, owner):
@@ -327,7 +327,7 @@ def _target_owner(db, d):
 def identity_warning(db, d):
     """`{text, identifiers: [{value, client}]}` when the document's own ID numbers do not include
     the owner of the line it is filed under or suggested for (V1); otherwise None."""
-    people = evidence(db, d.analysis)
+    people = evidence(db, d.analysis, d.proposal)
     if not people:
         return None
     owner, name = _target_owner(db, d)
@@ -350,7 +350,7 @@ def identity_note(db, d):
     """`"no_id_found"` when the document gives no evidence about people at all (principle A)."""
     if d.status == 'queued' or not d.analysis:
         return None
-    return None if evidence(db, d.analysis) else 'no_id_found'
+    return None if evidence(db, d.analysis, d.proposal) else 'no_id_found'
 
 
 def hint_briefs(db, hints):
