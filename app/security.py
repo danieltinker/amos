@@ -135,6 +135,15 @@ def _is_sequence(value: str) -> bool:
     return value in SEQUENCES or value in SEQUENCES[::-1]
 
 
+def _is_common_root(letters: str) -> bool:
+    """`password`, `Password!2024` or `tik-tik-tik-1`: only a common word (repeated), digits and symbols."""
+    for root in COMMON_ROOTS:
+        times = len(letters) // len(root)
+        if times and letters == root * times:
+            return True
+    return False
+
+
 def password_problem(password: str, username: str = '') -> str | None:
     """A Hebrew sentence saying why the password is refused, or None when it is acceptable."""
     if len(password) < PASSWORD_MIN:
@@ -143,7 +152,7 @@ def password_problem(password: str, username: str = '') -> str | None:
         return f'הסיסמה ארוכה מדי (עד {PASSWORD_MAX} תווים)'
     lowered = password.lower()
     letters_only = re.sub(r'[^a-zא-ת]', '', lowered)
-    if lowered in COMMON_PASSWORDS or letters_only in COMMON_ROOTS or _is_sequence(lowered):
+    if lowered in COMMON_PASSWORDS or _is_common_root(letters_only) or _is_sequence(lowered):
         return 'הסיסמה נפוצה מדי. בחרו משפט או צירוף מילים שקשה לנחש'
     if len(set(password)) < 5:
         return 'הסיסמה חוזרת על אותם תווים. בחרו סיסמה מגוונת יותר'
