@@ -37,8 +37,10 @@ Notes:
 - The malware scan (`app/malware.py`, ClamAV, optional) runs inside `ingest()` before any of our parsers read the bytes.
 - In staging the local analyzer and the page preview (`/api/documents/{id}/preview`) run in an isolated child process with time, CPU, memory and file-size limits and no secrets in its environment; in `test` both run inline.
 - The external reader is off unless every gate setting is present, and an unclassified document stays local unless `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes` ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6). A kind supplied only by the external reader never files automatically. No test or rehearsal has called the real Anthropic API.
-- Staff and connector uploads are deduplicated by content hash across the whole office; portal uploads only within the client's case.
-- Filing and approval check identity: a document whose personal IDs do not include the line owner's needs a recorded override (`identity_override` in the audit).
+- Staff and connector uploads are deduplicated by content hash against the same case, filed copies (a client's portal copy only once approved) and unfiled office copies; dismissed copies never block. Portal uploads deduplicate only within the client's case.
+- Filing and approval check identity against the document's evidence (`app/identity.py`): when it names known people and the line owner is not among them, a person must record a reason (`identity_override`). A new line in another person's name and moving a portal upload also need a recorded reason. A document with no evidence is not blocked.
+- A client opens only its own uploads and approved filed documents of cases it may view (`serializers.client_may_open`); a staff hint keeps an upload out of the case until it is filed.
+- Uploads are refused with `507 storage_full` when free space is below `TIK_MIN_FREE_MB`.
 - In `test` only: the exact-hash fixture extractor runs before the local analyzer, and `/api/test/*` provides test sign-in, the WhatsApp simulator, job processing and sample files.
 - The portal sends sign-in codes by SMTP outside `test`; without SMTP the portal is off in staging.
 

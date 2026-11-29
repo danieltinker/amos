@@ -180,7 +180,7 @@ nothing is due.
    the pipeline's Hebrew reason.
 
 *Retries*: after failed attempts 1–4 the row waits 30 s, 2 min, 10 min and 1 h, and every retry
-asks Graph for a fresh URL. The fifth failure makes it `failed` with the last reason.
+asks Graph for a fresh URL. The fifth failure makes it `failed` with the last reason. A server with less free space than `TIK_MIN_FREE_MB` refuses to store the file; that counts as a transient failure and is retried (read from `app/connectors/whatsapp.py`, not tested separately).
 
 *Rejected token*: the attempt is given back, all downloads pause for 15 minutes, and the card
 shows the error. A new token (different value) resumes downloads at once. The pause is keyed by
