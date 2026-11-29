@@ -1,56 +1,91 @@
 # Architecture and diagrams
 
-Read [AGENT_HANDOFF.md](AGENT_HANDOFF.md) first. Diagrams marked **current** describe v0.1.0. Diagrams marked **target** are proposed boundaries, not implemented integrations. Mermaid blocks render in GitHub.
+Read [AGENT_HANDOFF.md](AGENT_HANDOFF.md) first. Diagrams marked **current** describe release 0.2.0 as built. Diagrams marked **target** are proposed boundaries, not implemented integrations. Mermaid blocks render in GitHub.
 
 ## Current components
 
-One FastAPI process serves the built React app, API and a polling worker thread. SQLAlchemy uses SQLite by default. No queue broker, object-store service or vendor service is deployed.
+One FastAPI application serves the built React UI and the API. Background work (document jobs, mailbox polling, WhatsApp media downloads) runs in a worker loop: in the web process as a thread when `TIK_WORKERS=1` (the test default), or as a separate `python -m app.worker` process when `TIK_WORKERS=0` (the staging stack). SQLAlchemy uses SQLite by default in `test` and PostgreSQL in staging; Alembic migrations define the schema. Originals are files named by their SHA-256 hash in the data directory. There is no queue broker and no object-store service.
 
 ```mermaid
 flowchart TD
-    Office["Office workspace"] --> API["FastAPI API and authorization"]
+    Office["Office UI"] --> API["FastAPI API and authorization"]
     Portal["Client portal"] --> API
-    Event["Signed WhatsApp event"] --> Capture["Store media ID only"]
-    Capture --> DB[("SQL records / SQLite")]
-    API --> DB
-    API --> Objects[("Private local originals")]
+    Meta["WhatsApp Cloud API webhook"] --> Hook["Signature check, one intake row per message"]
+    Hook --> DB[("SQL database")]
+    API --> Ingest["ingest: scan, inspect, store"]
+    Ingest --> Objects[("Originals by hash")]
+    Ingest --> DB
     API --> Sim["Liram contract simulator"]
     Sim --> DB
-    DB --> Worker["Polling job thread"]
-    Objects --> Worker
-    Worker --> Fixture["Exact fixture lookup"]
-    Fixture --> Match["Deterministic match or exception"]
-    Match --> DB
+    DB --> Worker["Worker loop"]
+    Worker --> Jobs["Document jobs"]
+    Worker --> Mail["IMAP poll"]
+    Worker --> Media["WhatsApp media download"]
+    Mail --> Ingest
+    Media --> Ingest
+    Jobs --> Local["Local analyzer: PDF text and Hebrew OCR"]
+    Local --> Gate{"Gate allows external reader?"}
+    Gate -->|"no (default)"| Filing["Filing or suggestion"]
+    Gate -->|"yes, opt-in"| Claude["Claude adapter"]
+    Claude --> Filing
+    Filing --> DB
 ```
 
-`POST /api/test/whatsapp` injects synthetic bytes into the shared ingestion function. The actual webhook only persists media IDs; it does not reach the file-storage or extraction path yet. The Claude adapter exists in source but is not connected. All staff identities and client OTP delivery are test substitutes.
+Notes:
 
-## Current upload transaction and acknowledgment
+- Staff "add documents" uploads, `.eml` uploads, portal uploads, IMAP mail and WhatsApp media all end in the same `pipeline.ingest()`. Connectors never choose a case.
+- The malware scan (`app/malware.py`, ClamAV, optional) runs inside `ingest()` before any of our parsers read the bytes.
+- In staging the local analyzer runs in an isolated child process with time, CPU, memory and file-size limits and no secrets in its environment. The page preview (`/api/documents/{id}/preview`) renders in the web process.
+- The external reader is off unless every gate setting is present ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6). No test or rehearsal has called the real Anthropic API.
+- In `test` only: the exact-hash fixture extractor runs before the local analyzer, and `/api/test/*` provides test sign-in, the WhatsApp simulator, job processing and sample files.
+- The portal sends sign-in codes by SMTP outside `test`; without SMTP the portal is off in staging.
+
+## Current intake sequence
 
 ```mermaid
 sequenceDiagram
-    participant UI as Portal or office
-    participant API as API
+    participant Src as Staff, portal or connector
+    participant API as ingest
     participant Files as Original store
     participant DB as Database
-    participant Job as Worker
-    UI->>API: File, case, upload ID, session, CSRF
-    API->>DB: Check authorization and intake key
-    API->>API: Inspect type, size and pages
-    API->>Files: Save original and fsync
-    Files-->>API: Content hash
+    participant W as Worker
+    participant A as Local analyzer
+    Src->>API: File, channel, sender, optional case
+    API->>API: Malware scan when configured
+    API->>API: Inspect type, size and pages, safe file name
+    API->>Files: Save original by hash
     API->>DB: Commit document, intake, job and audit
-    DB-->>API: Commit succeeded
-    API-->>UI: Saved receipt and document ID
-    Job->>DB: Claim pending or expired job
-    Job->>Files: Read and verify original hash
-    Job->>Job: Fixture extraction and deterministic match
-    Job->>DB: Commit review or exception state
-    UI->>API: Fetch persisted status
-    API-->>UI: Received differs from approved
+    API-->>Src: Saved receipt
+    W->>DB: Claim job with lease
+    W->>Files: Read and verify hash
+    W->>A: Analyze bytes
+    A-->>W: Kind, year, identifiers, issuer, pages
+    W->>DB: Resolve scope and owner
+    W->>W: Gate decision before any external call
+    W->>DB: Commit filed, suggestion or restricted, with audit
+    Src->>API: Fetch persisted status
 ```
 
-A failure before SQL commit must not produce a saved receipt. The file write precedes the SQL transaction, so SQL failure may leave an orphaned object; cleanup/reconciliation is future work. This is not a distributed transaction. A platform webhook acknowledgment is separate from this saved-media receipt.
+A failure before the SQL commit gives no saved receipt. The file write precedes the SQL transaction, so a SQL failure may leave an orphaned object; there is no reconciliation service. For WhatsApp, Meta's webhook delivery is acknowledged with 200 as soon as the event row is committed; that is not a saved-media receipt. The media download happens later in the worker and then calls `ingest()`.
+
+## Current worker and connectors
+
+```mermaid
+flowchart TD
+    Loop["Worker pass"] --> J["Up to 20 document jobs"]
+    J --> E["Email poll when due"]
+    E --> WA["One WhatsApp media download when due"]
+    WA --> HB["Heartbeat every 15 s"]
+    HB --> Loop
+    E --> IMAP["IMAP over TLS, up to 20 messages"]
+    IMAP --> Seen["Mark read only after commit"]
+    IMAP --> Fail3["Third failure: visible problem, mail stays unread"]
+    WA --> Graph["Graph lookup, then download from allowed host"]
+    Graph --> Retry["Retry after 30 s, 2 min, 10 min, 1 h"]
+    Retry --> Failed["Fifth failure: visible problem"]
+```
+
+`/api/ready` answers 200 only when the database answers, the schema is at the migration head, the data directory is writable and the worker's heartbeat is less than 120 s old. `python -m app.worker` never migrates; it waits for the schema head. Migrations run from `python -m app.manage migrate` (the web container's entrypoint runs it first) and again, as a no-op when at head, when the web app starts. Connector state (IMAP progress, the WhatsApp token pause, the heartbeat) lives in the `connector_state` table. Details: [EMAIL_INTAKE.md](EMAIL_INTAKE.md), [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md).
 
 ## Current domain model
 
@@ -60,6 +95,7 @@ A failure before SQL commit must not produce a saved receipt. The file write pre
 erDiagram
     CLIENT ||--o{ CASE : owns
     CASE ||--o{ REQUIREMENT : requests
+    CLIENT ||--o{ CONTACT : enrolls
     CONTACT ||--o{ GRANT : receives
     CASE ||--o{ GRANT : authorizes
     CLIENT {
@@ -79,6 +115,8 @@ erDiagram
     CONTACT {
         string id PK
         string phone UK
+        string email UK
+        string client_id FK
         boolean active
     }
     GRANT {
@@ -92,11 +130,12 @@ erDiagram
         string owner_identifier
         string issuer
         string status
+        string client_request
         int version
     }
 ```
 
-`(client_id, year)` is unique for Case. `(contact_id, case_id)` is unique for Grant. A requirement's unique tuple is `(case_id, kind, owner_identifier, issuer)`; a generalized occurrence/entity-relationship model is not implemented. Company/couple values in `entity_type` do not create relationship records.
+`(client_id, year)` is unique for Case and `(contact_id, case_id)` for Grant. A requirement's unique tuple is `(case_id, kind, owner_identifier, issuer)`. Contact phone and email are each optional and unique; `client_id` is the client the contact was enrolled for. Company/couple values in `entity_type` do not create relationship records.
 
 ### Material and execution records
 
@@ -111,14 +150,22 @@ erDiagram
         string case_id FK
         string requirement_id FK
         string sha256
-        int version
+        string source
+        string channel
+        string entry
+        string sender
+        json analysis
+        json suggestion
         json proposal
         string status
+        int version
     }
     INTAKE {
         string key UK
         string document_id FK
         string source
+        string status
+        int attempts
         json payload
     }
     JOB {
@@ -136,25 +183,34 @@ erDiagram
     }
 ```
 
-Document.case_id and Intake.document_id can be null during unresolved intake. Requirement.document_id is a logical link to the current material; the SQL model currently stores that string without a foreign-key constraint. Packet.document_versions is inside its JSON payload. SimulatedOperation is keyed by Packet ID but is a separate simulator record. Other tables: sessions, challenges, audit and import_batches. The audit log is ordinary database data, not an immutable external security ledger.
+Document.case_id and Intake.document_id are null while intake is unresolved, and for an intake that carried no document. Intake status is one of `received`, `awaiting_media`, `fetching`, `stored`, `duplicate`, `non_document`, `failed`, `ignored`; failed and non-document intakes of the last 14 days are the inbox's "problems". Requirement.document_id is a logical link stored without a foreign-key constraint. Other tables: `sessions`, `challenges`, `audit`, `import_batches`, `staff_users`, `auth_events` (throttling counters), `connector_state`, and the simulator's operations. The audit log is ordinary database data, not an immutable external security ledger.
 
-## Current document and requirement states
+## Current document states
 
 ```mermaid
 stateDiagram-v2
     [*] --> queued: original and job committed
-    queued --> review: unique match
-    queued --> needs_matching: unknown or ambiguous
-    queued --> restricted: sensitive WhatsApp fixture
-    review --> approved: human review
-    needs_matching --> approved: human resolution
-    restricted --> approved: permitted office review
-    review --> needs_completion: missing or incorrect material
-    needs_matching --> needs_completion: office requests correction
+    queued --> review: filed automatically
+    queued --> needs_matching: not filed, with a suggestion
+    queued --> restricted: WhatsApp, unknown or sensitive kind
+    needs_matching --> review: staff assign
+    restricted --> review: staff assign
+    review --> needs_matching: staff unassign
+    review --> approved: staff review
+    review --> needs_completion: staff request completion
+    needs_completion --> review: staff assign
+    needs_matching --> dismissed: staff mark not relevant
+    restricted --> dismissed: staff mark not relevant
+    review --> dismissed: staff mark not relevant
+    dismissed --> needs_matching: staff restore
+    dismissed --> restricted: staff restore WhatsApp material
+    needs_matching --> queued: staff reanalyze
     approved --> superseded: replacement approved
 ```
 
-This diagram describes document states, not the independent requirement status. Requirement statuses currently include `missing`, `received`, `approved`, `needs_completion`, and `not_required`. An upload can exist without satisfying a requirement. New/corrected material is a separate Document; the old original is preserved. Human approval of an arbitrary file is manual evidence review, not proof that an extractor understood it. Full exception-assignment/review tooling still needs work.
+Inbox tabs: **מחכים לך** = `queued`, `needs_matching`, `restricted`; **לבדיקה ואישור** = `review`, `needs_completion`; **טופלו** = `approved`, `dismissed`, `superseded`. `assign` is also allowed from `review`, `needs_completion` and `dismissed`; `reanalyze` from any state except `queued`, `approved` and `superseded`. A processing exception puts the document in `needs_matching` with the original kept.
+
+Requirement statuses are separate: `missing`, `received`, `approved`, `needs_completion`, `not_required`. Automatic filing sets `received`, never `approved`. An upload can exist without satisfying a requirement. New or corrected material is a separate Document; the old original is preserved. Human approval of a file the analyzer did not understand is manual evidence review, not proof that it was read correctly.
 
 ## Current packet state and unknown outcome
 
@@ -169,15 +225,32 @@ stateDiagram-v2
     unknown_outcome --> verified: read back same operation
 ```
 
-Operation identity and digest prevent duplicate simulated writes. `verified` means a simulator acknowledgment/data echo only. No official tax calculation, booking, DAT or report exists. Historical verified operations do not automatically validate a subsequently changed case. The real connector must bind approvals to vendor destination state, mapping/version and source data, then handle partial failures and correction semantics.
+Unchanged from 0.1.0. Operation identity and digest prevent duplicate simulated writes. `verified` means a simulator acknowledgment/data echo only. No official tax calculation, booking, DAT or report exists. Historical verified operations do not automatically validate a subsequently changed case. The real connector must bind approvals to vendor destination state, mapping/version and source data, then handle partial failures and correction semantics.
 
-## Target protected staging architecture
-
-The following is planned. Keep a modular application with separate bounded workers. Four employees do not justify a microservice per business concept.
+## Current staging deployment (designed, not yet run in containers)
 
 ```mermaid
 flowchart TD
-    Users["Office and client browsers"] --> Edge["TLS and managed identity"]
+    Users["Office and client browsers"] --> Caddy["Caddy: TLS and headers"]
+    Caddy --> App["app container: migrate, then serve"]
+    App --> DB[("PostgreSQL 17")]
+    Worker["worker container"] --> DB
+    App --> Vol[("objects volume")]
+    Worker --> Vol
+    Worker --> Out["Mailbox, Meta Graph, Claude if enabled"]
+    App --> Scan["ClamAV, optional"]
+    Worker --> Scan
+```
+
+`compose.staging.yaml` puts Caddy and the app on an `edge` network, the database, app, worker and ClamAV on an internal `backend` network, and gives the worker and ClamAV an `egress` network. Only Caddy publishes ports. The containers are configured with a read-only root filesystem and dropped capabilities. None of this was executed: no image was built and no container started ([DEPLOYMENT.md](DEPLOYMENT.md) §14).
+
+## Target protected staging and extraction boundary
+
+The remaining target is a measured, reviewed version of the above, not a new architecture. Keep a modular application with separate bounded workers. Four employees do not justify a microservice per business concept.
+
+```mermaid
+flowchart TD
+    Users["Office and client browsers"] --> Edge["TLS and staff identity"]
     Edge --> App["Modular application"]
     WhatsApp["Separate official test number"] --> Events["Webhook and media jobs"]
     Events --> App
@@ -186,16 +259,14 @@ flowchart TD
     SQL --> Workers["Isolated file workers"]
     Store --> Workers
     Workers --> Gate{"Safe and allowed for provider?"}
-    Gate -->|no or unknown| Manual["Restricted office review"]
-    Gate -->|yes| Model["Bounded Claude extraction"]
+    Gate -->|no or unknown| Manual["Local result and office review"]
+    Gate -->|yes| Model["Bounded external extraction"]
     Model --> Validate["Schema and identity validation"]
     Validate --> App
     Manual --> App
 ```
 
-The gate must execute **before external transmission**, independently of text contained in a document. For an unknown WhatsApp document, routing cannot depend on uploading it to the very provider whose permission is still undecided. Use approved local checks/manual review or direct clients to the portal. Parser time/memory limits, malware scanning, provider credentials, audit provenance, retention and retries remain implementation work.
-
-The current Docker Compose network is internal and the app port binds to loopback; it is an isolated recipe, not an internet-facing staging design. Explicitly design egress and credentials for provider tests rather than assuming this recipe already supports them.
+The gate executes **before external transmission**, independently of text contained in a document; this is implemented in `app/routing.py`. Still target work: a private versioned object store, isolation of the page preview, orphan reconciliation, provider credentials and retention terms reviewed by the office, and measured provider quality.
 
 ## Target Liram operation boundary
 
@@ -224,7 +295,8 @@ Annual and periodic bookkeeping packets need separate contracts. Generated repor
 | --- | --- |
 | Client contact permissions and exceptions | Office-approved grants and decisions in CRM |
 | Uploaded document | Immutable original bytes with hash and source event |
-| Extracted field | Proposal plus page evidence; not authoritative until reviewed |
+| Who sent it | A hint (sender address); never proof of ownership |
+| Extracted field or classification | Local analysis or proposal plus page evidence; not authoritative until reviewed |
 | Approved workflow snapshot | CRM versions and human approval |
 | Target code mapping | Versioned accountant/vendor-approved mapping |
 | Actual ledger, tax calculation and official reports | Verified vendor state and artifacts |
@@ -234,7 +306,8 @@ Annual and periodic bookkeeping packets need separate contracts. Generated repor
 
 - Currency in persisted profit is integer agorot; do not silently convert money to floating-point arithmetic in new financial models.
 - Identity strings preserve leading zeroes and need typed normalization. Sender identity and document ownership are different facts.
-- Mutations use version checks where implemented; broader transaction/race guarantees still need PostgreSQL tests.
+- Mutations use version checks (compare-and-set); requirement slots and job and media claims use conditional updates. These are tested on SQLite and PostgreSQL 16.
 - Queue ownership, retries and visible exceptions are application state. A model cannot create arbitrary jobs or grant permissions.
-- SQLite/file backup is implemented; PostgreSQL/object-version disaster recovery and migration strategy are future gates.
+- Schema changes are Alembic migrations, applied by `manage migrate` and at web-app startup, never by the separate worker. Backup and restore: `scripts/backup.py` (PostgreSQL plus originals) and `scripts/backup_test.py` (local SQLite).
+- Settings are declared once in `app/config.py`; secrets are never logged or returned.
 - API contracts and OpenAPI belong to this CRM. Never hand them to a customer as evidence of vendor support.

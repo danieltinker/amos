@@ -683,3 +683,54 @@ must wire.
 8. The office UI passes typecheck and build, and a browser walkthrough with screenshots covers sign-in,
    inbox, add documents, the document panel, a client page and settings.
 9. Documentation states exactly what is implemented, simulated, and unverified.
+
+## 14. As built (added 29 November 2026, after integration)
+
+The plan above is unchanged. This section lists where the shipped code deviates from it or adds to it, from the package and integration reports, checked against the code. Where they differ, the code is the truth. Current behaviour is described in [AGENT_HANDOFF.md](../AGENT_HANDOFF.md) §6 and [RUNBOOK.md](../RUNBOOK.md).
+
+**Environments and settings (§2)**
+
+- `APP_VERSION` is `0.2.0`. `TIK_ENV=test` refuses to start with a public `https://` `TIK_PUBLIC_URL`; the container entrypoint refuses an unset `TIK_ENV`. Blank environment values count as unset.
+- An explicit `TIK_PORTAL_ENABLED=1` in staging without SMTP refuses to start (it is not silently switched off). `TIK_SMTP_PORT` defaults to `587`.
+- `WHATSAPP_MEDIA_HOSTS` defaults to `lookaside.fbsbx.com`. `WHATSAPP_GRAPH_VERSION` has no default; downloads stay off until it is set.
+- `TIK_LOG_LEVEL` (worker log level) was added. `TIK_ALLOW_SQLITE` was added for local staging rehearsals.
+
+**Data model (§3)**
+
+- Two more migrations: `0003_client_request` (`requirements.client_request`, `client_request_at`) and `0004_totp_last_step` (`staff_users.totp_last_step`, a monotonic authenticator replay guard instead of one `auth_events` row per used step).
+- The web app migrates at startup as well as `manage migrate`; the separate worker (`python -m app.worker`) never migrates and waits for the schema head.
+
+**Pipeline (§6)**
+
+- `malware.scan` runs inside `ingest()` **before** `storage.inspect`, on every channel. File names are cleaned of control and bidi characters on every channel (`pipeline.safe_filename`).
+- The restricted rule applies to `source == 'whatsapp'`, which includes the test simulator; a staff upload marked `channel=whatsapp` is not restricted (the gate still applies by channel).
+- Gate rule 1 also requires a non-empty `TIK_EXTERNAL_CHANNELS` before the adapter is built.
+- External results are merged conservatively: local kind and year win, completeness comes only from local analysis, a model-proposed owner missing from the local text blocks automatic filing (`owner_basis='model'`), and fields with `target_code` or an out-of-range page are dropped.
+- Issuer comparison is one shared function (`filing.issuer_compatible`): a requirement without an issuer accepts any; otherwise equal after `normalize()`. Used by automatic filing, suggestions and `assign`.
+- `new_client` is suggested only for an identifier in `person_id` context with a valid check digit (not `unknown`).
+- `choose_client` stores an extra `candidates` key (not shown in the inbox shape). Portal-upload suggestions are limited to the receiving case's client. Name matching ignores normalised names under 4 characters.
+
+**API (§7)**
+
+- Added: `GET /api/clients/{id}` (client, cases, contacts), `GET /api/history` (sentences-ready audit), `POST /api/documents/{id}/restore`, `POST /api/requirements/{id}/client-request/resolve`; `pending_client_request` on requirements; `assigned_by_name`, `reviewed_by_name`, `readable_pages` on inbox items and document detail; `notes` (Hebrew sentences from analyzer warning codes) on document detail; `requirement_options` on suggestions.
+- `assign` is allowed from `needs_matching`, `restricted`, `review`, `needs_completion` and `dismissed`. `cross_case` applies only to portal uploads. `dismiss` keeps the case and stores the explanation `סומן כלא רלוונטי: <reason>`. `PATCH /api/clients/{id}` does not accept `identifier`.
+- `/api/connections` has six cards (adds `scanner`) and a state `off`; `counts` keeps only `today`, `week`, `pending`, `failed`, and a connector's own counts win over the generic ones.
+- `/api/inbox` `problems`: failed and non-document intakes of the last 14 days, at most 50. Unregistered `/api/*` paths answer 404 `{code: not_found}`.
+- Staff sign-in adds `429 throttled` (per-address limit). `GET /api/staff-users` returns a JSON array; `PATCH` also accepts `reset_mfa: true`. Portal codes are also limited per address.
+- Body limit: `max(TIK_MAX_UPLOAD_MB, TIK_EMAIL_MAX_MB)` + 2 MB, counted on the streamed body (chunked uploads included); the webhook accepts at most 1 MiB.
+
+**Connectors (§8)**
+
+- Email: an attachment the scanner rejects is skipped with reason `malware`; an unreachable configured scanner keeps an IMAP message unread for retry (not counted toward the three failures) and makes a saved `.eml` answer `503 scanner_unavailable`. No OAuth: Microsoft 365 mailboxes cannot be connected.
+- WhatsApp: `reaction`, `system` and `request_welcome` messages are `ignored`, not `non_document`. Hash mismatches, disallowed hosts and cross-host redirects are retried as transient. A 401/403 from Graph pauses all downloads for 15 minutes. Meta documents a **7-day** download window for webhook media ids, not 30 days.
+
+**Staff access (§9)**
+
+- The bootstrap admin is created at app startup, by `manage migrate`, and at the first sign-in attempt. `manage create-admin` does not set `must_change_password` (the operator typed the password); the bootstrap admin and admin-created or reset users must change theirs.
+
+**Deployment (§10)**
+
+- The image adds `tesseract-ocr-osd` (orientation retry). CI installs `requirements-dev.txt`. `compose.yaml` adds a `loopback` network so its `127.0.0.1:8000` port works. `.gitignore` ignores `.env.*` except examples.
+- Not executed: image build, containers, Caddy, PostgreSQL 17 ([TEST_REPORT_v0_2.md](../TEST_REPORT_v0_2.md) §7).
+
+**Work packages (§12)** were used for the build only; the file-ownership table no longer applies.

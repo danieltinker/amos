@@ -47,11 +47,13 @@ Either:
   The password is asked twice without being shown. For scripts, pipe it on standard input
   (`printf '%s\n' "$PASSWORD" | python -m app.manage create-admin --username …`). A password is
   never accepted as a command-line argument, because those end up in shell history and process lists.
+  An admin created this way is **not** asked to change the password at first sign-in (the operator
+  chose it); give the person their own account instead of sharing this one.
 
 - **Bootstrap settings**: set `TIK_BOOTSTRAP_ADMIN_USERNAME` and `TIK_BOOTSTRAP_ADMIN_PASSWORD`
   in the untracked environment file. When no staff user exists at all, that admin is created once
-  (by `python -m app.manage migrate`, which the container entrypoint runs, or at the first sign-in
-  attempt) and must change the password at first sign-in. Remove both variables afterwards. If the
+  (at app startup, by `python -m app.manage migrate`, which the container entrypoint runs, or at the
+  first sign-in attempt) and must change the password at first sign-in. Remove both variables afterwards. If the
   password breaks the rules below, nothing is created and a warning is logged (without the password).
 
 ## Adding and removing staff (administrators)
@@ -104,7 +106,9 @@ Authenticator, Microsoft Authenticator, or a password manager with a codes featu
    or `reset-password --reset-mfa` on the server) and the user sets it up again.
 
 Technical detail: RFC 6238 (SHA-1, 6 digits, 30-second steps, one step of clock drift either side).
-A code that was accepted once cannot be used again. The secret is stored encrypted (Fernet, with a key
+A code that was accepted once cannot be used again, and once a newer code has been accepted an older
+one is refused even inside the drift window (RFC 6238 §5.2; `staff_users.totp_last_step`, migration
+`0004`). The secret is stored encrypted (Fernet, with a key
 derived from `TIK_SECRET_KEY` by HKDF-SHA256). Changing `TIK_SECRET_KEY` therefore makes every
 stored authenticator unusable; users would have to be reset with `--reset-mfa`.
 
@@ -136,7 +140,9 @@ codes or secrets.
 
 Portal clients: outside the test environment the one-time sign-in code is sent only by email (SMTP
 with STARTTLS, or TLS on port 465) when `TIK_SMTP_HOST` and `TIK_SMTP_FROM` are set and the contact
-has an email address. The code is never in an API response or the log. Without SMTP the portal is off.
+has an email address. The code is never in an API response or the log. Without SMTP the portal is off. Code requests are
+limited to 5 per phone in 5 minutes and 30 per network address in 15 minutes; wrong codes to 5 per
+code and 30 per address in 15 minutes. Going over a limit answers 429.
 
 ## Not included
 

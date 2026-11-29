@@ -33,6 +33,12 @@ For each message Tik:
 - passes each stored file to the normal processing: local reading, then automatic filing or a
   suggestion (spec §6.4).
 
+Every attachment goes through the virus scanner first when one is configured (`TIK_CLAMAV_HOST`),
+before any of Tik's parsers read it. If the configured scanner cannot be reached, the whole message
+is kept for later: an IMAP message stays unread and is retried (this does not count toward the
+three failures below), and a saved `.eml` upload answers `503 scanner_unavailable` so staff can
+try again.
+
 It never sends email, never deletes or moves mail, never chooses a case itself, and never acts on
 anything written in a message.
 
@@ -53,9 +59,8 @@ anything written in a message.
   Signature logos are never listed.
 - **Settings → connections, "מייל" card:** `manual_only` (not connected), `connected` (with the
   mailbox and folder), or `error` (with the last error in plain words). Counts: `today`, `week`
-  (documents from email), `pending` (email documents still waiting for staff), `failed` (email
-  problems in the last 14 days), and `documents` (all email documents, added by the connections
-  screen).
+  (documents from email; today counts from Israel midnight), `pending` (email documents still in
+  "מחכים לך"), and `failed` (email problems in the last 14 days).
 
 Skip reasons (`skipped[].reason` in the upload response, and the problem detail):
 
@@ -71,6 +76,7 @@ Skip reasons (`skipped[].reason` in the upload response, and the problem detail)
 | `empty`, `unsupported`, `unreadable` | nothing usable in that part |
 | `nested_too_deep`, `too_many_parts` | a forward of a forward of a forward…, or more than 200 parts |
 | `store_failed` | an unexpected error while saving; the other attachments were still stored |
+| `malware` | the virus scanner (ClamAV, when configured) rejected the file, or could not scan it; shown as a problem with the scanner's Hebrew detail |
 | `inline_image`, `signature` | logo / icon / signature part: skipped quietly, never a problem |
 
 ## 2. Recommended setup
@@ -93,7 +99,8 @@ in. With `TIK_IMAP_MARK_SEEN=0` the folder is opened read-only and nothing is ch
 2. Create an app password for it (see the provider notes below). Do not use the mailbox's normal
    password, and never put either in the repository.
 3. Set these environment variables for the worker (the web process reads them too, to show the
-   status card). They are declared in `app/config.py` (spec §2):
+   status card). They are declared in `app/config.py`; the full settings table is in
+   [RUNBOOK.md](RUNBOOK.md) §4:
 
    | Variable | Example | Default |
    | --- | --- | --- |
@@ -248,5 +255,7 @@ Not verified here:
   email PDFs), including charset oddities beyond the tested ones;
 - TLS certificate validation against a real server (the default `ssl` context is used);
 - long-running behaviour: a large existing mailbox, days of polling, provider rate limits;
-- the office UI for the `.eml` upload (owned by the UI package);
-- malware scanning of attachments (not wired into intake in this release).
+- a real ClamAV scanning attachments (the scanner was a fake or monkeypatched in the tests).
+
+The `.eml` upload in the office UI was walked through in headless Chrome against the real backend
+with `fixtures/email/several-with-unsupported.eml` ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §5).

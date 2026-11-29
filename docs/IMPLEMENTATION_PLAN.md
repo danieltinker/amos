@@ -1,24 +1,26 @@
 # Implementation plan — isolated first, client approval before live systems
 
-Decision recorded 11 November 2026 from Daniel's instruction.
+Decision recorded 11 November 2026 from Daniel's instruction. Stage descriptions and the readiness ledger updated 29 November 2026 for release 0.2.0; the decision record below is unchanged, except that email intake came back into scope and a `staging` environment was added on 29 November 2026 at the owner's instruction ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §2).
 
 We build and prove the product independently of the office's infrastructure. Only after the complete test environment meets the acceptance criteria and the client accepts it do we proceed to the Liram engagement and real-system integration. A paid custom interface is the preferred route to minimize dashboard work. No current authorization covers accessing the office, copying its database, sending client information to external services, contacting Liram, or making a purchase.
 
 ## Architecture now
 
-React/TypeScript UI → FastAPI application → SQLAlchemy records and immutable private file objects. A durable database job queue invokes a bounded extractor and deterministic matching. The approved packet is delivered through an adapter. The adapter currently ends at a deterministic simulator.
+React/TypeScript UI → FastAPI application → SQLAlchemy records (Alembic migrations) and immutable private file objects. A durable database job queue and a worker run a local analyzer on our own server (PDF text, Hebrew OCR, rules), resolve the owner, apply the pre-extraction gate, and file deterministically or leave a suggestion for staff. An external reader (Claude) is possible only behind that gate and is off by default. The approved packet is delivered through an adapter that ends at a deterministic simulator.
 
-Two customer channels share one intake service: authenticated portal uploads and the office WhatsApp connector. Staff uploads are an internal fallback. Gmail remains deferred.
+Customer channels share one intake service: authenticated portal uploads, the WhatsApp Business connector and email (a saved `.eml` upload and an IMAP connector). Staff uploads cover paper and anything a connector has not delivered. Connectors ship switched off.
 
-Test storage uses SQLite and local objects. PostgreSQL and private object storage remain the target deployment; the delivered PostgreSQL Compose recipe has not been executed here. There are no office connection strings, customer exports, vendor credentials or live customer files in the source package.
+The `test` environment uses SQLite by default; `staging` uses PostgreSQL (the full suite passes on PostgreSQL 16.2). A staging Compose stack exists but no container has been built or run. Private object storage remains a target. There are no office connection strings, customer exports, vendor credentials or live customer files in the source package.
 
-## Stage 1 — implemented foundation
+## Stage 1 — implemented foundation (0.1.0)
 
-The code includes persistent client/case/requirement records; real uploads and receipts; client-scoped sessions; staff review; versioned requirements and documents; deterministic fixture-driven matching; import preview/apply; audit records; a signed webhook boundary; and a versioned integration simulator. Exact status and exclusions are in TEST_REPORT.md.
+The code includes persistent client/case/requirement records; real uploads and receipts; client-scoped sessions; staff review; versioned requirements and documents; deterministic fixture-driven matching; import preview/apply; audit records; a signed webhook boundary; and a versioned integration simulator. Exact status and exclusions are in [TEST_REPORT.md](TEST_REPORT.md); 0.2.0 evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md).
 
 This is a working vertical slice, not a complete production release. Do not interpret passing fixture tests as machine-learning accuracy or vendor compatibility.
 
 ## Stage 2 — finish intake and security in our test environment
+
+Status after 0.2.0, on synthetic data: item 1 is done on PostgreSQL 16 with migrations, but not in containers; item 2 is done for staff (local accounts, authenticator) and contact grants, with portal codes by SMTP untested against a real server; item 3 has the scanner hook and isolated analysis, but no private object storage, HEIC or mixed-document handling; item 4's connector code is done, with no Meta test number yet; item 5 is the opt-in gate with no live call; item 6 is open; item 7 is done except device and assistive-technology tests. What remains in each item is listed in [NEXT_STEPS.md](NEXT_STEPS.md) §2–3.
 
 1. Run the PostgreSQL/container path and repeat concurrency, transaction, recovery and backup tests there. Adopt migration tooling before any shared staging deployment.
 2. Replace development auth with a managed identity provider: staff MFA, client contact enrollment, controlled grants, revocation, OTP delivery, throttling, recovery and session protections. Remove all test-login/code endpoints from a production build.
@@ -58,13 +60,16 @@ After client and integration acceptance: one permitted case, one approved packet
 
 ## Readiness ledger
 
-| Capability | Current evidence | Gate remaining |
+| Capability | Current evidence (0.2.0) | Gate remaining |
 | --- | --- | --- |
-| CRM, uploads and review | API tests and browser walkthrough on synthetic data | Full entity/grant administration, shared deployment |
-| Local recovery | SQLite/object backup and restoration tests | PostgreSQL and object-store disaster recovery |
-| Matching orchestration | Exact synthetic fixture outputs | Real extraction dataset, calibrated decision rules |
-| WhatsApp | HMAC validation and durable event capture; simulated attachments | Test account, actual media lifecycle and provider policy validation |
-| Claude | Bounded adapter source, no tool access | Credentials, exact model/retention review and live accuracy test |
+| CRM, uploads, inbox and review | API and end-to-end tests on both databases; headless-Chrome walkthrough on synthetic data | Device tests with the four employees; relationship model |
+| Staff identity and portal | Password, lockout, authenticator, forced steps, admin tools; staging rehearsal | Real SMTP for portal codes; real phone authenticator; SSO not built |
+| Local analysis and filing | 23/23 synthetic Hebrew samples; e2e tests with the real engine | Accountant review on authorised real samples; calibrated rules |
+| Email | Saved `.eml` and simulated IMAP | A real mailbox test; OAuth for Microsoft 365 |
+| WhatsApp | Webhook and media download over a mock transport | A Meta test number, real media lifecycle and provider policy validation |
+| Claude | Gate proven on every channel; adapter over a mock transport | Privacy decision, credentials, exact model/retention review and live accuracy test |
+| Recovery | SQLite tool tests; PostgreSQL backup/restore tests and rehearsal on the build machine | Restore drill on the real staging host |
+| Deployment | Compose syntax, entrypoint commands run directly, settings drift test | Image built and run; Caddy and TLS; PostgreSQL 17 |
 | Bookkeeping / VAT / annual preparation | Core packet boundary and safety gates | Complete accounting rules and licensed accountant validation |
 | Liram | Simulator with idempotency/read-back | Vendor implementation and actual test-copy verification |
 | Production | Startup explicitly refused | All gates above plus named client sign-off |

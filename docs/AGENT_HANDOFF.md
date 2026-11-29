@@ -1,25 +1,35 @@
 # Full handoff for an agent with no previous context
 
-Handoff prepared 29 November 2026. Application baseline: **0.1.0**, implemented and originally tested 11 November 2026. Read this document as an engineering handoff, not a production-readiness certificate.
+Handoff updated 29 November 2026 for application release **0.2.0**. The 0.1.0 baseline was implemented and originally tested on 11 November 2026; 0.2.0 was built on 29 November 2026 against [plan/V0_2_SPEC.md](plan/V0_2_SPEC.md). Read this document as an engineering handoff, not a production-readiness certificate.
 
 ## 1. What we are building and why
 
-Amos is the repository name. **תיק / Tik** is the Hebrew product name. The customer is an Israeli accounting and tax advisory office with **four employees working concurrently**, mostly nontechnical clerks and tax advisers. Customers currently bring physical material, and the office compares yearly customer lists manually. The product should reduce collection, sorting, missing-material reminders, retyping and repeated work in accounting dashboards.
+Amos is the repository name. **תיק / Tik** is the Hebrew product name. The customer is an Israeli accounting and tax advisory office with **four employees working concurrently**, mostly nontechnical clerks and tax advisers. Customers currently bring physical material, send it by email or WhatsApp, and the office compares yearly customer lists manually. The product should reduce collection, sorting, missing-material reminders, retyping and repeated work in accounting dashboards.
 
-The eventual experience is: a customer sees exactly what is missing, uploads from a simple portal or an eligible WhatsApp conversation, receives a truthful saved confirmation, and the office reviews proposed data next to the original. An authorized employee approves a complete packet. A supported Liram interface then performs bulk entry, calculation and exports, with verified results returned to this CRM.
+The eventual experience is: a customer sees exactly what is missing, uploads from a simple portal, an eligible WhatsApp conversation or email, receives a truthful saved confirmation, and the office reviews proposed data next to the original. An authorized employee approves a complete packet. A supported Liram interface then performs bulk entry, calculation and exports, with verified results returned to this CRM.
 
 The product is not a new tax engine. Liram remains the intended system for ledger entries, official tax calculation and official report generation. The CRM owns workflow, material, evidence, human decisions and saved report lineage.
+
+Release 0.2.0 makes the independent application deployable to a protected **staging** environment: real staff sign-in, PostgreSQL with migrations, a local document analyzer, email and WhatsApp Business intake, a deployment package and an inbox-first office UI.
 
 ## 2. Decisions that override earlier ideas
 
 1. **Build and prove outside the office first.** Access to the office database is reported to exist, but is not needed now. The early idea of trying a live write before completing the product was superseded.
 2. Finish the independent application and measured test environment; obtain client acceptance; then agree Liram's exact interface and test it in a disconnected, licensed copy; only then run a specifically approved live pilot.
 3. A **fixed-scope, one-time-price custom development engagement with Liram** is preferred to dashboard automation. Licensing, upgrades, support and future-year compatibility are separate commercial questions. No supplier engagement or payment has happened.
-4. Two primary client intake channels: the portal and one office WhatsApp Business number. Staff uploads remain available. Gmail was discussed earlier and is now deferred.
-5. The core workflow is deterministic. Claude may propose document classification and extracted fields; it does not execute actions or run an autonomous agent inside the CRM.
+4. Client intake channels: the portal, one office WhatsApp Business number and email. Staff uploads remain available for everything that arrives on paper or before a connector is switched on. (Gmail was deferred in 0.1.0; email intake came back into scope on 29 November 2026, below.)
+5. The core workflow is deterministic. A model may propose document classification and extracted fields; it does not execute actions or run an autonomous agent inside the CRM.
 6. Incoming material may be processed immediately. The annual vendor operation waits for all required material to be reviewed and the books to be ready. Periodic bookkeeping is independent and need not wait for the annual case.
 7. Start with simple individual/self-employed cases. Partnerships and companies follow dedicated implementation and tests. A dropdown containing those entity types does not mean they are supported end to end.
 8. A capital-declaration requirement is only a manual flag in initial scope. The complete declaration workflow is deferred.
+
+**Changed on 29 November 2026 at the owner's instruction** (spec §0):
+
+9. **Email intake is back in scope**: a saved `.eml` upload and an IMAP mailbox connector. WhatsApp and the portal are unchanged.
+10. **A `staging` environment exists** (`TIK_ENV=staging`): internet-deployable and protected, with no test routes. The `test` guard stays, and `production` is still refused at startup until client acceptance.
+11. **A local analyzer reads arbitrary documents** on our own server (PDF text, Hebrew OCR, rule-based classification). The exact-hash fixture extractor remains, in `test` only. The Claude adapter is an **opt-in external reader behind the pre-extraction gate**, off by default.
+
+Still not authorised: office DB access, office WhatsApp number cutover, customer-data transfer, Liram contact, financial posting, filing, payment. Connectors ship switched off; which mailbox or number is connected, and with which data, is the owner's decision at deploy time.
 
 ## 3. Context about the office and vendor
 
@@ -33,105 +43,158 @@ There is no vendor SDK, contract implementation, office connection string or cus
 
 ## 4. Readiness, precisely
 
-| Capability | Baseline evidence | Remaining work |
-| --- | --- | --- |
-| CRM, annual cases and requirements | Persistent SQL records and real UI | Full editing, entity relationships, contact administration and periodic cases |
-| Client portal | Separate simple RTL view, case-scoped test login, missing list and saved receipts | Managed identity, enrollment, recovery, mobile and accessibility acceptance |
-| Upload and archive | Actual PDF/JPEG/PNG bytes, hash-verified objects, metadata, native multipage preview | Malware quarantine, parser isolation, HEIC, mixed-document splitting, managed storage |
-| Matching and extraction | Exact fixture outputs, deterministic identity/year/issuer checks, manual exceptions | Real OCR/Claude evaluation and safe provider routing |
-| WhatsApp | Signed event persistence and a separate fixture simulator | Verification handshake, actual media lifecycle, test account, policy verification, acknowledgments |
-| Annual packet | Readiness checks, snapshot, approval, simulator idempotency and read-back | Book-readiness gate, target mappings, real vendor execution and reports |
-| Income/expenses and VAT | Product requirements and boundaries only | Period models, accounting proposals, professional rules and vendor operations |
-| Local reliability | Original report: 49 API/system tests, typecheck/build, desktop walkthrough and SQLite/file restore | PostgreSQL, shared deployment, sustained load, security and device testing |
-| Production | Startup deliberately refuses any environment other than `test` | Full release gates and client approval |
+Evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) (tests, rehearsal, walkthrough) unless stated otherwise.
 
-The existing test report is at [TEST_REPORT.md](TEST_REPORT.md). Any later rerun evidence is in [REPOSITORY_IMPORT_VERIFICATION.md](REPOSITORY_IMPORT_VERIFICATION.md). Do not silently replace the historical report or treat API tests as a fresh browser review.
+| Capability | Evidence for 0.2.0 | Not proven / remaining |
+| --- | --- | --- |
+| CRM, cases, requirements, clients, contacts | API tests (`test_clients_*`, `test_system.py`); browser walkthrough | Entity relationships (spouse, company), periodic cases, office-specific import reconciliation |
+| Staff sign-in | `test_auth_*` (113 tests); staging rehearsal steps 3 and 5; staging walkthrough incl. authenticator | Real phone authenticator, SSO, SMTP for portal codes, the per-address limit behind the real proxy |
+| Client portal | Baseline tests; portal walkthrough at 390 px in `test` | Real SMTP delivery (staging portal is off without it); email-only contacts cannot request a code; device and accessibility tests |
+| Upload, storage, malware hook | Tests for every channel; scan before parsing; size limits incl. chunked bodies | Real ClamAV; managed object storage; HEIC; mixed-document splitting; preview not isolated |
+| Local analysis | `test_analysis_*` (207); 23/23 synthetic Hebrew samples; e2e tests with the real engine | **No real document read**; rules and catalog wording unreviewed by the accountant |
+| Filing and suggestions | `test_intake_pipeline.py`, `test_triage_*`, `test_e2e_upload.py` | Calibration on real samples; the accountant's view of which suggestions are safe |
+| External reader (Claude) | Gate tests (`test_e2e_gate.py`) over every channel; adapter over a mock transport | Any real call; provider terms; accuracy |
+| Email intake | 113 email tests; simulated IMAP; `.eml` upload in the walkthrough | Any real mailbox or provider; Microsoft 365 (no OAuth) |
+| WhatsApp intake | 79 WhatsApp tests over `httpx.MockTransport` | Any Meta account: handshake, signature, Graph, media host, 7-day media window |
+| PostgreSQL and migrations | Full suite on PostgreSQL 16.2; populated 0.1.0 upgrade to `0004` | PostgreSQL 17 |
+| Backup and restore | `test_backup_postgres.py`; rehearsal steps 8–10 | A drill on the real staging host |
+| Deployment package | `docker compose config`; `sh -n`; entrypoint commands run directly in the rehearsal; `test_deploy_settings.py` | **No image built or container run**; Caddy not run |
+| Office UI | Typecheck and build; headless-Chrome walkthrough in `test` and staging | The four employees on their own machines; keyboard and screen-reader tests |
+| Annual packet and Liram | Baseline simulator tests | Book-readiness gate, target mappings, real vendor execution and reports |
+| Income/expenses and VAT | Product requirements and boundaries only | Period models, accounting proposals, professional rules and vendor operations |
+| Production | `TIK_ENV=production` refused at startup | Every gate in [NEXT_STEPS.md](NEXT_STEPS.md) plus named client sign-off |
+
+The 0.1.0 test report is [TEST_REPORT.md](TEST_REPORT.md) and the repository-import checks are in [REPOSITORY_IMPORT_VERIFICATION.md](REPOSITORY_IMPORT_VERIFICATION.md). Both are historical; do not rewrite them.
 
 ## 5. Where to look in the code
 
 | Path | Responsibility |
 | --- | --- |
-| `app/main.py` | FastAPI app factory, test auth, API endpoints, startup thread and static UI; module-level `app=create_app()` initializes storage |
-| `app/config.py` | Test-only guard, data paths, limits and local session secret |
-| `app/db.py` | SQLAlchemy models, SQLite WAL/FK settings, session factory and audit helper; `create_all`, no migrations |
-| `app/security.py` | Session lookup, CSRF, contact activity and per-case/document grants |
-| `app/contracts.py` | Requirement catalog, strict extraction schema, review requests and simulator-only annual packet |
-| `app/storage.py` | Content validation, original-object persistence and hash verification; not antivirus |
-| `app/pipeline.py` | Ingestion, duplicate detection, durable jobs, requirement matching, version changes |
-| `app/extraction.py` | Active `FixtureExtractor`; disconnected `ClaudeExtractor` source |
-| `app/importer.py` | CSV/XLSX preview, baseline check and explicit application |
-| `app/integration.py` | Packet snapshots and simulated operations; no Liram network calls |
-| `app/seed.py` | Three fake clients, 2024/2025 cases and explicit portal grants |
-| `frontend/main.tsx` | Office workspace, portal, upload, review, client creation, imports and simulator UI |
-| `frontend/styles.css` | RTL styles and responsive rules |
-| `fixtures/` | Nine synthetic PDFs, expected proposals and sample CSV; never valid for submission |
-| `tests/` | API, system, concurrency and backup tests |
-| `scripts/` | Start/build, fixture generation and local backup tools |
-| `docs/openapi.json` | API snapshot for our application, not a vendor interface |
-| `compose.yaml`, `Dockerfile` | Unverified PostgreSQL/container recipe; no production deployment manifest |
+| `app/config.py` | Every setting (`Settings`), environment checks in `prepare()`; `APP_VERSION` |
+| `app/main.py` | App factory: settings, runtime (migrates to head), seed, bootstrap admin, optional in-process worker thread, body-size limit, security headers, routers, static UI |
+| `app/api/` | Routers: `auth` (portal code, staff sign-in, password, authenticator), `staff` (user admin), `cases`, `clients`, `documents` (detail, preview, review, triage), `intake` (add documents, inbox), `email` (`.eml` upload), `whatsapp` (webhook), `health` (health, ready, config, capabilities, catalog), `connections`, `history`, `imports`, `packets`, `testing` (test only); `deps.py`, `serializers.py` |
+| `app/db.py` | SQLAlchemy models, `run_migrations`, engine and session factory, audit helper |
+| `migrations/` | Alembic: `0001_baseline` (the 0.1.0 schema), `0002_v0_2`, `0003_client_request`, `0004_totp_last_step` |
+| `app/pipeline.py` | `ingest()` (scan, inspect, store, rows) and `process_job()` (fixture, local analysis, owner, gate, external call, filing or suggestion, audit) |
+| `app/filing.py` | Scope table, owner resolution, restricted rule, issuer rule, slot finding, suggestions |
+| `app/routing.py` | The pre-extraction gate `decide_route` |
+| `app/analysis/` | Local analyzer: `engine`, `reading` (PDF text, OCR), `bidi`, `rules`, `facts`, `_child` (isolated process); `types.py` and `__init__.py` are verbatim from the spec |
+| `app/extraction.py` | `FixtureExtractor` (test only), `NullExtractor`, `ClaudeExtractor`, `external_from_settings` |
+| `app/triage.py` | Staff actions: assign, unassign, dismiss, restore, reanalyze (compare-and-set on versions) |
+| `app/senders.py`, `app/contacts.py` | Sender normalisation and resolution; contact grants |
+| `app/connectors/email.py`, `app/connectors/whatsapp.py` | Connectors: parse/ingest/poll/status; media fetch/status |
+| `app/worker.py` | Worker loop (jobs, email poll, WhatsApp fetch, heartbeat); `python -m app.worker` |
+| `app/manage.py` | `python -m app.manage` with `migrate`, `seed-demo`, `create-admin`, `reset-password`, `list-users` |
+| `app/security.py`, `app/otp_delivery.py` | Sessions, CSRF, passwords, authenticator, forced steps, grants; portal codes by SMTP |
+| `app/malware.py`, `app/storage.py` | ClamAV client; content checks and hash-addressed originals |
+| `app/warnings_he.py` | Hebrew `notes` for staff from analyzer warning codes |
+| `app/contracts.py` | `CATALOG` (23 kinds), `KINDS`, the proposal/review schemas, the simulator-only packet |
+| `app/importer.py`, `app/integration.py`, `app/seed.py` | Client-list import; Liram simulator; synthetic demo clients |
+| `frontend/` | React/TypeScript UI: `src/api.ts` (only server calls), `src/pages/`, `src/components/`, `src/lib/`, `src/styles/`; `src/mock/` is linked only by `npm run build:mock` |
+| `dist/` | Built UI, tracked for the quickstart |
+| `fixtures/` | English hash-pinned PDFs (`manifest.json`), `he/` (23 synthetic Hebrew samples, `expected.json`), `email/` (six `.eml` samples) |
+| `tests/` | 830 tests; `conftest.py` selects PostgreSQL with `TIK_TEST_POSTGRES=1`; `e2e_support.py` |
+| `Dockerfile`, `compose.yaml`, `compose.staging.yaml`, `deploy/`, `.env.staging.example`, `.github/workflows/ci.yml` | Deployment package ([DEPLOYMENT.md](DEPLOYMENT.md)) |
+| `scripts/` | `start_test.py`, `dev.py`, `backup.py` (PostgreSQL), `backup_test.py` (SQLite), fixture generators, `build.mjs` |
+| `docs/openapi.json` | API snapshot generated from the test-environment app (includes `/api/test/*`) |
 
-## 6. Current behavior worth understanding before editing
+## 6. Behaviour worth understanding before editing
 
-### Intake and review
+### Intake
 
-`ingest()` checks an intake key, inspects the content, saves immutable original bytes, records document/intake/job rows, and commits before returning a receipt. File objects and SQL are separate storage systems: an object can remain orphaned if the SQL transaction fails. There is no cross-store transaction or orphan-cleanup service yet.
+Every channel ends in `pipeline.ingest()`: malware scan (when `TIK_CLAMAV_HOST` is set) **before** any parsing, then `storage.inspect` (type by content, size, pages, no encrypted or active PDFs), a safe file name, the immutable original saved by hash, then document, intake and job rows in one commit. A receipt exists only after that commit. File objects and SQL are separate stores: an object can be orphaned if the SQL transaction fails; there is no cleanup service.
 
-Deduplication is scoped to an authorized case, with limited authorized cross-channel lookup. Same bytes under a different case are not proof of the same logical financial document. Perceptual/image duplicates and invoice-versus-payment duplicates are future work.
+Fields: `source` is who delivered the bytes (`portal`, `office`, `whatsapp`, `email`); `channel` is how it reached the office (`portal`, `paper`, `email`, `whatsapp`); `entry` is `portal`, `manual`, `connector` or `test`. A staff upload marked "WhatsApp" has `source=office`, `channel=whatsapp`. Deduplication is by content hash within an authorised scope.
 
-The startup thread polls a database job queue. It claims a job with a conditional update, grants a 180-second lease and caps attempts at three. Expired leases can recover. Ordinary extractor exceptions go directly to a visible manual-review state; there is no provider retry/backoff scheduler yet.
+The worker claims a job with a compare-and-set and a 180-second lease, at most three attempts; an exception leaves the original and puts the document in `needs_matching`.
 
-The **active extractor only recognizes exact hashes from `fixtures/manifest.json`**. An arbitrary PDF is saved but not automatically read by Claude. `create_app()` hardcodes `FixtureExtractor`; setting an API key does not turn on live extraction.
+### Processing a document (`process_job`)
 
-Matching needs a unique permitted case/year, owner, kind and issuer, complete page coverage and a free requirement slot. Automatic matching changes a requirement to `received`, never `approved`. A human review checks the document version and records approved fields separately from observed fields. Corrections supersede earlier versions and invalidate prepared/approved packets.
+1. In `test` only, the exact-hash fixture lookup; a hit is the proposal (`provider=fixture`).
+2. Otherwise the local analyzer (inline in `test`, an isolated child process in staging) produces kind, year, identifiers, issuer, declared pages and warnings.
+3. Owner resolution, then the gate, then (only if allowed) the external reader, then filing or a suggestion, then the audit entry with `provider`, `engine`, `engine_version`, `route`, `owner_basis`, `external_called`.
 
-### Security integration trap
+### Scope table (`filing.scope_for`)
 
-In `process_job()`, the current WhatsApp restriction check occurs **after `extractor.extract()`**. That is local fixture work today. Replacing it with Claude without restructuring the flow could send sensitive material out before the restriction is applied. Move permission, channel, file-safety and provider-routing decisions ahead of any external call. Unknown WhatsApp material must stay on a restricted local/manual route until it is known to be allowed. The current worker audit also labels recognized proposals as `fixture`; real provider/version provenance must be added.
+| Situation | Candidate cases | Automatic filing |
+| --- | --- | --- |
+| `case_id` set at upload (portal, or staff inside a case) | that case | yes |
+| `contact_id` set (authorised contact on a connector) | cases granted to the contact | yes, unless restricted |
+| `source == 'office'` without a case (staff "add documents") | all open cases | yes |
+| connector document from a sender who is not an authorised contact | all open cases | **no, suggestion only** |
+
+### Owner resolution
+
+The owner is the one identifier found in the document that is an `owner_identifier` of a requirement, or a client identifier, in the candidate cases (`owner_basis=identifier_in_document`). None or several means no owner. Any 9-digit token counts here, whatever its label. A `new_client` suggestion is stricter: only an identifier labelled as a personal ID (`person_id` context) with a valid check digit.
+
+### Issuer rule
+
+Automatic filing, suggestions and `assign` share `filing.issuer_compatible`: a requirement without an issuer accepts any document; otherwise the issuers must be equal after Hebrew normalisation. The demo seed's 106 requirements expect `EMPLOYER-A` (the English fixtures), so a Hebrew demo 106 gets `add_requirement` until staff add the employer's requirement; the suggestion names both issuers.
+
+### Automatic filing
+
+Requires: scope allows it; kind, year and owner known; `owner_basis` `identifier_in_document` or `fixture`; all pages readable and the declared page count consistent; exactly one candidate requirement (case year, kind, owner, compatible issuer, not `not_required`); a free slot (compare-and-set). Result: requirement `received`, document `review`, `assigned_by=auto`. Never `approved`.
+
+### Restricted rule
+
+A document with `source == 'whatsapp'` (the connector, and the test simulator) whose kind is unknown or in `TIK_WHATSAPP_RESTRICTED_KINDS` (default `106,867,id`) becomes `restricted`: never filed automatically, never sent out, still with a suggestion. Restoring a dismissed WhatsApp document of such a kind returns it to `restricted`. A staff upload marked "WhatsApp" is not restricted (staff have seen it), but the gate still keeps it from the external reader unless `whatsapp` is an allowed channel and its kind is not restricted.
+
+### Suggestions
+
+When a document is not filed it gets a `suggestion`: `assign`, `add_requirement`, `open_case`, `choose_client` or `new_client`, with `high`/`medium`/`low` confidence and Hebrew reasons. High means identifier in the document plus kind and year. A sender or a name in the text alone is `low` and never files. For portal uploads, suggestions are limited to the client of the receiving case. `suggestion`, `analysis`, `meta`, `sender` and `proposal` are never sent to a client session. Staff actions: `assign` (from `needs_matching`, `restricted`, `review`, `needs_completion`, `dismissed`; may create the case or requirement), `unassign`, `dismiss` (keeps the original), `restore`, `reanalyze`.
+
+### The gate (`routing.decide_route`)
+
+Document bytes go to the external reader only when **all** hold: `TIK_EXTERNAL_EXTRACTOR=claude`, an API key and `TIK_CLAUDE_MODEL` set, `TIK_PROVIDER_PRIVACY_APPROVED=yes`; the channel is in `TIK_EXTERNAL_CHANNELS` (empty by default); not WhatsApp with an unknown or restricted kind; not an ID card on any channel. It reads only settings, the channel and the local classification. The decision is stored in `analysis.route` and the audit. The external result is merged conservatively: local kind and year win when present, completeness always comes from local analysis, and a model-proposed owner missing from the local text blocks automatic filing (`owner_basis=model`).
+
+### Forced sign-in steps
+
+For a real staff user, `security.session_for` enforces, after the CSRF check: `must_change_password` allows only `GET /api/me`, `POST /api/auth/logout` and `POST /api/auth/staff/password`; then, with `TIK_REQUIRE_MFA=1` and no authenticator, additionally the authenticator setup and enable calls. Anything else answers `403 password_change_required` or `mfa_enrollment_required`. Password first. A bootstrap admin and users created or reset by an admin must change their password; `manage create-admin` does not force it (the operator typed the password). Five failures lock an account for 15 minutes; an authenticator code is accepted once and never after a newer one. Details: [STAFF_ACCESS.md](STAFF_ACCESS.md).
+
+### Connector retry rules
+
+- **Email (IMAP)**: at most 20 messages per poll; `\Seen` only after the documents are committed; a message failing three times becomes a visible problem and stays unread; an oversize message is recorded and skipped; poll back-off interval × 2ⁿ⁻¹ up to one hour. An unreachable configured scanner aborts the message without counting toward the three strikes (it stays unread and is retried); a saved `.eml` answers `503 scanner_unavailable`. An attachment the scanner rejects is skipped with reason `malware`. [EMAIL_INTAKE.md](EMAIL_INTAKE.md).
+- **WhatsApp**: the webhook stores one row per message (`awaiting_media`) and answers 200; the worker claims one row at a time with a 5-minute lease; retries after 30 s, 2 min, 10 min and 1 h, then `failed` after the fifth attempt; unsupported type, oversize, invalid file, scanner detection and media gone fail at once; a rejected token pauses all downloads for 15 minutes. Meta's media page gives a webhook media id a **7-day** download window. [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md).
 
 ### Client and import limitations
 
-The contact/grant tables exist, but creating/importing a client does not enroll a portal contact. Staff login is a test-only employee selector; the OTP response exposes a test code. Cookies and identity flows are not hardened for internet hosting. Do not treat a phone on a client row as a grant.
+Contacts and grants are administered from the client page; `enroll_contact` on a new client creates a contact without viewing rights. A phone on a client row is a hint, not a grant. The portal looks contacts up by phone only. The importer uses the active XLSX sheet, a small Hebrew alias set, keeps leading zeroes, previews name changes and absent rows and never deletes. `entity_type` is metadata on one Client row; spouse/partner/company relationships do not exist. `needs_capital` is not a finished workflow.
 
-The importer uses the active XLSX sheet, accepts English headers and a small Hebrew alias set, and retains leading zeroes. It previews name changes and absent rows; absent rows are never deleted. Existing phone/email changes are not reconciled. Imports can create empty annual cases without requirements. This is not yet the full office-specific reconciliation workflow or PDF conversion pipeline.
+### Packet semantics (unchanged)
 
-`entity_type` is metadata on one Client row. Spouse/partner/company representation relationships do not exist yet. `needs_capital` exists on the model but is not a finished editable UI/API workflow. VAT registration category is not yet a proper separate field. The license field's business meaning is unresolved.
-
-### Packet semantics
-
-Preparation requires every current requirement to be `approved` or `not_required`, and no unresolved attached documents. The package includes case/document versions and approved fields. Equal snapshots reuse a packet. Approval is explicit; execution checks freshness. A simulated lost response creates `unknown_outcome`; read-back resolves the same operation instead of creating another one.
-
-`mapping_version` is deliberately `UNVERIFIED-LIRAM-MAPPING`, packet environment is literally `simulator`, and target codes are refused during review. The simulator echoes data; it returns `financial_posting: false` and no reports. It does not simulate official accounting outputs.
-
-Verified historical operations remain historical even if the case later changes. Never present an old verified result as proof that the latest case is ready. A real connector also needs destination version checks, vendor operation retention and correction semantics.
+Preparation requires every current requirement to be `approved` or `not_required`, and no unresolved attached documents (`dismissed` counts as resolved). `mapping_version` is `UNVERIFIED-LIRAM-MAPPING`, the packet environment is `simulator`, target codes are refused. A simulated lost response creates `unknown_outcome`; read-back resolves the same operation. Verified historical operations do not validate a later-changed case.
 
 ## 7. UX rules to preserve
 
-- Hebrew RTL, large clear actions, text plus icons and color; soft red for missing, green for received/approved/new where appropriate.
+- Hebrew RTL, large clear actions, every status as icon plus words, colour only reinforcing. "Received" is never shown in the green used for "checked and approved".
+- Three navigation entries: דואר נכנס, לקוחות, הגדרות וכלים. Technical tools live under settings; test tools only in `test`.
 - Keep the customer flow to login, missing documents, upload and confirmation. Do not expose tax codes, confidence values or integration internals to customers.
-- Office review shows the original beside values, including source page/code. Multiple pages and previous years stay visible.
+- Office review shows the original beside values, with the reasons ("למה? …"). Multiple pages and previous years stay visible.
 - Received, reviewed, posted, generated and filed are distinct. Never use a green “all good” for an upload that has not been saved.
 - “Not applicable” from the customer requests a staff decision; it does not waive a requirement.
 - The profit rule is **strictly greater than ₪70,000 annual profit**, not turnover or a statutory threshold. Staff choose relevant missing expense requests.
-- All four employees see server-backed state; stale approvals fail visibly. A successful single-user demo is not the concurrency acceptance test.
+- All four employees see server-backed state; stale actions fail visibly. A successful single-user demo is not the concurrency acceptance test.
+- Avoid in the main screens: חבילה, סימולטור, חילוץ, fixture, webhook.
 
 ## 8. Next work and acceptance
 
-Start with [NEXT_STEPS.md](NEXT_STEPS.md), following its dependency order. The immediate milestone is a protected shared staging environment plus complete contact/grant administration, not live vendor integration. Run the existing baseline, then add migrations and prove PostgreSQL, restore, concurrent updates and safe file storage. Build pre-extraction routing before any model hookup. Connect separate provider test accounts only through explicit deployment configuration and permitted data.
+Start with [NEXT_STEPS.md](NEXT_STEPS.md). The immediate milestone is a real staging installation with synthetic documents (image built, restore drill on the host), then the gates before real client documents listed there, then a measured trial with authorised samples.
 
 Client acceptance must name the release, permitted dataset, tested workflows, measurements and known limitations. Measure critical identity/year/amount accuracy separately from automatic coverage. Include four employees and nontechnical clients on their actual devices. The prior suggested usability target was at least four of five test clients completing login/upload without coaching; agree the final target with the client.
 
-After acceptance, use [the Hebrew Liram scope](LIRAM_CUSTOM_INTERFACE_SOW_HE.md) to agree bulk operations, target-code mappings, validation, read-back and report exports. A supported service may run near the vendor installation; the transport is not decided. Minimize repeated dashboard actions without bypassing professional approval.
+After acceptance, use [the Hebrew Liram scope](LIRAM_CUSTOM_INTERFACE_SOW_HE.md) to agree bulk operations, target-code mappings, validation, read-back and report exports. Minimize repeated dashboard actions without bypassing professional approval.
 
-## 9. Questions that need real owners later
+## 9. Questions that need real owners
 
 | Owner | Decision/input |
 | --- | --- |
-| Office | Verified contacts, upload versus viewing grants, spouse/representative relationships, requirement exceptions and who approves |
-| Accountant | Catalog, document instances, tax-year mappings, account/VAT rules, books-readiness criteria and reference outputs |
-| Product/client | Definition and provenance of annual profit, license meaning, acceptance measurements and correction workflows |
-| IT | Protected staging location, identity, storage, restore targets, then vendor-copy isolation after acceptance |
-| WhatsApp provider | Test-number eligibility, actual office migration/coexistence later, allowed document classes, media lifecycle and messaging rules |
-| Model provider | Exact model/endpoint, permitted content, retention/region terms and measured extraction quality |
+| Office | Which channels and documents go into staging; verified contacts and viewing grants; spouse/representative relationships; who approves; whether dismissal reasons may be visible to clients |
+| Accountant | Catalog wording and hints; the analyzer rules on authorised real samples (106 layouts, pension 106, 806 vs 857, Bituach Leumi titles, combined insurance statements); which suggestions are safe; tax-year mappings; books-readiness criteria |
+| Product/client | Definition and provenance of annual profit, license meaning, acceptance measurements, correction workflows |
+| IT | The staging host and its location; DNS and TLS; restore targets and the drill; who reads certificate mail and logs; whether `/api/ready` stays public |
+| Mail provider | A dedicated mailbox with IMAP and an app password; whether Microsoft 365 (OAuth) is needed |
+| WhatsApp provider | A separate test number; token and app; allowed document classes; later office-number coexistence and rollback plan |
+| Model provider | Whether to use an external reader at all; exact model, retention/region terms, permitted channels; measured quality |
 | Liram | Supported operations, stable IDs, semantics, versions, licensing, fixed-price scope and acceptance evidence |
 
 These decisions do not block independent code, synthetic tests or documentation. Do not invent their answers, send messages to the parties, or purchase services under the guise of completing a local build.
@@ -140,4 +203,4 @@ These decisions do not block independent code, synthetic tests or documentation.
 
 The implementation was recovered from `Tik_CRM_Test_Implementation_v0_1_0.zip`, SHA-256 `47fa888f4f2164aa07e497b03af6f8312c1ea0736882b94b550fee5094da430a`, 179,562 bytes. All original file hashes were checked before repository preparation. Its original local commit was `eafd9b14402866ae11c0ef15cc9616c5fb9893de`; that hash is provenance, not a promise that its Git object is present in this repository.
 
-The original manifest is retained under `docs/releases/`. Repository preparation adds this handoff, diagrams, runbook, backlog and agent entry instructions, and adapts the README. The public source contains synthetic fixtures only. It does not include original customer spreadsheets, office data, private account links, API keys or a runtime database.
+The original manifest is retained under `docs/releases/`. Repository preparation added this handoff, diagrams, runbook, backlog and agent entry instructions, and adapted the README. Release 0.2.0 was built in parallel work packages (foundation, analysis, deployment, email, WhatsApp, staff access, UI) on branch `deploy-readiness`, then integrated; the package boundaries no longer apply. The public source contains synthetic fixtures only. It does not include original customer spreadsheets, office data, private account links, API keys or a runtime database.

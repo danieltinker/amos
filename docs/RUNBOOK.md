@@ -1,10 +1,10 @@
-# Local test and verification runbook
+# Runbook: test environment, staging rehearsal, settings and symptoms
 
-Scope: synthetic data on an isolated developer machine. This is not a deployment guide for the office or a public server. The application rejects `TIK_ENV` values other than `test`.
+Scope: synthetic data. Section 1 is the isolated `test` environment on a developer machine. Section 3 is a staging rehearsal without containers, for checking a change. Installing a real staging server is [DEPLOYMENT.md](DEPLOYMENT.md). `TIK_ENV` accepts `test` and `staging`; `production` is refused at startup.
 
-## Quickstart from GitHub
+## 1. Test environment quickstart
 
-Requirements: Python 3.12; Git. The initial repository includes the prebuilt frontend, so Node is optional unless rebuilding it.
+Requirements: Python 3.12 and Git. The repository includes the prebuilt frontend, so Node is optional unless rebuilding it. For OCR of scans and photos, install `tesseract` with the `heb`, `eng` and `osd` language data (Debian/Ubuntu: `tesseract-ocr tesseract-ocr-heb tesseract-ocr-eng tesseract-ocr-osd`). Without it, text PDFs are still read, and scans are kept for staff with the reason.
 
 ```bash
 git clone https://github.com/danieltinker/amos.git
@@ -12,93 +12,203 @@ cd amos
 python3 scripts/start_test.py --port 8000
 ```
 
-Open `http://127.0.0.1:8000`. First run creates a local `.venv` and installs pinned dependencies. Keep this process running during the test; stop it with Ctrl+C. No public preview/hosted service is included by cloning.
+Open `http://127.0.0.1:8000`. The first run creates `.venv` and installs `requirements.txt`; the server then starts with an in-process worker. Stop it with Ctrl+C. This was run from a fresh checkout on 29 November 2026 ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4).
 
-If a failed first dependency install left a partial `.venv`, repair it with `.venv/bin/python -m pip install -r requirements.txt` before restarting. The launcher currently detects the interpreter's presence rather than independently checking installation completeness.
+If a failed first install left a partial `.venv`, repair it with `.venv/bin/python -m pip install -r requirements.txt` before restarting; the launcher only checks that the interpreter exists.
 
-Linux is the previously tested platform. macOS follows the same shell commands but needs its own smoke test. Windows can invoke Python through `py -3.12`; native-Windows file-durability behavior has not been validated. `storage.py` uses POSIX directory fsync. Use a separately verified WSL/container path or implement/test portability before promising native Windows support.
+Linux is the tested platform. macOS follows the same commands but has not been tried. Windows can use `py -3.12`; native-Windows file durability has not been validated (`storage.py` uses POSIX directory fsync).
 
-## Test identities and data
+### Test identities and data
 
 | Role | Access |
 | --- | --- |
-| Office employee | Choose **צוות המשרד**, then one of four test employees |
+| Office employee | On the sign-in page open **כניסת בדיקה**, then one of four test employees (they count as administrators) |
 | Synthetic client Maya | `0500000001` |
 | Synthetic client Noam | `0500000002` |
 | Synthetic client Dana | `0500000003` |
 
-The login flow exposes a test OTP/autofill helper. No SMS is sent. Each client has explicit grants for synthetic 2025 and 2024 cases. Use 2025 for the primary fixture walkthrough; defaults intentionally reflect the seeded test year, not today's calendar year.
+The test environment shows the client's sign-in code on screen. No SMS or email is sent. Each client has grants for synthetic 2025 and 2024 cases. Do not replace these seed values with real names, IDs, contacts or documents.
 
-Do not replace these seed values with real names, IDs, contacts or documents. Creating a new Client row does not create a Contact/Grant or give that person a working portal login.
+### Walkthrough
 
-## Reproduce the demonstrated workflow
+1. Sign in as a test employee. The home screen is **דואר נכנס** (inbox) with three tabs: **מחכים לך**, **לבדיקה ואישור**, **טופלו**.
+2. **הוספת מסמכים** → **במייל** → choose `fixtures/he/provident-dana-2025.pdf` and `fixtures/he/106-unknown-person-2025.pdf`. Each line goes from saved to "reading" to its result: the provident certificate is filed to Dana's 2025 case (**לבדיקה ואישור**); the unknown ID gets a "new client" suggestion in **מחכים לך**.
+3. Add `fixtures/he/106-maya-2025.pdf`. It lands in **מחכים לך** with "add to the list and file": the seeded 106 requirement expects the English fixtures' issuer `EMPLOYER-A`, and the suggestion names both issuers ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6). One click files it.
+4. Open a filed document: the original beside "מה זיהינו" with the reasons. Tick the completeness box and approve. Received and approved are counted separately.
+5. Mark the flyer `fixtures/he/irrelevant-flyer.pdf` as not relevant (**לא רלוונטי**), then undo it from the message, or restore it from **טופלו**.
+6. **הוספת מסמכים** → **במייל** → `fixtures/email/several-with-unsupported.eml`: two attachments are stored, the Word file is skipped with a Hebrew reason.
+7. **הגדרות וכלים** → test tools: send a WhatsApp test message. A 106 or an unrecognised file arrives **restricted** and is never filed automatically.
+8. The 0.1.0 flow still works: open Maya's 2025 case, upload `fixtures/106.pdf` and `fixtures/provident.pdf` there (exact-hash fixtures), approve both, prepare and approve the annual packet, and run it through the Liram **simulator**, including a simulated lost response and read-back.
+9. Sign out; sign in as a client (`0500000001`) with the on-screen code; the portal shows that client's missing and received items only.
 
-1. Log in as a test employee; open Maya's 2025 case. Confirm annual profit is ₪82,500 and the office's missing-expense suggestions appear.
-2. Upload `fixtures/106.pdf` and `fixtures/provident.pdf`. These are conspicuously invalid synthetic forms. Wait for two persisted receipts and worker processing.
-3. Open the 106. Inspect the two-page original beside source values/codes. Observe that Liram destination codes are unverified.
-4. Check owner, year, issuer, completeness and values; approve each document. Received and approved counts should differ until the human reviews finish.
-5. Prepare the annual data packet, approve it, then execute through the simulator. Exercise the simulated lost-response option and read-back using the same packet.
-6. Log out; enter the client portal with the test OTP. Confirm the 2025 materials persist after refresh, and switching to 2024 shows a separate incomplete case.
-7. Upload the same bytes again: expect a duplicate receipt, not a second logical document. Try an old-year or other-person fixture and confirm it does not silently complete the current requirement.
-8. In the office test area, inject WhatsApp fixture material. A 106/867/ID or unknown class remains restricted; an unrecognized sender cannot choose a customer automatically.
+Successful reading of these samples proves the code paths, not accuracy on real documents. The simulator's success is contract logic only, not a Liram entry or a tax report.
 
-Arbitrary valid PDFs/photos remain available for manual review. Successful fixture extraction is not real OCR. The simulator's success means contract logic worked locally; it is not Liram entry or a generated tax report.
-
-## Development and automated checks
+## 2. Development and automated checks
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
+.venv/bin/python -m pytest -q                       # SQLite: 824 passed, 6 skipped
+TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: 828 passed, 2 skipped
 npm ci
 npm run typecheck
 npm run build
-.venv/bin/python -m pytest -q
 ```
 
-For recorded results, use `.venv/bin/python -m pytest -q --junitxml=test-results/api.xml`. There is no Playwright end-to-end suite in this baseline; the original browser walkthrough is separately documented. The suite creates temporary synthetic databases and does not need provider credentials.
+`TIK_TEST_POSTGRES=1` starts one PostgreSQL (the `pgserver` wheel) for the session and gives each test a fresh database. To use an existing server instead, set `TIK_TEST_POSTGRES_URL` (and `TIK_PG_BIN` to the folder with `pg_dump`/`pg_restore` for the backup tests), as CI does. The OCR tests skip with a reason when tesseract is missing. Counts and skips are explained in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md).
 
-Read `TEST_REPORT.md` for the original 11 November evidence and `REPOSITORY_IMPORT_VERIFICATION.md` for the repository-preparation checks. Do not upgrade pinned packages casually while establishing a reproducible baseline.
+`npm run build:mock` builds a UI against an in-browser mock server into `dist-mock/` (ignored by Git); `npm run serve:mock` serves it on 127.0.0.1:8129. The production `dist/` never contains the mock.
 
-`scripts/generate_fixtures.py` needs ReportLab in addition to the runtime requirements. Regenerating a PDF changes its identity unless the bytes are identical. Update and validate the fixture manifest deliberately; do not regenerate merely to get the test suite to pass.
+Fixtures: `fixtures/*.pdf` are hash-pinned in `fixtures/manifest.json` (do not regenerate them); `fixtures/he/` is generated by `scripts/generate_he_fixtures.py` (needs `requirements-dev.txt`); `fixtures/email/` by `fixtures/email/build.py`. `scripts/generate_fixtures.py` needs ReportLab.
 
-## Configuration actually implemented
+## 3. Staging rehearsal without containers
 
-| Setting | Behavior |
+This runs what the container entrypoint runs, directly on a machine, against a local PostgreSQL. It is how 0.2.0 was rehearsed ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4); the documentation pass repeated steps 1–9 on 29 November 2026 (pgserver PostgreSQL 16.2, port 8183) with the same results: revision `0004`, 503 then 200 from `/api/ready`, `Secure` cookie and HSTS, 404 for the test routes, a Hebrew 106 → `add_requirement`, an unknown ID → `new_client`, the flyer unrecognised, `backup verified` with 3 files, `restore verified`, a second restore refused, and clean logs. Use synthetic data only.
+
+1. A PostgreSQL with two empty databases, `tik` and `tik_restore` (for example from `pgserver`, or any local server).
+2. Settings (a throwaway secret; never reuse it):
+
+   ```bash
+   export TIK_ENV=staging
+   export DATABASE_URL='postgresql+psycopg://postgres@/tik?host=/path/to/socket-dir'
+   export TIK_SECRET_KEY=<at least 32 characters>
+   export TIK_PUBLIC_URL=http://localhost:8183
+   export TIK_DATA_DIR=/tmp/tik-rehearsal/data
+   export TIK_WORKERS=0
+   export TIK_SEED=1          # synthetic demo clients; staging defaults to 0
+   ```
+
+3. Schema and first admin:
+
+   ```bash
+   .venv/bin/python -m app.manage migrate          # Database schema at revision 0004 (head 0004).
+   printf '%s\n' "$ADMIN_PASSWORD" | .venv/bin/python -m app.manage create-admin --username admin.one --display-name "Admin One"
+   .venv/bin/python -m app.manage list-users
+   ```
+
+4. Web, then worker:
+
+   ```bash
+   .venv/bin/uvicorn app.main:app --port 8183 --proxy-headers &
+   curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8183/api/ready   # 503: no worker heartbeat yet
+   .venv/bin/python -m app.worker &
+   curl -s http://127.0.0.1:8183/api/ready                                    # 200 within seconds
+   ```
+
+5. Sign in with `POST /api/auth/staff-login {username, password}`: a wrong password gives `401 {code: invalid}`; the right one sets a cookie with `HttpOnly; SameSite=strict; Secure` and an HSTS header.
+6. `POST /api/test/staff-login`, `/docs`, `/openapi.json`, `/api/test/fixtures` all answer 404; `/api/config` shows `test_login: false` and `portal_enabled: false`.
+7. Upload `fixtures/he/` files with `POST /api/intake/uploads` (`file`, `upload_id`, `channel`, the cookie and the `X-CSRF-Token` from the sign-in response) and read `GET /api/inbox?tab=todo` and `?tab=review`.
+8. Backup and restore:
+
+   ```bash
+   .venv/bin/python scripts/backup.py --pg-bin <folder with pg_dump> backup /tmp/tik-rehearsal/tik.tar
+   .venv/bin/python scripts/backup.py --pg-bin <folder> restore /tmp/tik-rehearsal/tik.tar \
+       --database-url 'postgresql+psycopg://postgres@/tik_restore?host=/path/to/socket-dir' \
+       --data-dir /tmp/tik-rehearsal/restored
+   ```
+
+   Backup prints `backup verified: database + N original files (revision 0004)` and writes a mode-600 tar. Restore prints `restore verified: …`; a second restore into the same database is refused with exit 1.
+9. Stop uvicorn and the worker (the worker logs `Worker stopped` on SIGTERM) and PostgreSQL. Check the logs contain no traceback, password or secret.
+
+A rehearsal with `TIK_ALLOW_SQLITE=1` and a SQLite `DATABASE_URL` also starts, for a quick UI check; staging refuses SQLite otherwise.
+
+## 4. Settings
+
+All application settings are read in `app/config.py`; blank values count as unset. `.env.staging.example` lists exactly these (a test fails when they drift), plus the deployment-only names in the second table. This is the one complete table; other documents link here.
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `TIK_ENV` | `test` | `test` or `staging`; `production` refused. `test` refuses a public `https://` `TIK_PUBLIC_URL`. The container entrypoint refuses an unset value |
+| `TIK_DATA_DIR` | `.data` in the project | Originals (`objects/`), the test SQLite file and the test session key |
+| `DATABASE_URL` | test: SQLite in the data directory | Staging: required, PostgreSQL (`postgresql+psycopg://…`) |
+| `TIK_ALLOW_SQLITE` | off | Staging accepts SQLite only with `1`, for a local rehearsal |
+| `TIK_SECRET_KEY` | test: generated `session-key` file | Staging: required, at least 32 characters. Also keys the authenticator-secret encryption; changing it invalidates enrolled authenticators |
+| `TIK_PUBLIC_URL` | empty | Staging: required, `https://…` or `http://localhost`/`http://127.0.0.1` |
+| `TIK_WORKERS` | `1` | `1` runs the worker in the web process; `0` when a separate `python -m app.worker` runs |
+| `TIK_SEED` | test `1`, staging `0` | Synthetic demo clients |
+| `TIK_SESSION_SECONDS` | `3600` | Session lifetime |
+| `TIK_MAX_UPLOAD_MB` | `20` | Largest single file (MiB). PDFs are limited to 50 pages (not a setting) |
+| `TIK_PORTAL_ENABLED` | test `1`; staging `1` only with SMTP | Explicit `1` in staging without SMTP refuses to start |
+| `TIK_REQUIRE_MFA` | `0` | `1` forces every staff user to enrol an authenticator |
+| `TIK_BOOTSTRAP_ADMIN_USERNAME`, `TIK_BOOTSTRAP_ADMIN_PASSWORD` | empty | Create one admin when no staff user exists; that admin must change the password |
+| `TIK_ANALYSIS_ISOLATION` | test `inline`, staging `process` | `process` runs the analyzer in a limited child process |
+| `TIK_OCR` | `auto` | `auto` uses tesseract when installed; `off` |
+| `TIK_OCR_LANGS` | `heb+eng` | tesseract languages |
+| `TIK_EXTERNAL_EXTRACTOR` | `none` | `none` or `claude` (gate rule 1) |
+| `ANTHROPIC_API_KEY` | empty | Secret |
+| `TIK_CLAUDE_MODEL` | empty | No default model |
+| `TIK_PROVIDER_PRIVACY_APPROVED` | empty | Must be `yes` for any external call |
+| `TIK_EXTERNAL_CHANNELS` | empty | Comma list from `portal,paper,email,whatsapp`; empty means nothing goes out |
+| `TIK_WHATSAPP_RESTRICTED_KINDS` | `106,867,id` | WhatsApp kinds that are never filed automatically or sent out |
+| `TIK_IMAP_HOST`, `TIK_IMAP_USER`, `TIK_IMAP_PASSWORD` | empty | All three switch the email connector on |
+| `TIK_IMAP_PORT` | `993` | IMAP over TLS only |
+| `TIK_IMAP_FOLDER` | `INBOX` | One folder |
+| `TIK_IMAP_POLL_SECONDS` | `60` | At least 5 is used |
+| `TIK_IMAP_MARK_SEEN` | `1` | `0` opens the folder read-only |
+| `TIK_EMAIL_MAX_MB` | `25` | Largest message (MiB) |
+| `WHATSAPP_APP_SECRET` | test: falls back to the session key | Staging: the webhook answers 503 until set |
+| `WHATSAPP_VERIFY_TOKEN` | empty | Handshake only |
+| `WHATSAPP_ACCESS_TOKEN` | empty | With `WHATSAPP_GRAPH_VERSION`, switches media downloads on |
+| `WHATSAPP_PHONE_NUMBER_ID` | empty | When set, events for other numbers are ignored |
+| `WHATSAPP_GRAPH_VERSION` | empty, **no default** | Required for downloads; `vNN.N` from the Meta app |
+| `WHATSAPP_GRAPH_BASE` | `https://graph.facebook.com` | |
+| `WHATSAPP_MEDIA_HOSTS` | `lookaside.fbsbx.com` | Comma list; exact host or dot-suffix |
+| `TIK_SMTP_HOST`, `TIK_SMTP_FROM` | empty | Both needed for portal codes by email outside `test` |
+| `TIK_SMTP_PORT` | `587` | 465 uses TLS, otherwise STARTTLS is required |
+| `TIK_SMTP_USER`, `TIK_SMTP_PASSWORD` | empty | Login when the user is set |
+| `TIK_CLAMAV_HOST` | empty | When set, every file is scanned and uploads are refused while the scanner is unreachable (outside `test`) |
+| `TIK_CLAMAV_PORT` | `3310` | |
+| `TIK_LOG_LEVEL` | `INFO` | Read by `python -m app.worker` |
+
+Deployment-only names (read by Compose, Caddy, scripts or tests, not by the app):
+
+| Name | Used by |
 | --- | --- |
-| `TIK_ENV` | Defaults to `test`; all other values rejected |
-| `TIK_DATA_DIR` | Defaults to `.data` under the project; contains private objects and local session key |
-| `DATABASE_URL` | Defaults to SQLite at `.data/test.sqlite`; SQLAlchemy URI for isolated alternatives |
-| `WHATSAPP_APP_SECRET` | Signed-event test verification secret; falls back to local secret in this build |
-| `PORT` | Default for `scripts/dev.py`; `--port` overrides |
-| `TIK_DEV_DEPENDENCIES` | Optional developer-only Python path; not needed for the normal virtualenv |
+| `TIK_DOMAIN`, `TIK_ACME_EMAIL`, `TIK_PROXY_MAX_BODY` (default `28MB`) | Caddy in `compose.staging.yaml` |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | the `db` container; the app's URL is built from them unless `DATABASE_URL` is set |
+| `TIK_EDGE_SUBNET` (default `172.30.240.0/24`), `FORWARDED_ALLOW_IPS` | the edge network and uvicorn's trusted proxies |
+| `TIK_IMAGE` (default `tik:staging`) | the image to run (rollback) |
+| `TIK_TEST_DB_PASSWORD` | the isolated test stack, `compose.yaml` |
+| `PORT` | `scripts/dev.py` (default 3000; `--port` overrides), the entrypoint and the health check (default 8000) |
+| `TIK_DEV_DEPENDENCIES` | optional extra Python path for `scripts/dev.py` |
+| `TIK_TEST_POSTGRES`, `TIK_TEST_POSTGRES_URL`, `TIK_PG_BIN` | the test suite and `scripts/backup.py` |
 
-`Settings` also defines 20 MiB maximum file bytes, 50 PDF pages and one-hour sessions. These are not separately exposed environment knobs. The fixture extractor is hardcoded by `create_app()`. There is no supported environment-variable switch to enable Claude or live Liram.
+Size limits: a request body may be at most `max(TIK_MAX_UPLOAD_MB, TIK_EMAIL_MAX_MB)` plus 2 MB, including chunked bodies; the WhatsApp webhook at most 1 MiB; a client-list import 5 MiB; Caddy `TIK_PROXY_MAX_BODY`.
 
-The Claude source adapter requires an explicit key, model and privacy approval argument if integrated later. Do not put keys in code, docs, chat, Git or browser bundles. Provider setup must follow the pre-extraction gate in `NEXT_STEPS.md`.
+## 5. Commands
 
-## Useful API boundaries
-
-| Endpoint | Purpose |
+| Command | What it does |
 | --- | --- |
-| `GET /api/health` | Test environment/version liveness marker |
-| `GET /api/capabilities` | Honest current enabled/disabled capabilities |
-| `POST /api/test/staff-login` | Insecure-by-design test employee selector; remove from public deployments |
-| `POST /api/auth/request-code`, `/api/auth/verify` | Test client challenge and session |
-| `GET /api/cases` | Cases scoped to the authenticated role/grants |
-| `POST /api/cases/{id}/uploads` | Multipart `file` plus `upload_id`, authorized receipt |
-| `GET /api/documents/{id}/content` | Authorized original file, hash checked |
-| `POST /api/documents/{id}/review` | Versioned office review |
-| `POST /api/imports/preview`, `/api/imports/{id}/apply` | Deterministic preview then explicit apply |
-| `POST /api/whatsapp/webhook` | Signed event persistence; media is not fetched |
-| `POST /api/cases/{id}/packets`, `/api/packets/{id}` | Prepare, approve and execute simulator packets |
+| `python -m app.manage migrate` | Applies migrations to the head (`0004`), stamping a 0.1.0 database first; creates the bootstrap admin when configured. Idempotent. The web app also migrates at startup; the worker never does |
+| `python -m app.manage seed-demo` | Adds the synthetic demo clients to an empty database |
+| `python -m app.manage create-admin --username NAME [--display-name TEXT]` | Creates an admin; the password is prompted twice on a terminal or read from the first line of stdin. There is no `--password` option. Does not force a password change |
+| `python -m app.manage reset-password --username NAME [--reset-mfa]` | Sets a new password (the user must change it at sign-in), ends sessions, clears lockout; optionally removes the authenticator |
+| `python -m app.manage list-users` | Lists staff users |
+| `python -m app.worker` | The background worker: jobs, email poll, WhatsApp media, heartbeat. Waits for the schema head, never migrates; stops cleanly on SIGTERM |
+| `python scripts/backup.py backup FILE` / `restore FILE` | PostgreSQL plus originals, with hashes; `--database-url`, `--data-dir` (default from the environment), `--pg-bin`. Restore refuses a non-empty database or directory |
+| `python scripts/backup_test.py backup .data FILE` / `restore FILE DIR` | The local SQLite test layout only, with the app stopped |
+| `python3 scripts/start_test.py --port N`, `python3 scripts/dev.py --port N` | Test environment launcher; development server |
 
-Use the shipped OpenAPI snapshot or local `/docs` for complete schemas. Mutating authenticated endpoints require `X-CSRF-Token` from the session. Health returning `ok` is not a full dependency/readiness probe.
+In the container image these are reached through the entrypoint (`web`, `worker`, `migrate`, `manage …`, `backup …`); see [DEPLOYMENT.md](DEPLOYMENT.md).
 
-## Data and local recovery
+## 6. API boundaries
 
-The SQL metadata and private object files must be preserved together. Do not commit `.data/`. The SQL layer currently uses `create_all`, which cannot migrate an existing schema. Use a new `TIK_DATA_DIR` for a clean synthetic run instead of deleting unknown user data.
+Mutating authenticated calls need the session's `X-CSRF-Token`. New v0.2 endpoints return errors as `{"detail": {"code", "message"}}`; older ones keep string details. The full schema is `docs/openapi.json` (generated from the test environment) or `/docs` in `test`; staging serves no schema.
 
-With the application stopped, and using unused destinations outside the repository:
+| Who may call | Routes |
+| --- | --- |
+| Public | `GET /api/health`, `/api/config`, `/api/capabilities`, `/api/catalog`, `/api/catalog/details`, `/api/ready`; `POST /api/auth/request-code`, `/api/auth/verify` (404 `portal_disabled` when the portal is off); `POST /api/auth/staff-login`; `GET`/`POST /api/whatsapp/webhook` (verify token / HMAC signature) |
+| Any session | `GET /api/me`, `POST /api/auth/logout` |
+| Client with a grant, or staff | `GET /api/cases`, `/api/cases/{id}`, `POST /api/cases/{id}/uploads`, `POST /api/requirements/{id}/not-required` (from a client: a request to staff), `GET /api/documents/{id}/content` and `/preview` (client needs `can_view_documents` on the document's case) |
+| Staff | Everything else under `/api/`: clients and contacts, `POST /api/intake/uploads`, `POST /api/intake/email-file`, `GET /api/inbox`, documents and triage (`assign`, `unassign`, `dismiss`, `restore`, `reanalyze`, `review`), history and audit, imports, packets, connections; `POST /api/auth/staff/password`, `/api/auth/staff/mfa/{setup,enable,disable}` |
+| Admin | `GET`/`POST /api/staff-users`, `PATCH /api/staff-users/{id}` |
+| `test` only | `POST /api/test/staff-login`, `/api/test/whatsapp`, `/api/test/process-jobs`, `GET /api/test/fixtures[/…]` (not registered in staging) |
+
+`/api/health` is liveness only. `/api/ready` is readiness: database, schema at head, storage write, worker heartbeat under 120 s, queue depth; 503 when a check fails. It is public by decision.
+
+## 7. Data and local recovery (test environment)
+
+The SQL data and the original files must be preserved together. Do not commit `.data/`. Use a new `TIK_DATA_DIR` for a clean synthetic run instead of deleting unknown data. With the application stopped, and using unused destinations outside the repository:
 
 ```bash
 .venv/bin/python scripts/backup_test.py backup .data ../amos-local-backup.zip
@@ -106,26 +216,29 @@ With the application stopped, and using unused destinations outside the reposito
 TIK_DATA_DIR=../amos-restored python3 scripts/dev.py --port 8001
 ```
 
-Backup refuses an existing output file; restore refuses an existing directory. It checks DB and object hashes and removes sessions/challenges from the snapshot. A restored run requires a fresh sign-in. This tool supports the default local SQLite layout only, not arbitrary `DATABASE_URL` databases or a remote object store. Keep backups confidential even when outside Git.
+Backup refuses an existing output; restore refuses an existing directory; both check hashes; sessions and challenges are removed, so a restored run needs a fresh sign-in. Startup migrates an older test database automatically. For PostgreSQL use `scripts/backup.py` (section 3 step 8, and [DEPLOYMENT.md](DEPLOYMENT.md) §9).
 
-## PostgreSQL/container path: still a gate
-
-The supplied `compose.yaml` uses PostgreSQL 17, a private internal Docker network, volumes and a loopback app port. Configure an isolated `TIK_TEST_DB_PASSWORD` through your local secret mechanism, then run `docker compose up --build`. Never commit that value.
-
-This path has not been accepted merely because a YAML file exists. Verify startup/schema creation, real uploads, four-session conflicts, queue recovery, duplicate operations, restart and DB-plus-object restore. The current SQLite backup tool does not cover it. The internal network deliberately has no implicit provider egress; design separate explicit egress for permitted test integrations.
-
-## Common symptoms
+## 8. Common symptoms
 
 | Symptom | Meaning / next action |
 | --- | --- |
 | UI missing | Confirm `dist/index.html`; run `npm ci` and `npm run build` if needed |
-| Uploaded file gets no extracted values | Expected for nonfixture bytes; inspect manually, do not assume Claude ran |
-| Created client cannot log in | Contact/grant enrollment is unfinished; no grant is inferred from the Client phone field |
+| Startup error naming settings | Staging needs `TIK_SECRET_KEY` (≥ 32), `DATABASE_URL` (PostgreSQL) and `TIK_PUBLIC_URL`; `test` refuses a public `https://` address; the message names the variable |
+| `/api/ready` answers 503 | The JSON names the failing check: database, schema not at head (run `manage migrate`), storage not writable, or no worker heartbeat (start `python -m app.worker`, or `TIK_WORKERS=1`) |
+| A document stays in **מחכים לך** | Open it and read the sentence and the reasons. Common causes: the requirement expects another issuer (the demo 106 expects `EMPLOYER-A`); no requirement of that kind; no case for that year; two clients' IDs in one document; no ID found; a page missing; a connector document from a sender who is not an authorised contact (suggestion only); a WhatsApp 106/867/ID (restricted). One action (assign, add to list, open year, choose client, new client) files it. "Reading…" for long means the worker is not running |
+| Scanned file not read | tesseract or its `heb` data is missing, or `TIK_OCR=off`; the document says so. Install tesseract, then re-run the reading with `POST /api/documents/{id}/reanalyze {version}` (the office UI has no button for it yet) |
+| A mail brought nothing | Look at the inbox problems list: the attachments were unsupported (Word, HEIC, archive…), too large, damaged, rejected by the scanner, or the message had no attachment. For IMAP also check the "מייל" card for a connection error, the folder, and that the worker runs. An unreachable scanner keeps the mail unread and retries; a saved `.eml` answers 503 `scanner_unavailable`. [EMAIL_INTAKE.md](EMAIL_INTAKE.md) §6 |
+| A WhatsApp download failed | The problems list gives the reason. After 5 attempts (30 s, 2 min, 10 min, 1 h) the row is `failed`: ask the sender to send again (Meta keeps media for 7 days). A red card "token rejected" pauses downloads for 15 minutes: replace the token. A host outside `WHATSAPP_MEDIA_HOSTS` is shown by name. [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md) §7 |
+| WhatsApp messages arrive but card says not connected | `WHATSAPP_ACCESS_TOKEN` and `WHATSAPP_GRAPH_VERSION` must both be set; there is no default version |
+| Webhook answers 503 | `WHATSAPP_APP_SECRET` is not set (staging) |
+| A staff account is locked (`423 locked`) | Five wrong attempts lock it for 15 minutes. An admin resets the password (screen or `PATCH /api/staff-users/{id}`), or on the server `python -m app.manage reset-password --username NAME`; either clears the lockout. `429 throttled` is the per-address limit (20 failures in 15 minutes) and ends by itself |
+| Every call answers 403 `password_change_required` / `mfa_enrollment_required` | The user must change the password, or enrol an authenticator when `TIK_REQUIRE_MFA=1`; the UI shows only that screen |
+| Lost authenticator | Admin: `PATCH /api/staff-users/{id} {reset_mfa: true}`, or `reset-password --reset-mfa` |
+| Created client cannot sign in to the portal | Add an authorised contact on the client page; a phone on the client row is not a grant. In staging the portal needs SMTP and a contact email |
 | Requirement remains missing after another-year upload | Correct separation; inspect year/owner/issuer |
 | Packet preparation returns 409 | Resolve missing/unapproved requirements or extra documents; do not bypass the gate |
 | Approval returns 409 | State/version changed or identity/completeness conflicts; reload and review |
 | Simulator shows unknown outcome | Reconcile the same operation by read-back; do not create another packet merely to retry |
-| WhatsApp webhook accepted but no document appears | Current receiver stores only media IDs; live media connector is not implemented |
-| New schema fields do not appear | `create_all` is not a migration engine; implement migration or use a new isolated data directory |
+| Upload refused 503 with a scanner message | `TIK_CLAMAV_HOST` is set but ClamAV is unreachable; uploads fail closed outside `test` |
 
 No public deployment, real office connection or automatic supplier contact is part of this runbook.

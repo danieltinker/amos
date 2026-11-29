@@ -41,8 +41,8 @@ The connector **never**:
 
 The connections card shows: state (`manual_only` — not connected; `connected`; `error`), the time
 of the last event from Meta, the last error in plain words, and counts: messages `today` and this
-`week`, files still `pending` download, and downloads that `failed` this week (plus the number of
-WhatsApp documents and files awaiting download). No token or secret is ever shown.
+`week`, files still `pending` download, and downloads that `failed` this week. Staff uploads marked
+"WhatsApp" are not counted. No token or secret is ever shown.
 
 A sender's phone number is a hint, not proof. A file from an authorised contact can be filed only
 when the document itself names the client (ID number, year, form) — see spec §6.4.
@@ -73,8 +73,7 @@ Do this first with a **separate test number**, never the office number (see §4)
    → `WHATSAPP_GRAPH_VERSION`.
 7. **Other settings** (normally left alone): `WHATSAPP_GRAPH_BASE` (default
    `https://graph.facebook.com`) and `WHATSAPP_MEDIA_HOSTS`, a comma list of hosts files may be
-   downloaded from. When empty the connector allows only `lookaside.fbsbx.com` (and its
-   sub-domains). A host matches exactly or as a dot-suffix (`lookaside.fbsbx.com` also allows
+   downloaded from. The default is `lookaside.fbsbx.com` (and its sub-domains). A host matches exactly or as a dot-suffix (`lookaside.fbsbx.com` also allows
    `x.lookaside.fbsbx.com`).
 8. **Start Tik** with these settings, with HTTPS at `TIK_PUBLIC_URL`, and the worker running
    (`TIK_WORKERS=1` or a separate `python -m app.worker`).
@@ -86,7 +85,7 @@ Do this first with a **separate test number**, never the office number (see §4)
     `connected` with a recent event time, and the file should appear in the inbox within a
     minute. Send a text message: it should appear under problems as "no file".
 
-Summary of the settings (spec §2):
+Summary of the settings (the full table is in [RUNBOOK.md](RUNBOOK.md) §4):
 
 | Variable | Where it comes from | Secret |
 | --- | --- | --- |
@@ -211,9 +210,9 @@ never exception text. Settings hide secrets in `repr`.
 | Error "download address outside the allowed list (…)" | Meta started using another host. If it is genuinely Meta's, add it to `WHATSAPP_MEDIA_HOSTS` |
 | Nothing arrives at all | The webhook is subscribed to `messages`; `WHATSAPP_PHONE_NUMBER_ID` is the id of the number being messaged |
 
-Note: the `httpx` library logs each request URL at INFO level (never headers, so never the
-token). Media URLs are short-lived and need the token, but if logs are shipped elsewhere, set the
-`httpx` logger to WARNING.
+Note: the `httpx` library would log each request URL at INFO level. The app and the worker set the
+`httpx` and `httpcore` loggers to WARNING, so media URLs do not reach the logs
+(`test_integration_security.py::test_httpx_request_lines_are_not_logged`).
 
 ## 8. Sources (checked 29 November 2026)
 
@@ -238,7 +237,8 @@ token). Media URLs are short-lived and need the token, but if logs are shipped e
 
 No Meta account, app, phone number or token was used. Everything below "verified" was run
 against `httpx.MockTransport` and synthetic payloads (`tests/test_whatsapp_webhook.py`,
-`tests/test_whatsapp_fetch.py`) on SQLite and on PostgreSQL.
+`tests/test_whatsapp_fetch.py`, and the end-to-end `tests/test_e2e_channels.py`) on SQLite and on
+PostgreSQL 16.2 ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md)).
 
 **Verified here**: handshake (good, wrong token, wrong mode, no token configured); signature
 (good, wrong, missing, bare hex, re-serialised body); 503 in staging without a secret; every
