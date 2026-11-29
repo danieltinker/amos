@@ -90,7 +90,7 @@ def test_connections_shape_without_secrets(tmp_path):
         r = c.get('/api/connections')
         assert r.status_code == 200
         cards = r.json()
-        assert [x['id'] for x in cards] == ['email', 'whatsapp', 'analysis', 'liram', 'storage']
+        assert [x['id'] for x in cards] == ['email', 'whatsapp', 'analysis', 'liram', 'storage', 'scanner']
         for card in cards:
             assert set(card) == {'id', 'label', 'state', 'detail', 'last_success_at', 'last_error', 'counts'}
         assert next(x for x in cards if x['id'] == 'liram')['state'] == 'simulator'

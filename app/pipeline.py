@@ -6,6 +6,7 @@ from pathlib import Path
 from sqlalchemy import select, update, or_, and_
 from fastapi import HTTPException
 from . import analysis
+from . import malware
 from .analysis.types import LocalAnalysis, normalize
 from .contracts import ExtractedField, Proposal
 from .db import Document, Intake, Job, Requirement, Case, Grant, Packet, audit, uid
@@ -44,6 +45,9 @@ def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, ac
             return existing, True
         raise HTTPException(409, 'אירוע זה כבר בטיפול')
     mime, pages = inspect(data, settings)
+    # Every channel passes here: a detection (or, outside test, a scanner that cannot answer)
+    # raises before the original is stored or any row is written.
+    malware.scan(data, settings)
     sha = save_original(data, settings)
     context={'case_id':case_id,'contact_id':contact_id,'sha256':sha}
     # Scope deduplication to the authorized case; don't disclose other clients' files.
