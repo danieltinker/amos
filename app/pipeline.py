@@ -44,10 +44,11 @@ def ingest(db, settings, *, data, filename, source, key, case_id, contact_id, ac
                 raise HTTPException(409, 'מזהה ההעלאה כבר שימש לקובץ אחר')
             return existing, True
         raise HTTPException(409, 'אירוע זה כבר בטיפול')
-    mime, pages = inspect(data, settings)
-    # Every channel passes here: a detection (or, outside test, a scanner that cannot answer)
-    # raises before the original is stored or any row is written.
+    # Every channel passes here. The scan runs before our own parsers read the untrusted bytes:
+    # a detection (or, outside test, a scanner that cannot answer) raises before the original is
+    # parsed, stored or any row is written.
     malware.scan(data, settings)
+    mime, pages = inspect(data, settings)
     sha = save_original(data, settings)
     context={'case_id':case_id,'contact_id':contact_id,'sha256':sha}
     # Scope deduplication to the authorized case; don't disclose other clients' files.
@@ -92,7 +93,9 @@ MSG_SUGGESTION_ONLY = 'השולח אינו איש קשר מורשה; נדרש א
 MSG_MODEL_OWNER = 'בעל המסמך שהוצע אינו מופיע בטקסט המסמך; נדרש שיוך במשרד'
 MSG_SLOT_CHANGED = 'דרישה זו השתנתה; נדרשת בדיקה'
 MSG_FAILED = 'העיבוד נכשל; הקובץ נשמר לבדיקה ידנית'
-PERSON_CONTEXTS = ('person_id', 'unknown')
+# Only an identifier labelled as a personal ID (ת.ז, מספר זהות) with a valid check digit may
+# suggest a new client: a bare 9-digit number (a policy or account number) must not.
+PERSON_CONTEXTS = ('person_id',)
 
 
 @dataclass

@@ -34,10 +34,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    networks: [private_test]
+    # Docker does not publish ports of a container that is only on an internal network, so the
+    # app also joins `loopback`, a normal bridge network used for the 127.0.0.1 port. The database
+    # stays on the internal network only. (That bridge also gives the app outbound access; the
+    # test stack has no connector credentials, so nothing is fetched or sent.)
+    networks: [private_test, loopback]
 volumes:
   test_postgres:
   test_objects:
 networks:
   private_test:
     internal: true
+  loopback: {}

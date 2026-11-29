@@ -14,10 +14,15 @@ APP_VERSION = '0.2.0'
 ENVIRONMENTS = ('test', 'staging', 'production')
 CHANNELS = ('portal', 'paper', 'email', 'whatsapp')
 MIB = 1024 * 1024
+DEFAULT_MEDIA_HOSTS = 'lookaside.fbsbx.com'
 
 
 def _env(name, default=''):
-    return os.getenv(name, default)
+    """An empty or blank value counts as unset, so `NAME=` in an env file means the default."""
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    return value
 
 
 def _env_int(name, default):
@@ -39,12 +44,12 @@ def _env_flag(name):
 
 
 def _env_set(name, default=''):
-    raw = os.getenv(name, default)
+    raw = _env(name, default)
     return frozenset(x.strip().lower() for x in raw.split(',') if x.strip())
 
 
 def _env_list(name, default=''):
-    raw = os.getenv(name, default)
+    raw = _env(name, default)
     return tuple(x.strip().lower() for x in raw.split(',') if x.strip())
 
 
@@ -96,7 +101,9 @@ class Settings:
     whatsapp_graph_version: str = field(default_factory=lambda: _env('WHATSAPP_GRAPH_VERSION'))
     whatsapp_graph_base: str = field(
         default_factory=lambda: _env('WHATSAPP_GRAPH_BASE', 'https://graph.facebook.com').rstrip('/'))
-    whatsapp_media_hosts: tuple = field(default_factory=lambda: _env_list('WHATSAPP_MEDIA_HOSTS'))
+    # Meta serves Cloud API media from lookaside.fbsbx.com (docs/WHATSAPP_INTAKE.md).
+    whatsapp_media_hosts: tuple = field(
+        default_factory=lambda: _env_list('WHATSAPP_MEDIA_HOSTS', DEFAULT_MEDIA_HOSTS))
 
     # Portal OTP by email (§9).
     smtp_host: str = field(default_factory=lambda: _env('TIK_SMTP_HOST'))

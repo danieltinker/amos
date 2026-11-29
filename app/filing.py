@@ -74,6 +74,16 @@ def is_restricted(doc, kind, settings) -> bool:
     return doc.source == 'whatsapp' and (kind is None or kind in settings.whatsapp_restricted_kinds)
 
 
+def issuer_compatible(expected: str | None, found: str | None) -> bool:
+    """A requirement without an issuer accepts any; otherwise the document must name the same
+    issuer (compared after Hebrew normalisation: quotes, dashes, niqqud, case and spacing)."""
+    if not expected:
+        return True
+    if not found:
+        return False
+    return normalize(expected) == normalize(found)
+
+
 def find_slot(db, doc, proposal, case_ids):
     """The one requirement this proposal may fill automatically, or (None, Hebrew reason)."""
     if any(f.page > doc.pages or f.target_code for f in proposal.fields):
@@ -92,7 +102,7 @@ def find_slot(db, doc, proposal, case_ids):
             Requirement.case_id == case.id, Requirement.kind == proposal.kind,
             Requirement.owner_identifier == proposal.owner_identifier))
         for req in reqs:
-            if req.issuer and req.issuer != proposal.issuer:
+            if not issuer_compatible(req.issuer, proposal.issuer):
                 continue
             if req.status == 'not_required':
                 continue
@@ -171,15 +181,19 @@ def _case_for_year(db, client_id, year):
     return db.scalar(select(Case).where(Case.client_id == client_id, Case.year == year))
 
 
+def _requirements_of_kind(db, case, kind, owner):
+    reqs = list(db.scalars(select(Requirement).where(
+        Requirement.case_id == case.id, Requirement.kind == kind,
+        Requirement.status != 'not_required')))
+    return [r for r in reqs if not owner or r.owner_identifier == owner]
+
+
 def _requirement_for(db, case, kind, owner, issuer):
     """Prefer a free matching requirement; any matching one otherwise."""
     if not kind:
         return None
-    reqs = list(db.scalars(select(Requirement).where(
-        Requirement.case_id == case.id, Requirement.kind == kind,
-        Requirement.status != 'not_required')))
-    reqs = [r for r in reqs if not owner or r.owner_identifier == owner]
-    reqs = [r for r in reqs if not r.issuer or not issuer or r.issuer == issuer]
+    reqs = _requirements_of_kind(db, case, kind, owner)
+    reqs = [r for r in reqs if not issuer or issuer_compatible(r.issuer, issuer)]
     free = [r for r in reqs if not r.document_id]
     if free:
         return free[0]
@@ -203,7 +217,13 @@ def _place(db, client_id, facts, owner, reasons):
         return out | {'action': 'assign'}
     req = _requirement_for(db, case, facts.kind, owner, facts.issuer)
     if not req:
-        reasons.append(f'{KINDS.get(facts.kind, facts.kind)} אינו ברשימת החומרים של התיק')
+        label = KINDS.get(facts.kind, facts.kind)
+        others = sorted({r.issuer for r in _requirements_of_kind(db, case, facts.kind, owner) if r.issuer})
+        if others:
+            # The list has this kind, but from another issuer: probably another employer or bank.
+            reasons.append(f'ברשימת החומרים יש {label} מ־{", ".join(others)}; המסמך הזה מ־{facts.issuer}')
+        else:
+            reasons.append(f'{label} אינו ברשימת החומרים של התיק')
         return out | {'action': 'add_requirement'}
     if req.document_id:
         reasons.append('כבר התקבל מסמך לפריט זה ברשימה')

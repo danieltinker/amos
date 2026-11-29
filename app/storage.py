@@ -11,8 +11,11 @@ from PIL import Image
 Image.MAX_IMAGE_PIXELS = 24_000_000
 
 def inspect(data, settings):
-    if not data or len(data) > settings.max_bytes:
-        raise HTTPException(422, 'קובץ ריק או גדול מ־20 MB')
+    if not data:
+        raise HTTPException(422, 'הקובץ ריק')
+    if len(data) > settings.max_bytes:
+        megabytes = max(1, settings.max_bytes // (1024 * 1024))
+        raise HTTPException(422, f'הקובץ גדול מ־{megabytes} MB')
     if data.startswith(b'%PDF-'):
         try:
             reader = PdfReader(BytesIO(data), strict=True)

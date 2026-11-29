@@ -4,10 +4,11 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Response
 from fastapi.staticfiles import StaticFiles
 
+from . import security
 from .api import register_routes
 from .config import APP_VERSION, ROOT, Settings
 from .seed import seed
-from .worker import build_runtime, start_thread
+from .worker import build_runtime, quiet_http_logging, start_thread
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; "
        "frame-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'")
@@ -33,10 +34,14 @@ def _install_security_headers(app, cfg):
 
 def create_app(settings=None):
     cfg = (settings or Settings()).prepare()
+    quiet_http_logging()
     runtime = build_runtime(cfg)
     if cfg.seed:
         with runtime.factory() as db:
             seed(db)
+    # The first admin from TIK_BOOTSTRAP_ADMIN_* (only when no staff user exists yet).
+    with runtime.factory() as db:
+        security.bootstrap_admin(db, cfg)
 
     @asynccontextmanager
     async def lifespan(app):

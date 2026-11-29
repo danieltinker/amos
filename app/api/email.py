@@ -36,6 +36,9 @@ async def email_file(request: Request, file: UploadFile = File(...), upload_id: 
         except email_connector.EmailRejected as rejected:
             status = 413 if rejected.code == 'too_large' else 422
             raise error(status, rejected.code, rejected.message)
+        except email_connector.ScannerUnavailable:
+            db.rollback()
+            raise error(503, 'scanner_unavailable', email_connector.SCANNER_DOWN_MESSAGE)
         except IntegrityError:
             db.rollback()
             raise error(409, 'conflict', 'העלאה מקבילה זוהתה; רעננו לפני ניסיון נוסף')

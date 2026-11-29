@@ -11,7 +11,7 @@ from sqlalchemy import select, update
 from .contacts import grant_enrolled_contacts
 from .contracts import KINDS
 from .db import Case, Client, Document, Intake, Job, Requirement, audit
-from .filing import Facts, build_suggestion, is_restricted
+from .filing import Facts, build_suggestion, is_restricted, issuer_compatible
 from .pipeline import touch_case
 from .senders import resolve_sender
 
@@ -89,7 +89,7 @@ def _pick_requirement(db, case, payload, owner, issuer, doc_id):
         return req, False
     query = select(Requirement).where(Requirement.case_id == case.id, Requirement.kind == payload.kind,
                                       Requirement.owner_identifier == owner)
-    reqs = [r for r in db.scalars(query) if not issuer or not r.issuer or r.issuer == issuer]
+    reqs = [r for r in db.scalars(query) if not issuer or issuer_compatible(r.issuer, issuer)]
     held = [r for r in reqs if r.document_id == doc_id]
     if held:
         return held[0], False

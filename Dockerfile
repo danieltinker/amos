@@ -29,19 +29,20 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
-# tesseract + Hebrew/English data: local OCR of scanned documents (TIK_OCR=auto finds the binary).
+# tesseract + Hebrew/English data and the orientation (osd) model: local OCR of scanned documents,
+# including pages scanned sideways or upside down (TIK_OCR=auto finds the binary).
 # postgresql-client-17: pg_dump/pg_restore for scripts/backup.py.
 # tini: PID 1 that forwards signals and reaps OCR / analysis child processes.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      tesseract-ocr tesseract-ocr-heb tesseract-ocr-eng \
+      tesseract-ocr tesseract-ocr-heb tesseract-ocr-eng tesseract-ocr-osd \
       postgresql-client-17 \
       tini \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-# alembic.ini* matches nothing if the Alembic config lives inside migrations/; requirements.txt keeps
-# the COPY valid either way.
-COPY requirements.txt alembic.ini* ./
+# The Alembic configuration is migrations/alembic.ini (copied with migrations/ below); the
+# application runs migrations through app.db.run_migrations, which reads it from there.
+COPY requirements.txt ./
 RUN pip install -r requirements.txt \
  && useradd --uid 10001 --user-group --home-dir /home/tik --create-home --shell /usr/sbin/nologin tik \
  && mkdir -p /data /backups \

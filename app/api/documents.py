@@ -12,6 +12,7 @@ from ..db import Audit, Case, Document, Requirement, audit
 from ..pipeline import touch_case
 from ..security import staff, allowed_case
 from ..storage import read_original
+from ..warnings_he import staff_notes
 from .deps import auth, error, factory_of, require_staff, settings_of
 from .serializers import case_data, inbox_item, requirement_brief, serialize_doc
 
@@ -55,7 +56,9 @@ def document_detail(db, d):
     """The inbox item shape plus the staff-only evidence (spec §7)."""
     return inbox_item(db, d) | {'proposal': d.proposal, 'analysis': d.analysis, 'sha256': d.sha256,
                                 'byte_count': d.byte_count, 'supersedes': d.supersedes,
-                                'history': _history(db, d.id)}
+                                'history': _history(db, d.id),
+                                'notes': staff_notes((d.analysis or {}).get('warnings'),
+                                                     (d.proposal or {}).get('warnings'))}
 
 
 @router.get('/api/documents/{document_id}')

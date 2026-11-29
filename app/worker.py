@@ -18,7 +18,7 @@ import time
 from .config import ROOT, Settings
 from .connectors import email as email_connector
 from .connectors import whatsapp as whatsapp_connector
-from .db import ConnectorState, database
+from .db import ConnectorState, current_revision, database, head_revision
 from .extraction import extractor_for, external_from_settings
 from .pipeline import process_job
 
@@ -44,9 +44,10 @@ class Runtime:
     started_at: float = field(default_factory=time.time)
 
 
-def build_runtime(settings=None) -> Runtime:
+def build_runtime(settings=None, migrate=True) -> Runtime:
+    """`migrate=False` for the separate worker process: only the web container migrates."""
     cfg = (settings if settings is not None else Settings()).prepare()  # idempotent
-    engine, factory = database(cfg)
+    engine, factory = database(cfg, migrate=migrate)
     return Runtime(settings=cfg, engine=engine, factory=factory,
                    extractor=extractor_for(cfg, ROOT), external=external_from_settings(cfg))
 
@@ -126,13 +127,43 @@ def start_thread(runtime) -> tuple[threading.Thread, threading.Event]:
     return thread, stop
 
 
+SCHEMA_WAIT_SECONDS = 5
+
+
+def quiet_http_logging():
+    """httpx logs every request URL at INFO; WhatsApp media URLs must not reach the logs."""
+    logging.getLogger('httpx').setLevel(logging.WARNING)
+    logging.getLogger('httpcore').setLevel(logging.WARNING)
+
+
+def wait_for_schema(runtime, stop_event) -> bool:
+    """Block until the web container has migrated the database to head (or we are told to stop)."""
+    head = head_revision()
+    warned = False
+    while not stop_event.is_set():
+        try:
+            with runtime.engine.connect() as connection:
+                if current_revision(connection) == head:
+                    return True
+        except Exception as exc:
+            logger.debug('Schema check failed (%s)', type(exc).__name__)
+        if not warned:
+            logger.info('Waiting for the database schema to reach revision %s (run `python -m app.manage migrate`)', head)
+            warned = True
+        stop_event.wait(SCHEMA_WAIT_SECONDS)
+    return False
+
+
 def main():
     logging.basicConfig(level=os.getenv('TIK_LOG_LEVEL', 'INFO').upper(),
                         format='%(asctime)s %(levelname)s %(name)s %(message)s')
-    runtime = build_runtime()
+    quiet_http_logging()
+    runtime = build_runtime(migrate=False)
     stop = threading.Event()
     for name in ('SIGINT', 'SIGTERM'):
         signal.signal(getattr(signal, name), lambda *_: stop.set())
+    if not wait_for_schema(runtime, stop):
+        return
     logger.info('Worker started (environment %s)', runtime.settings.environment)
     run_forever(stop, runtime)
     logger.info('Worker stopped')

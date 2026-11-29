@@ -34,6 +34,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from ..db import ConnectorState, Document, Intake
+from .. import malware
 from ..pipeline import ingest
 from ..senders import SenderMatch, normalize_email, resolve_sender
 
@@ -78,8 +79,9 @@ REASONS = {
     'too_many_parts': 'ההודעה מכילה יותר מדי חלקים; חלק מהקבצים לא נבדקו: יש להוסיף אותם ידנית',
     'unreadable': 'לא ניתן לקרוא את הקובץ מתוך ההודעה: יש לבקש לשלוח אותו שוב',
     'store_failed': 'שמירת הקובץ נכשלה: יש לפתוח את ההודעה ולהוסיף את הקובץ ידנית',
+    'malware': 'הקובץ נחסם בסריקת הווירוסים ולא נשמר: יש לבקש מהשולח עותק נקי',
 }
-FAILED_REASONS = frozenset({'invalid_file', 'store_failed'})
+FAILED_REASONS = frozenset({'invalid_file', 'store_failed', 'malware'})
 # Skipped for a reason staff do not need to act on: never shown as a problem.
 QUIET_REASONS = frozenset({'inline_image', 'signature'})
 
@@ -561,6 +563,13 @@ class _Context:
     message_id: str
 
 
+class ScannerUnavailable(Exception):
+    """The malware scanner could not give a verdict; the message must be tried again later."""
+
+
+SCANNER_DOWN_MESSAGE = 'סריקת הווירוסים אינה זמינה כרגע; ההודעה לא נקלטה עדיין ותיבדק שוב'
+
+
 def _store_attachment(db, settings, ctx: _Context, index: int, attachment):
     """Store one attachment through `ingest()`. Returns `(document, duplicate)` or a skip dict."""
     filename, _mime, data = attachment
@@ -575,6 +584,12 @@ def _store_attachment(db, settings, ctx: _Context, index: int, attachment):
                       sender=ctx.sender.address, meta=ctx.meta)
     except HTTPException as exc:
         db.rollback()
+        if exc.status_code == 503:
+            # The scanner could not answer (fail-closed outside test). Not the message's fault:
+            # stop, keep what was stored, and try the whole message again later.
+            raise ScannerUnavailable() from exc
+        if exc.detail in (malware.INFECTED_MESSAGE, malware.UNSCANNABLE_MESSAGE):
+            return {'filename': filename, 'reason': 'malware', 'detail': exc.detail, 'key': key}
         detail = exc.detail if isinstance(exc.detail, str) else REASONS['invalid_file']
         return {'filename': filename, 'reason': 'invalid_file', 'detail': detail, 'key': key}
     except IntegrityError:
@@ -874,6 +889,9 @@ def _take_message(factory, settings, conn, state: dict, uid: int) -> bool:
     try:
         with factory() as db:
             result = ingest_email(db, settings, raw, entry='connector', actor=ACTOR, mailbox=mailbox)
+    except ScannerUnavailable as exc:
+        # Does not count toward giving up on this message: the scanner, not the mail, is at fault.
+        raise PollError('scanner', SCANNER_DOWN_MESSAGE) from exc
     except Exception as exc:
         if not _give_up(factory, state, uid, raw, mailbox, fallback_id):
             raise PollError('store', 'שמירת הודעה נכשלה; ננסה שוב') from exc
