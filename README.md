@@ -1,68 +1,88 @@
-# Amos / Tik — isolated accounting-office CRM, release 0.1.0
+# Amos / Tik — accounting-office CRM and document intake, release 0.2.0
 
 Repository: `danieltinker/amos`. The Hebrew product name in the UI is **תיק / Tik**. These names refer to the same project.
 
-**New agent: start with [AGENTS.md](AGENTS.md), then [the full handoff](docs/AGENT_HANDOFF.md).** No previous conversation is needed. The handoff links to the [product requirements](docs/PRODUCT_REQUIREMENTS.md), [architecture diagrams](docs/ARCHITECTURE.md), [runbook](docs/RUNBOOK.md), and [prioritized next work](docs/NEXT_STEPS.md).
+**New agent: start with [AGENTS.md](AGENTS.md), then [the full handoff](docs/AGENT_HANDOFF.md).** No previous conversation is needed.
 
-This is the first working full-stack implementation of the office CRM and document-intake workflow. It is separate from the previous visual prototype and from the accounting office's systems.
+Tik is a CRM and document-intake system for an Israeli accounting and tax office with four employees. Clients' tax documents (forms 106, 867, provident-fund certificates and so on) arrive on paper, by email, by WhatsApp or through a client portal. Tik stores each original unchanged, reads it on its own server to find the form type, tax year and ID numbers, and either files it to the right client's annual case as *received, awaiting office review* or puts it in the office inbox with a one-click suggestion. A person still checks and approves every document. Tik does not calculate tax, post to the books or file anything.
 
-**Use synthetic data only. This is an isolated test build, not an approved production service.** `TIK_ENV=production` is rejected at startup. No real messages are sent and no Liram database or dashboard is accessed.
+**Use synthetic data only in this repository.** Release 0.2.0 has two environments:
 
-## Run the included build
+- `test` (the default): an isolated build with synthetic demo clients, test sign-in buttons and test tools. Bind it to loopback or a protected test network only.
+- `staging`: a protected installation for the office to try with real staff accounts, PostgreSQL, HTTPS and backups. It is not production. `TIK_ENV=production` is refused at startup until the client has accepted the system. No real messages are sent by Tik and no Liram database or dashboard is accessed.
 
-Requirements: Python 3.12. The release ZIP includes the built React UI, so Node is only needed when changing the frontend.
+## Run the test environment
 
-1. Clone `https://github.com/danieltinker/amos.git` and open a terminal in `amos`. Alternatively, extract the release ZIP and enter its `tik-crm` directory.
+Requirements: Python 3.12. The repository includes the built React UI, so Node is only needed when changing the frontend. For reading scans and photos, install `tesseract` with the Hebrew (`heb`), English (`eng`) and `osd` data; without it, PDFs with a text layer are still read and scans are kept for staff with a reason.
+
+1. Clone `https://github.com/danieltinker/amos.git` and open a terminal in `amos`.
 2. Run `python3 scripts/start_test.py --port 8000`.
 3. Open `http://127.0.0.1:8000`.
 
-First run creates `.venv` and installs pinned packages from the Python package registry. It does not change Gatekeeper or other security settings. Windows: use `py -3.12 scripts/start_test.py --port 8000` when Python is installed through the Windows launcher.
+The first run creates `.venv` and installs the pinned packages from `requirements.txt`; later runs start at once. Windows: `py -3.12 scripts/start_test.py --port 8000` (native Windows is untested; see the [runbook](docs/RUNBOOK.md)).
 
-Staff test access: select **צוות המשרד**, then one of four test employees. Client test access: use `0500000001`, `0500000002`, or `0500000003`; the isolated SMS substitute displays a test code and an autofill button. These mechanisms are deliberately unsuitable for public hosting. Bind to loopback or a protected test network only.
+Staff test access: open **כניסת בדיקה** on the sign-in page and pick one of four test employees. Client test access: use `0500000001`, `0500000002` or `0500000003`; the test environment shows the code on screen. Then try **הוספת מסמכים** with files from `fixtures/he/` (synthetic Hebrew forms) and watch them appear in **דואר נכנס**. The [runbook](docs/RUNBOOK.md) has a step-by-step walkthrough.
 
-## What works now
+## What works, in plain terms
 
-- FastAPI service with persisted SQL records and immutable, hash-verified local file objects.
-- React/TypeScript RTL office workspace and separate simple client portal.
-- Client creation, annual cases, document requirements, previous years and profit suggestions strictly above ₪70,000.
-- CSV/XLSX comparison preview and explicit apply; absent clients are retained, identifiers preserve leading zeroes.
-- Sessions, CSRF checks, verified-contact test login, per-case grants and document authorization.
-- Actual single/batch PDF/JPEG/PNG uploads, per-file progress, persistent receipts, failure handling and idempotent retries.
-- Durable processing jobs, bounded retries, expired-lease recovery, exact requirement matching, human exceptions and versions.
-- Source PDF preview with native multipage navigation, field review, approval and correction history.
-- A signed WhatsApp webhook receiver that persists events; the live media connector is intentionally disabled.
-- A separate WhatsApp fixture simulator feeding the shared ingestion service; unknown senders and sensitive document classes do not silently complete requirements.
-- A bounded Claude adapter is included but not connected or live-tested. Exact synthetic fixture hashes provide known extraction outputs; arbitrary uploads go to manual review.
-- An approved annual-data packet and Liram contract simulator, including idempotent operation identity, lost-response simulation and read-back.
+Each item is backed by automated tests; the [v0.2 test report](docs/TEST_REPORT_v0_2.md) names them.
 
-## What is not proven or finished
+- **One inbox for every channel.** Staff add documents that came by email, by WhatsApp or on paper through one "add documents" dialog, with or without saying whose they are. Clients upload in the portal. All of it lands in one inbox with three tabs: waiting for you, to check and approve, done.
+- **Local reading.** PDFs with a text layer are read directly (including Hebrew stored in reversed order); scans and photos go through Hebrew OCR. Rules recognise 22 catalog document kinds, the tax year, ID numbers with their labels, and the issuer. Nothing is sent anywhere to do this.
+- **Filing and suggestions.** A document is filed automatically only when the ID number in the document, the kind and the year point to exactly one requirement of a case. Otherwise staff see a suggestion ("add it to the list and file", "open the 2025 case", "choose a client", "new client") with the reasons, and one click files it. Staff can dismiss a document as not relevant and undo that.
+- **Email intake.** A saved `.eml` message can be uploaded now. An IMAP mailbox connector (TLS, read-only or mark-as-read, never deletes mail) is built and switched on by configuration. Attachments that cannot be used (Word files, HEIC photos, archives…) are listed as problems with a Hebrew reason.
+- **WhatsApp Business intake.** A webhook for Meta's WhatsApp Cloud API (handshake and signed deliveries) and a worker that downloads media with retries are built and switched on by configuration. Sensitive or unrecognised WhatsApp documents (by default 106, 867 and ID cards) are never filed automatically and never leave the server.
+- **Staff sign-in.** Personal accounts with password rules, lockout, an optional authenticator app, forced password change, an admin users screen and command-line tools (`python -m app.manage …`).
+- **Clients and contacts.** Client list and page, annual cases, requirements, "not required" with a reason, authorised contacts for the portal, client-list import with preview, and a client's "I don't have this document" request that staff answer.
+- **Deployment package.** A container image recipe, a staging Compose stack (PostgreSQL, app, worker, Caddy for HTTPS, optional ClamAV virus scanning), database migrations, a readiness check, a PostgreSQL backup and restore tool, and a CI workflow.
+- **Everything from 0.1.0:** versioned review and approval beside the original, received versus approved, duplicate detection, four concurrent staff without silent overwrites, and the annual packet with the Liram contract **simulator**.
 
-This release does **not** prove OCR accuracy, live WhatsApp delivery/media download, SMS delivery, Liram integration, production security, or statutory report correctness. It does not post income/expenses, calculate tax, optimize pension deposits, produce official 1301/DAT/VAT returns, submit reports, or make payments.
+## What is not proven
 
-The test runtime uses SQLite; PostgreSQL support and Docker Compose configuration are included, but the PostgreSQL/container path has not been executed in this environment. The isolated launch must pass that path before four-employee client acceptance. Local SQLite plus original-file backup/restore is tested. Private object storage, malware scanning, managed authentication/MFA, contacts administration, PostgreSQL/object-store recovery, migration tooling and full mobile/accessibility testing remain release gates. HEIC, mixed-document page splitting and robust image OCR are not yet implemented. The current review UI uses browser PDF rendering; its support must be tested on the clients' actual devices.
+These were not run, or were run only against simulations:
 
-The source is a first vertical slice. The frontend still needs division into feature modules and generated API types; it is not presented as a completed production codebase.
+- **No container was built or started**, and Caddy was not run: the build environment had no Docker daemon. The staging rehearsal ran the same commands directly on the machine with PostgreSQL 16.2 (the stack uses 17).
+- **No real mailbox, WhatsApp account, SMTP server, ClamAV or Anthropic API** was used. Each was tested against a simulated server or a mock transport.
+- **No real client document** was read. The analyzer's results on the synthetic set say the code paths work; they are not accuracy on real forms. The rules and the catalog wording are drafts for the accountant to review.
+- **No device testing** with the four employees or with clients on their phones; the UI was walked through in headless Chrome only.
+- Microsoft 365 mailboxes cannot be connected (no OAuth). HEIC photos, multi-document PDFs and joining several photos into one document are not supported.
+- No income/expense posting, tax calculation, official 1301/DAT/VAT output, submission or payment. The Liram part is a simulator.
+
+The full list, with what must happen before real client documents go in, is in [NEXT_STEPS.md](docs/NEXT_STEPS.md).
 
 ## Development
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
+.venv/bin/python -m pytest -q                       # SQLite
+TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # a real PostgreSQL via pgserver
 npm ci
 npm run typecheck
 npm run build
-.venv/bin/python -m pytest -q
 python3 scripts/dev.py --port 8000
 ```
 
-Database and original files live under `.data/` and are excluded from Git and release archives. Keep the directory to preserve test state. Test fixtures under `fixtures/` are synthetic and carry a conspicuous invalid-for-submission marker. `scripts/generate_fixtures.py` additionally needs ReportLab and is not required to run the packaged build.
+The database and original files live under `.data/`, which is excluded from Git. Test fixtures under `fixtures/` are synthetic and carry a conspicuous invalid-for-submission marker. The prebuilt `dist/` UI is tracked so the Python-only quickstart works; after frontend changes, rebuild it and commit it together with its source. `docs/releases/v0.1.0-original-manifest.json` is historical provenance for 0.1.0, not a manifest of the current repository.
 
-This initial repository intentionally includes the small prebuilt `dist/` UI so the Python-only quickstart works. After frontend changes, rebuild it and commit the generated output together with its source. Do not hand-edit the bundle. `docs/releases/v0.1.0-original-manifest.json` records the original ZIP's hashes and original local commit; it is historical provenance, not a manifest of the current repository.
+## Documents
 
-For the separate PostgreSQL test stack, set an isolated `TIK_TEST_DB_PASSWORD` and run `docker compose up --build`. Database ports are not published and the app binds to loopback. This is a test recipe, not a production deployment manifest.
+| Document | For |
+| --- | --- |
+| [AGENT_HANDOFF.md](docs/AGENT_HANDOFF.md) | Decisions, code map, readiness, behaviour to understand before editing, open questions |
+| [PRODUCT_REQUIREMENTS.md](docs/PRODUCT_REQUIREMENTS.md) | The desired product (not a feature list) |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Diagrams of the current code and the target boundaries |
+| [RUNBOOK.md](docs/RUNBOOK.md) | Running the test environment, the staging rehearsal, settings, commands, symptoms |
+| [DEPLOYMENT.md](docs/DEPLOYMENT.md) | Step-by-step staging installation for the person who runs the server |
+| [EMAIL_INTAKE.md](docs/EMAIL_INTAKE.md), [WHATSAPP_INTAKE.md](docs/WHATSAPP_INTAKE.md) | The two connectors: setup, behaviour, limits, sources |
+| [STAFF_ACCESS.md](docs/STAFF_ACCESS.md) | Sign-in, accounts, authenticator, what is logged |
+| [DOCUMENT_ANALYSIS.md](docs/DOCUMENT_ANALYSIS.md) | The local analyzer: rules, bounds, measured results, weak spots |
+| [USER_GUIDE_HE.md](docs/USER_GUIDE_HE.md) | Hebrew guide for office staff |
+| [TEST_REPORT_v0_2.md](docs/TEST_REPORT_v0_2.md) | Evidence for 0.2.0; [TEST_REPORT.md](docs/TEST_REPORT.md) is the 0.1.0 record |
+| [NEXT_STEPS.md](docs/NEXT_STEPS.md), [IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) | Backlog, gates and the staged plan |
+| [plan/V0_2_SPEC.md](docs/plan/V0_2_SPEC.md) | The specification 0.2.0 was built against, with an "as built" section |
+| [LIRAM_CUSTOM_INTERFACE_SOW_HE.md](docs/LIRAM_CUSTOM_INTERFACE_SOW_HE.md) | Hebrew scope for the later Liram interface |
 
-## Proof and next gates
+`docs/openapi.json` describes our own API (generated from the test environment, so it includes `/api/test/*`); it is not a vendor API.
 
-Read `docs/TEST_REPORT.md`, `docs/IMPLEMENTATION_PLAN.md`, and `docs/LIRAM_CUSTOM_INTERFACE_SOW_HE.md`. The current OpenAPI description is included in `docs/openapi.json`; it documents our implementation, not a vendor API.
-
-The sequence is: finish our isolated application → establish measured reliability on representative permitted documents → obtain client acceptance → agree the fixed-scope Liram interface → test it against a disconnected Liram copy → obtain approval for a small real-system pilot. A simulator pass never substitutes for the vendor integration proof.
+The sequence remains: finish and measure the independent application → measured reliability on representative permitted documents → client acceptance → agree the fixed-scope Liram interface → test it against a disconnected Liram copy → a separately approved small real-system pilot. A simulator pass never substitutes for the vendor integration proof.
