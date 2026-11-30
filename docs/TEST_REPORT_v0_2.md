@@ -1,6 +1,6 @@
 # Test evidence — release 0.2.0
 
-29 November 2026, final commit `4dd2e0f` (the release plus five fix rounds and the UI rounds after three independent verifications, section 8). Scope: the independent application with synthetic clients and documents, in the `test` environment and in a `staging` rehearsal without containers. No office database, customer mailbox, WhatsApp number, SMS or SMTP service, Claude account, ClamAV daemon or Liram installation was connected. The 0.1.0 record is [TEST_REPORT.md](TEST_REPORT.md); it is kept unchanged as history.
+29–30 November 2026, final commit `660588a` (the release plus five fix rounds and the UI rounds after three independent verifications, section 8; then the rebuilt Claude reader, the go-live kit and the first CI runs, section 9). Scope: the independent application with synthetic clients and documents, in the `test` environment and in a `staging` rehearsal without containers. No office database, customer mailbox, WhatsApp number, SMS or SMTP service, Claude account, ClamAV daemon or Liram installation was connected. The 0.1.0 record is [TEST_REPORT.md](TEST_REPORT.md); it is kept unchanged as history.
 
 Every claim below names the test, the rehearsal step or the report it comes from. "Not run" means not run.
 
@@ -11,9 +11,9 @@ Every claim below names the test, the rehearsal step or the report it comes from
 | Machine | Linux container, 2 vCPU |
 | Python | 3.12, virtualenv with `requirements.txt` and `requirements-dev.txt` |
 | OCR | tesseract 5.3.4 with `heb`, `eng` and `osd` data (so the OCR tests ran for real, not skipped) |
-| PostgreSQL | 16.2 from the `pgserver` 0.1.4 wheel. PostgreSQL 17, which the staging stack and CI use, was not available |
+| PostgreSQL | 16.2 from the `pgserver` 0.1.4 wheel locally; PostgreSQL 17 only in CI (section 9) |
 | Node | 22 (frontend typecheck and build) |
-| Docker | CLI only, no daemon: no image was built and no container started |
+| Docker | CLI only, no daemon here; images were built and the stack run only in CI (section 9) |
 | Browser | headless Chrome driven by playwright-core (UI walkthrough) |
 
 ## 2. Automated checks
@@ -46,8 +46,12 @@ npm ci && npm run typecheck && npm run build
 | PostgreSQL 16.2, documentation pass | `2c01d0c` | 934 passed, 2 skipped, 4 warnings, 349 s |
 | SQLite, by the integrator after fix round 5 | `4dd2e0f` | 939 passed, 7 skipped |
 | PostgreSQL 16.2, by the integrator after fix round 5 | `4dd2e0f` | 944 passed, 2 skipped |
-| **SQLite, documentation pass, final** | `4dd2e0f` | **939 passed, 7 skipped**, 3 warnings, 200 s |
-| **PostgreSQL 16.2, documentation pass, final** | `4dd2e0f` | **944 passed, 2 skipped**, 4 warnings, 376 s |
+| SQLite, documentation pass | `4dd2e0f` | 939 passed, 7 skipped, 3 warnings, 200 s |
+| PostgreSQL 16.2, documentation pass | `4dd2e0f` | 944 passed, 2 skipped, 4 warnings, 376 s |
+| SQLite, CI run 46328935088 | `660588a` | 1045 passed, 7 skipped |
+| PostgreSQL 17, CI run 46328935088 | `660588a` | 1049 passed, 3 skipped |
+| **SQLite, documentation pass, final** | `660588a` | **SQ6** |
+| **PostgreSQL 16.2, documentation pass, final** | `660588a` | **PG6** |
 | `npm run typecheck`, `npm run build`, by the documentation pass | `c8931b3` | passed; the rebuilt `dist/` was byte-identical to the committed one (`git status` clean) |
 
 The rows for `c8931b3` are the release as first integrated; the two bold rows are the state to rely on. The UI merge `c8931b3` changed only `frontend/`, `dist/`, `package*.json`, `scripts/build.mjs`, `tsconfig.json`, `.gitignore` and `docs/USER_GUIDE_HE.md`, so the backend results above apply to it.
@@ -58,7 +62,7 @@ The rows for `c8931b3` are the release as first integrated; the two bold rows ar
 
 **Baseline.** The 49 tests of 0.1.0 (`tests/test_system.py` 47, `tests/test_backup.py` 2) are unmodified: `git diff 3fb82a2 -- tests/test_system.py tests/test_backup.py` is empty, and `tests/test_auth_admin_tools.py::test_baseline_tests_are_untouched` checks it.
 
-### What the 946 tests cover (at `4dd2e0f`)
+### What the 1052 tests cover (at `660588a`)
 
 | Area | Files (tests) | What they exercise |
 | --- | --- | --- |
@@ -75,6 +79,7 @@ The rows for `c8931b3` are the release as first integrated; the two bold rows ar
 | End to end | `test_e2e_upload.py` (24), `test_e2e_channels.py` (7), `test_e2e_gate.py` (11), `test_e2e_staging.py` (3) | Section 3 below |
 | Security fixes | `test_integration_security.py` (16) | Section 6 below |
 | Fix rounds | `test_integration_fixround.py` (16), `test_integration_round2.py` (47), `test_integration_round3.py` (8), `test_integration_round4.py` (24), `test_integration_round5.py` (10) | Section 8 below |
+| Go-live preparation | `test_claude_reader.py` (65), `test_analysis_isolation.py` (24), `test_make_env.py` (16), `test_worker_health.py` (6) | Section 9 below |
 
 ## 3. What the end-to-end tests prove, against spec §13
 
@@ -148,16 +153,16 @@ Later fixed: unexpected errors no longer reach the user or the log as a bare 500
 
 ## 7. Explicitly unproven
 
-- **Containers.** No image was built or run: not the entrypoint inside the image, tini, the read-only root filesystem, dropped capabilities, the networks, the `compose.yaml` port, or the Debian package names (`tesseract-ocr-heb`, `tesseract-ocr-osd`, `postgresql-client-17`). Caddy was not run (certificates, headers, log filtering). CI defines the image builds but has not been seen running here.
-- **PostgreSQL 17.** Only 16.2 was tested.
-- **Real mail.** No real IMAP server or mailbox, no real client mail (Outlook, Apple Mail, phone apps, scanners), no TLS validation against a real server, no real SMTP for portal codes.
-- **Real WhatsApp.** No Meta app, number or token: not the real handshake, signature behind a proxy, Graph lookup, media host, status codes, the 7-day media window, or volume.
-- **Claude.** No Anthropic call; the adapter ran over a mock transport only. Its accuracy, latency and data handling are unknown.
-- **ClamAV.** Only a fake clamd and monkeypatched scans.
+- **A public certificate.** The CI stack used Caddy's internal certificate for `tik.localhost`. No certificate from a real certificate authority on a real domain has been issued; the real server's DNS, provider firewall and Let's Encrypt are untried.
+- **The real server.** `deploy/bootstrap.sh` ran on a GitHub runner with Docker already present and the firewall left alone (`--skip-firewall --no-update`); the Docker install and ufw parts, and a restore drill on the real host, have not run.
+- **The Claude reader against the real API.** Every reader test uses a mock transport; the owner's first `python -m app.manage check-reader` with his key will be the first real call. Reply format on real Hebrew PDFs and photos, latency, token counts, the exact error shapes for an exhausted balance, and accuracy are unknown.
+- **Real mail.** No real IMAP server or mailbox, no OAuth (Microsoft 365 cannot connect), no real client mail, no real SMTP for portal codes.
+- **Real WhatsApp.** No Meta app, number or token: not the real handshake, signature behind a proxy, Graph lookup, media host, the 7-day media window, or volume.
+- **ClamAV.** Only a fake clamd and monkeypatched scans; the CI stack ran without the `clamav` profile.
 - **Real documents.** The analyzer's 24/24 on `fixtures/he/` proves code paths on invented, clean layouts. It says nothing about real payroll printouts, bank statements, phone photos or ID cards ([DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md) lists the likely failures).
+- **Not seen by the independent verifier:** fix round 5, the last UI touches, the rebuilt Claude reader and the go-live kit (`make_env.py`, `bootstrap.sh`, `smoke_staging.py`, the worker health check, the CI stack job). They rest on the builders' tests, CI and the documentation pass's own runs.
 - **People and devices.** No test with the four employees or with clients on their own phones; no accessibility audit; no real authenticator app.
 - **Load and time.** No sustained load, long-running worker, large mailbox or provider rate limits.
-- **Restore on the real host.** The restore drill ran on the build machine, not on a staging server.
 - **Accounting.** No posting, tax calculation, official report, submission or payment. The Liram part is a simulator.
 
 ## 8. Independent verification
@@ -237,3 +242,18 @@ The verifier's owner-only list: a real mailbox test (IMAP, and OAuth where neede
 F3 has no backend change. Two UI touches for this stage landed after `4dd2e0f`, in commits `0f9582e` and `2918aff` (the rebuilt `dist/`): every error now reads in plain Hebrew whatever the server sends, and the document panel warns staff and asks for a deliberate confirm before a completion request goes out for a document filed with an identity override. They were walked by the UI builder in headless Chrome against the test environment only (staging was not walked for them). The backend at those commits is the one tested at `4dd2e0f`; the frontend typecheck and build pass and the rebuilt `dist/` matches the committed one.
 
 **Round 5 was checked by the builders' tests and the documentation pass's own run of both suites (section 2), not by the independent verifier.** The nine original round-5 tests failed against the commit before the round; the tenth (no tracebacks outside the test environment) was added afterwards.
+
+## 9. CI and the first container runs
+
+The branch was pushed with the owner's approval; pull request #1 (`deploy-readiness` → `main`) is open and `main` is unchanged. GitHub Actions (`.github/workflows/ci.yml`) has five jobs: Python tests on SQLite, Python tests on a PostgreSQL 17 service, the frontend typecheck and build, compose/shell/image build, and "Staging stack end to end (Docker Compose)".
+
+| Run | Commit | Result |
+| --- | --- | --- |
+| 46323999082 | `d1a30c3` | First CI run. **Both image targets (`staging`, `test`) built**, the first build of the image anywhere; the frontend job passed. Two machine-dependent tests failed in both Python jobs: the isolated analysis memory-limit test and the byte comparison of the email samples. Fixed in `dfaa070` (one documented failure contract with stable reason codes for the isolated child, `tests/test_analysis_isolation.py`; the email samples compared by structure and decoded content) |
+| 46327235861 | `3dda5f7` | First real container run. The stack job failed inside `deploy/bootstrap.sh`: `docker compose up --wait` refused the worker because its health check was disabled. Fixed with a real worker health check, `python -m app.worker check` (healthy when the schema is at head and this host's heartbeat is recent, about 280 s with default settings; `tests/test_worker_health.py`), used by `compose.staging.yaml` |
+| 46328935088 | `660588a` | **All five jobs green.** Python on SQLite: 1045 passed, 7 skipped. Python on PostgreSQL 17: 1049 passed, 3 skipped. The stack job on GitHub's `ubuntu-24.04` runner: `scripts/make_env.py` wrote a mode-600 env file; `deploy/bootstrap.sh --skip-firewall --no-update` built the `staging` image and brought PostgreSQL 17.12, app, worker and Caddy (internal certificate for `tik.localhost`) up healthy; migrations reached head; an admin was created through the CLI; sign-in worked (`scripts/smoke_staging.py`); `provident-dana-2025.pdf` was filed automatically and `provident-dana-2025-scan.pdf` was read by OCR inside the container with isolation on; the test and documentation routes answered 404; a backup was taken, verified and restored into a fresh database; a second bootstrap run and a restart of app and worker left the stack healthy. Per the deployment report the job also checks the http→https redirect, security headers, both trial-restriction examples in the real Caddy, and that no generated secret or traceback appears in the logs |
+
+Local runs of the documentation pass on `660588a` (Python 3.12, tesseract 5.3.4, pgserver PostgreSQL 16.2): SQLite **SQ6**; PostgreSQL **PG6**. With the CI rows above, the suite has now passed on PostgreSQL 16.2 (locally) and 17 (CI).
+
+The reader tests (`tests/test_claude_reader.py`, 65) cover the request shape, reply validation, guards, retries, the pause, usage records, the merge rules and `check-reader`, all over a mock transport. `tests/test_make_env.py` (16) covers the env generator, including that its output passes `Settings.prepare()` in staging. CI's stack job runs `check-reader` with no key and expects exit 2 (not configured).
+

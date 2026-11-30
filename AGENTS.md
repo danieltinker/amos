@@ -31,6 +31,8 @@ This repository is Amos, branded **תיק / Tik** in the Hebrew UI. It is a CRM 
 - Run both test suites before you finish, and record the exact environment, results and untested paths:
   - `.venv/bin/python -m pytest -q` (SQLite);
   - `TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q` (a real PostgreSQL through `pgserver`, from `requirements-dev.txt`).
+- CI (`.github/workflows/ci.yml`: SQLite, PostgreSQL 17, frontend, image build, and the staging stack end to end) is the required evidence for a change to the image, compose files, `deploy/` or the worker; a local run does not replace it. Record the run number.
+- The worker's container health check is `python -m app.worker check`; keep it passing. `python -m app.manage check-reader` is the live self-test of the external reader (PASS 0, FAIL 1, NOT CONFIGURED 2); tests never call the real API.
 - For frontend changes also run `npm run typecheck` and `npm run build`. The checked-in `dist/` directory supports the quickstart. Rebuild it from source; do not edit it directly.
 - Do not modify `tests/test_system.py` or `tests/test_backup.py` (the 49 v0.1.0 baseline tests) unless a decision changes the behaviour they assert.
 - Synthetic fixture hashes are in `fixtures/manifest.json`. Do not change a fixture PDF without deliberately updating its expected hash and evidence. New synthetic samples go in new files (`fixtures/he/`, `fixtures/email/`).
