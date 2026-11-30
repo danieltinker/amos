@@ -554,13 +554,19 @@ def test_model_owner_missing_from_local_text_blocks_filing(gated):
     assert requirement(app, CASE + '-106').status == 'missing'
 
 
-def test_model_owner_present_in_local_text_may_file(gated):
+def test_model_owner_present_in_local_text_still_does_not_file(gated):
+    """Automatic filing is decided from the local reading alone: the local reader found no
+    identifier, so the model's owner only pre-fills the suggestion (verification 4)."""
     app, c = gated
     recorder = RecordingExternal(external_proposal(owner_identifier=MAYA, issuer='EMPLOYER-A'))
     doc_id = inbox_upload(c, make_pdf())
     run(app, full_106(ids=[], texts=[f'מספר זהות {MAYA}']), recorder)
     d = document(app, doc_id)
-    assert d.status == 'review' and d.analysis['owner_basis'] == 'identifier_in_document'
+    assert d.status == 'needs_matching' and d.analysis['owner_basis'] == 'model'
+    assert d.explanation_code == 'model_owner'
+    assert d.suggestion['client_id'] == 'demo-maya' and d.suggestion['confidence'] == 'low'
+    assert any('בקריאה הנוספת' in r for r in d.suggestion['reasons'])
+    assert requirement(app, CASE + '-106').status == 'missing'
 
 
 def test_external_failure_keeps_the_local_result(gated):

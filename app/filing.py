@@ -31,6 +31,10 @@ class Facts:
     identifiers: list[str] = field(default_factory=list)        # every identifier seen
     valid_identifiers: list[str] = field(default_factory=list)  # personal ids with a valid check digit
     text: str = ''                                              # normalised page text, memory only
+    # Values that only the external reader supplied (shown to staff, never used to file), and the
+    # owner it proposed when the local reading had none.
+    from_reader: frozenset = frozenset()
+    reader_owner: str | None = None
 
 
 def open_case_ids(db) -> list[str]:
@@ -195,6 +199,24 @@ def line_owner_clients(db, identifiers, kind, year) -> dict[str, str]:
     return found
 
 
+READER_ONLY = 'נמצא בקריאה הנוספת ולא נמצא בשרת עצמו'
+
+
+def prefer_reader_owner(db, doc, suggestion, facts) -> dict:
+    """Pre-fill the one-click suggestion with the client whose ID number the external reader
+    proposed (low confidence, with a reason saying so). Candidates and hints stay as they were;
+    nothing is filed, and the identity check still applies when staff click."""
+    owner = facts.reader_owner
+    client = db.scalar(select(Client).where(Client.identifier == owner)) if owner else None
+    if client is None or suggestion.get('identity_conflict'):
+        return suggestion
+    reasons = [f'ת״ז {owner} {READER_ONLY}'] + [r for r in suggestion.get('reasons') or []]
+    placed = _place(db, client.id, facts, owner, reasons)
+    out = _suggestion(placed, 'low', facts, owner, reasons, candidates=suggestion.get('candidates'),
+                      hints=suggestion.get('hints'))
+    return out
+
+
 HINT_REASONS = {'sender': 'sender', 'staff': 'staff_hint', 'name': 'name_in_text', 'line_owner': 'line_owner'}
 
 
@@ -322,6 +344,10 @@ def build_suggestion(db, doc, facts: Facts, sender_client_ids=()) -> dict:
             hints.setdefault(client_id, set()).add('line_owner')
     kind_reason = _kind_reason(facts.kind) if facts.kind else None
     year_reason = f'שנת המס {facts.year} מופיעה במסמך' if facts.year else None
+    if kind_reason and 'kind' in facts.from_reader:
+        kind_reason = f'{kind_reason} ({READER_ONLY})'
+    if year_reason and 'year' in facts.from_reader:
+        year_reason = f'שנת המס {facts.year} ({READER_ONLY})'
     arrival = arrival_client(db, doc)
     named = sorted(by_identifier)
     hint_list = _hint_list(hints, exclude=named)
