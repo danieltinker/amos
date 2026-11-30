@@ -444,6 +444,14 @@ inside the container) it prints the reading with ID numbers masked and no field 
 last line is `PASS: ...`, `FAIL: <plain reason>` or `NOT CONFIGURED: ...`; exit codes 0, 1, 2.
 The call is recorded as an `external_read` row with actor `cli`.
 
+When the API refuses the call (since `b7236bf`), the self-test also prints `API said: <type>:
+<message>`: the API's own error, one line, at most 300 characters, control characters removed and
+anything that looks like a key replaced by `[key]`. That line goes only to the operator's terminal,
+never to the log, the database, a document's notes or the connections card (`describe_api_error` in
+`app/claude_reader.py`; tested in `tests/test_claude_reader.py`). A 404 gets its own sentence (the
+model id was not found; check `TIK_CLAUDE_MODEL`), and a timeout adds that the first call with a new
+reply format can be slow, so run it once more.
+
 ### Documentation relied on, and what was not confirmed
 
 Checked on 30 November 2026:
@@ -460,6 +468,20 @@ Checked on 30 November 2026:
 - Models and the Messages API: https://platform.claude.com/docs/en/models/overview and
   https://platform.claude.com/docs/en/api/messages/create
 - Data retention: https://platform.claude.com/docs/en/manage-claude/api-and-data-retention
+
+**The request against the documentation, 30 November 2026.** The planner re-read the request
+against `platform.claude.com/docs/en/build-with-claude/structured-outputs` and
+`platform.claude.com/docs/en/api/versioning`: `output_config.format` with `type: "json_schema"`
+needs no beta header; type arrays such as `["string","null"]` are supported and count as union-typed
+parameters (limit 16; the schema has 5); optional parameters are limited to 24 (the schema has none);
+`enum` may contain null; none of the unsupported keywords are used; structured outputs are listed for
+`claude-sonnet-5-5` and `claude-haiku-5-5`; the first request with a new schema is slower while the
+format is compiled, then cached for 24 hours. A newer API version, `2026-10-21`, exists; the reader
+still pins `anthropic-version: 2023-06-01`. The changes listed for the new version (a `document`
+block in an assistant message, citations in a user text block, removal of `temperature`, `top_p`
+and `top_k`) do not touch this request, so the pin was left alone until a real call has succeeded;
+moving it is a small later step. This is a documentation check, not a call: no real request has
+succeeded yet.
 
 Not confirmed: that `claude-sonnet-5-5` is on the high-resolution image tier (inferred from "Claude
 4.7 and later"); the exact error type and status of an exhausted credit balance on the Messages API

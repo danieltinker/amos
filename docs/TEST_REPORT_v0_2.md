@@ -1,6 +1,6 @@
 # Test evidence — release 0.2.0
 
-30 November 2026, final commit `323a4f6` (the release plus five fix rounds and the UI rounds after three independent verifications, section 8; the rebuilt Claude reader, the go-live kit and the first CI runs, section 9; the fourth verification and its fixes, section 10; the fifth verification and its fixes, section 11). Scope: the independent application with synthetic clients and documents, in the `test` environment and in a `staging` rehearsal without containers. No office database, customer mailbox, WhatsApp number, SMS or SMTP service, Claude account, ClamAV daemon or Liram installation was connected. The 0.1.0 record is [TEST_REPORT.md](TEST_REPORT.md); it is kept unchanged as history.
+30 November 2026, final commit `820e6f4` (the release plus five fix rounds and the UI rounds after three independent verifications, section 8; the rebuilt Claude reader, the go-live kit and the first CI runs, section 9; the fourth verification and its fixes, section 10; the fifth verification, its fixes and its re-check, and the last reader commit `b7236bf`, section 11). Scope: the independent application with synthetic clients and documents, in the `test` environment and in a `staging` rehearsal without containers. No office database, customer mailbox, WhatsApp number, SMS or SMTP service, Claude account, ClamAV daemon or Liram installation was connected. The 0.1.0 record is [TEST_REPORT.md](TEST_REPORT.md); it is kept unchanged as history.
 
 Every claim below names the test, the rehearsal step or the report it comes from. "Not run" means not run.
 
@@ -55,8 +55,11 @@ npm ci && npm run typecheck && npm run build
 | SQLite, coordinator's run | `e8695bd` | 1055 passed, 7 skipped, 189 s |
 | PostgreSQL 16.2 (pgserver), coordinator's run | `e8695bd` | 1060 passed, 2 skipped, 404 s |
 | CI runs 46334697593 (push) and 46334701523 (pull request) | `e8695bd` | all five jobs green |
-| **SQLite, final** | `323a4f6` | **1099 passed, 7 skipped**, 221 s (coordinator's run) |
-| **PostgreSQL 16.2 (pgserver), final** | `323a4f6` | **1104 passed, 2 skipped**, 452 s (coordinator's run) |
+| SQLite, coordinator's run | `323a4f6` | 1099 passed, 7 skipped, 221 s |
+| PostgreSQL 16.2 (pgserver), coordinator's run | `323a4f6` | 1104 passed, 2 skipped, 452 s |
+| CI runs 46338659100 (push) and 46338664763 (pull request) | `98cbc90` | all five jobs green |
+| **SQLite, final** | `820e6f4` | **F7_SQ** |
+| **PostgreSQL 16.2 (pgserver), final** | `820e6f4` | **F7_PG** |
 | `npm run typecheck`, `npm run build`, by the documentation pass | `c8931b3` | passed; the rebuilt `dist/` was byte-identical to the committed one (`git status` clean) |
 
 The rows for `c8931b3` are the release as first integrated; the two bold rows are the state to rely on. The UI merge `c8931b3` changed only `frontend/`, `dist/`, `package*.json`, `scripts/build.mjs`, `tsconfig.json`, `.gitignore` and `docs/USER_GUIDE_HE.md`, so the backend results above apply to it.
@@ -67,7 +70,7 @@ The rows for `c8931b3` are the release as first integrated; the two bold rows ar
 
 **Baseline.** The 49 tests of 0.1.0 (`tests/test_system.py` 47, `tests/test_backup.py` 2) are unmodified: `git diff 3fb82a2 -- tests/test_system.py tests/test_backup.py` is empty, and `tests/test_auth_admin_tools.py::test_baseline_tests_are_untouched` checks it.
 
-### What the 1106 tests cover (at `323a4f6`)
+### What the 1113 tests cover (at `820e6f4`)
 
 | Area | Files (tests) | What they exercise |
 | --- | --- | --- |
@@ -84,7 +87,7 @@ The rows for `c8931b3` are the release as first integrated; the two bold rows ar
 | End to end | `test_e2e_upload.py` (24), `test_e2e_channels.py` (7), `test_e2e_gate.py` (11), `test_e2e_staging.py` (3) | Section 3 below |
 | Security fixes | `test_integration_security.py` (16) | Section 6 below |
 | Fix rounds | `test_integration_fixround.py` (16), `test_integration_round2.py` (47), `test_integration_round3.py` (8), `test_integration_round4.py` (24), `test_integration_round5.py` (10) | Section 8 below |
-| Go-live preparation | `test_claude_reader.py` (118), `test_analysis_isolation.py` (24), `test_make_env.py` (16), `test_worker_health.py` (7) | Section 9 below |
+| Go-live preparation | `test_claude_reader.py` (125), `test_analysis_isolation.py` (24), `test_make_env.py` (16), `test_worker_health.py` (7) | Section 9 below |
 
 ## 3. What the end-to-end tests prove, against spec §13
 
@@ -166,7 +169,8 @@ Later fixed: unexpected errors no longer reach the user or the log as a bare 500
 - **ClamAV.** Only a fake clamd and monkeypatched scans; the CI stack ran without the `clamav` profile.
 - **Real documents.** The analyzer's 24/24 on `fixtures/he/` proves code paths on invented, clean layouts. It says nothing about real payroll printouts, bank statements, phone photos or ID cards ([DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md) lists the likely failures).
 - **Not confirmed by an independent verifier:** fix round 5 and the last UI touches (`4dd2e0f`, `2918aff`); the bootstrap's three checks (`3fb501f`) and the shared readiness limit (`54fcfa4`), which rest on the builders' tests and on CI runs 46334697593 and 46334701523 (the stack job runs `deploy/bootstrap.sh`), not on a verifier; The fifth pass's fixes (`cad654f`) were re-checked independently (section 11). The rebuilt reader and the go-live kit were covered by the fourth pass against a mock of the API (section 10), and the reader merge rule of `eb4a1b1` by the fifth (section 11).
-- **CI on the final commit.** CI is green on `e8695bd` (runs 46334697593 and 46334701523; the first green run with the container stack was 46328935088 on `660588a`). The fix after the fifth pass (`cad654f`, merged as `323a4f6`) had not been run in CI at the time of writing; the workflow runs on every push.
+- **CI on the final commit.** CI is green on `98cbc90`, which contains the fifth pass's fixes (runs 46338659100 and 46338664763); before that on `e8695bd` (46334697593, 46334701523); the first green run with the container stack was 46328935088 on `660588a`. The last commit, `b7236bf` (merged as `820e6f4`), had not been run in CI at the time of writing; the workflow runs on every push.
+- **The last reader commit** (`b7236bf`: S8, and the self-test's `API said:` line) is covered by unit tests only and was not re-checked by the verifier.
 - **What the re-check of the fifth pass could not reach:** a client named by an authorised email sender (the demo contacts have phone numbers only), S4, a rendered browser check, a real API call.
 - **People and devices.** No test with the four employees or with clients on their own phones; no accessibility audit; no real authenticator app.
 - **Load and time.** No sustained load, long-running worker, large mailbox or provider rate limits.
@@ -306,8 +310,10 @@ Also added in `eb4a1b1`: `::test_a_disagreeing_reply_stops_a_filing_the_local_re
 | id | sev | Finding | Status |
 | --- | --- | --- | --- |
 | S7 | minor | When the reader's owner is refused as a pre-fill (the unknown-person 106 with a reply naming Maya; a portal upload with a reply naming another client), the explanation still says `model_owner` ("the owner was proposed by the external reading") next to a suggestion that is not the reader's; without the reader it is `owner_unknown` / `weak_hint` | Open ([NEXT_STEPS.md](NEXT_STEPS.md)) |
-| S8 | minor, errs on the safe side | A reply that labels 20 or more numbers as personal IDs loses its own owner to the 20-number cap, and the truncated list then speaks against the owner: a filing the local reading would make is blocked (`identity_conflict`) | Open ([NEXT_STEPS.md](NEXT_STEPS.md)) |
+| S8 | minor, errs on the safe side | A reply that labels 20 or more numbers as personal IDs loses its own owner to the 20-number cap, and the truncated list then speaks against the owner: a filing the local reading would make is blocked (`identity_conflict`) | Fixed in `b7236bf` (the reply's own person ID takes the last slot): `tests/test_claude_reader.py::test_s8_the_replys_own_person_id_is_always_part_of_its_evidence`, `::test_s8_twenty_other_numbers_do_not_stop_a_local_filing`. Unit tests only; not re-checked by the verifier |
 | S9 | polish, docs | With careless replies step 2 waits, so step 3's line is still free and the scan is offered it instead of "line taken"; step 4 shows the disagreement explanation but still suggests "new client" | Fixed in [GO_LIVE.md](GO_LIVE.md) (steps 3 and 4) |
 
 The re-check could not reach: a client named by an authorised email sender (the demo contacts have phone numbers only), S4, a rendered browser check, a real API call.
+
+**After the re-check: `b7236bf` (merged as `820e6f4`).** Two changes, neither re-checked by the verifier. S8 is fixed (above). `check-reader` now prints, when the API refuses the call, a line `API said: <type>: <message>` (the API's own error, one line, at most 300 characters, keys replaced by `[key]`), gives a 404 its own sentence (the model id was not found) and, on a timeout, says to run it once more because the first call with a new reply format can be slow. That text reaches only the operator's terminal: `::test_check_reader_prints_the_apis_own_error`, `::test_check_reader_explains_a_404_and_a_timeout`, `::test_the_apis_message_never_reaches_the_log_the_database_or_the_document`. The same night the request was re-read against the official documentation (structured outputs, API versioning) and matched it ([DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md), "Reading with Claude"); that is a documentation check, not a call. No real API call has succeeded yet.
 

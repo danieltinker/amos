@@ -29,7 +29,8 @@ Total time: about 45 minutes before the client arrives, then the session itself.
       `deploy-readiness`, under the repository's "Actions" tab) is green in all five jobs, including
       **"Staging stack end to end"**. The workflow runs on every push. If it is red, or there is no
       run for that commit yet, stop: the image may not build. (For reference: the first green run
-      with the container stack was 46328935088; run 46334697593 is green on `e8695bd`.)
+      with the container stack was 46328935088; run 46334697593 is green on `e8695bd` and run
+      46338659100 on `98cbc90`.)
 
 ## The checklist
 
@@ -111,8 +112,12 @@ Total time: about 45 minutes before the client arrives, then the session itself.
    ```
 
    It must end with **PASS** (exit status 0). `NOT CONFIGURED` (exit 2) lists the settings still
-   missing (key, model, approval, channels); `FAIL` (exit 1) says what went wrong with the call. The system still works without Claude: documents are then read on the server
-   only.
+   missing (key, model, approval, channels). `FAIL` (exit 1) says what went wrong; when the API
+   refused the call it also prints a line **`API said: …`**. Copy that line and the `FAIL` line to
+   the developer: they contain no key and no document text. A 404 means the model name is wrong
+   (`TIK_CLAUDE_MODEL`). A timeout on the very first run is normal (the reply format is prepared on
+   the API's side): run it once more. The system still works without Claude: documents are then
+   read on the server only.
 
 7. **Sign in** (2 min): open `https://tik.example.co.il` in a browser (check the padlock), sign in as the administrator,
    and set up the authenticator app under "my account" if you want it.
