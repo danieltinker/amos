@@ -48,8 +48,8 @@ Successful reading of these samples proves the code paths, not accuracy on real 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
-.venv/bin/python -m pytest -q                       # SQLite: 1099 passed, 7 skipped (at 323a4f6)
-TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: 1104 passed, 2 skipped (at 323a4f6)
+.venv/bin/python -m pytest -q                       # SQLite: 1106 passed, 7 skipped (at 820e6f4)
+TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: 1111 passed, 2 skipped (at 820e6f4)
 npm ci
 npm run typecheck
 npm run build
@@ -261,7 +261,7 @@ Backup refuses an existing output; restore refuses an existing directory; both c
 | A suggestion reason says "נמצא בקריאה הנוספת ולא נמצא בשרת עצמו" | A value only the Claude reader found; it pre-fills the suggestion and never files. Check it in the document before filing |
 | The document-reading card on the connections page shows "יש תקלה" (`error`) while the local reading works | The Claude reader is paused for 30 minutes after a rejected key, a permission or a billing error. Documents are still read on the server. Fix the key or the balance, `tik up -d` if `.env.staging` changed, then `check-reader`: a PASS ends the pause, as does a different key or the 30 minutes passing |
 | `deploy/bootstrap.sh` ends with "NOT DONE YET" (exit 3) | The app and Caddy answer on the server, but there is no valid public certificate yet. Check that the DNS record points at the server and that ports 80 and 443 are open in the provider's firewall, then `tik logs caddy --tail 50`. Caddy keeps retrying; carry on and check the padlock in a browser. Exit 1 ("STOPPED") is any other failure, with the service named |
-| `check-reader` says FAIL or NOT CONFIGURED | NOT CONFIGURED lists the missing settings (extractor, key, model, approval, channels). FAIL names the cause, for example a rejected key (401), which also pauses the reader for 30 minutes until a different key is set. Both `app` and `worker` read the settings at start: after editing `.env.staging`, `tik up -d` |
+| `check-reader` says FAIL or NOT CONFIGURED | NOT CONFIGURED lists the missing settings (extractor, key, model, approval, channels). FAIL names the cause, for example a rejected key (401), which also pauses the reader for 30 minutes until a different key is set. When the API refused the call, a line `API said: <type>: <message>` precedes it (the API's own error, at most 300 characters, keys replaced by `[key]`, shown only on the terminal): copy it and the FAIL line for the developer. A 404 means the model id was not found (check `TIK_CLAUDE_MODEL`); a timeout on the first run can be the reply format being prepared on the API's side, so run it once more. Both `app` and `worker` read the settings at start: after editing `.env.staging`, `tik up -d` |
 | The worker shows "unhealthy" | `python -m app.worker check` fails: the schema is not at head, or the heartbeat stopped (a stuck job). Look at `tik logs worker` |
 | `500` with `code: server_error` and a `request_id` | An unexpected error. The log line `Request <id> failed (<ExceptionType>)` with the same id names the exception type; the log never holds values. Report the id and the type |
 | Upload refused 503 with a scanner message | `TIK_CLAMAV_HOST` is set but ClamAV is unreachable; uploads fail closed outside `test` |
