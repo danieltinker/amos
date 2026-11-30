@@ -359,21 +359,15 @@ are removed; fields on pages the file does not have are dropped; a printed box c
 
 ### Merge rules (as built, tested in `tests/test_claude_reader.py` and `tests/test_intake_pipeline.py`)
 
-1. The gate decides before any call; fixture hits and gated-out documents are never sent.
-2. The local kind and year win when present; a disagreement is a warning. A kind found only by
-   Claude never files automatically (`explanation_code: model_kind`). A year found only by Claude
-   is used (as before this change) when the local reading found the kind but no year.
-3. An owner proposed by Claude files automatically only when the local reading found the same
-   number in the document (an identifier hit, or the whole number in its own text) and it is a
-   known owner in scope. Otherwise automatic filing is blocked (`owner_basis: model`,
-   `explanation_code: model_owner`).
-4. Claude's ID numbers (stored in `analysis.external.identifiers`) count as identity evidence
-   only **against** a filing: if they name known people (or a personal ID with a valid check
-   digit) and not the line's owner, automatic filing stops (`identity_conflict`), and staff filing
-   or approval needs the recorded override (`409 identity_mismatch`, then `identity_override`).
-   They never make a filing acceptable that the local evidence speaks against, and never add a
-   candidate (`app/identity.py`, `identity_against`).
-5. Completeness and readable pages always come from the local reading.
+**Automatic filing is decided from the local reading alone**: owner, kind, year and issuer as the
+local analyzer and the database established them (the gate still decides before any call). If the
+local reading by itself would not file a document, it is not filed, whatever Claude said. Claude's
+reply can only improve what staff see (the shown proposal, the one-click suggestion pre-filled with
+its values and reasons saying "נמצא בקריאה הנוספת ולא נמצא בשרת עצמו", the printed fields, the notes)
+or block: a kind, year or owner that disagrees with the local one stops a filing the local reading
+would make (`explanation_code: model_disagrees`, with the disagreement in the suggestion's reasons),
+and its ID numbers count only as evidence against a filing (`identity_conflict`; staff filing or
+approval then needs the recorded override; `app/identity.py`, `identity_against`).
 
 ### Failures
 

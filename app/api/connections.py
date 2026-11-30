@@ -223,6 +223,10 @@ def connections(request: Request):
                               analysis_counts(db), admin,
                               (external + ' ' + reader['text']) if local_status['state'] == 'connected' else '')
         analysis_card['reader'] = reader
+        if reader.get('state') == 'paused' and analysis_card['state'] == 'connected':
+            # The UI shows 'error' as a warning ("יש תקלה"); the local reading still works, so the
+            # sentence stays the connected one plus the reader's own (verification 4, R4).
+            analysis_card['state'] = 'error'
         if admin and analysis_card['technical'] is not None:
             analysis_card['technical']['reader'] = reader.get('technical')
         return [

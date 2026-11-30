@@ -452,7 +452,7 @@ def test_model_kind_alone_never_files_and_model_owner_needs_the_local_number(tmp
 def test_model_numbers_speak_against_automatic_filing_never_for_it(tmp_path):
     """Local reading names Maya; the model reads Noam's ID: no automatic filing, and staff need
     the recorded override to file it under Maya."""
-    api = Api(ok(reply(kind='106', tax_year=2025, person_id_number=NOAM,
+    api = Api(ok(reply(kind='106', tax_year=2025, person_id_number=None,
                        id_numbers=[{'number': NOAM, 'label': 'מספר זהות', 'category': 'person_id'}])))
     app = gated_app(tmp_path, api)
     client = staff_client(app)
@@ -460,7 +460,7 @@ def test_model_numbers_speak_against_automatic_filing_never_for_it(tmp_path):
     process(client)
     doc = detail(client, doc_id)
     assert doc['status'] == 'needs_matching' and doc['explanation_code'] == 'identity_conflict'
-    assert any('disagrees' in w for w in doc['proposal']['warnings'])
+    assert doc['identity_warning'] is not None
     body = {'version': doc['version'], 'client_id': 'demo-maya', 'year': 2025, 'kind': '106',
             'owner_identifier': MAYA, 'requirement_id': 'demo-maya-2025-106', 'create_case': False,
             'create_requirement': False}
@@ -688,3 +688,96 @@ def test_trial_lines_in_the_env_example_name_only_real_settings():
     assert not {'TIK_PROVIDER_PRIVACY_APPROVED', 'ANTHROPIC_API_KEY'} & set(trial)
     assert all(re.fullmatch(r'#trial [A-Z][A-Z0-9_]+=\S*', line) for line in text.splitlines()
                if line.startswith('#trial'))
+
+
+# ---------------------------------------------------------------- verification 4: filing is decided locally
+
+def local_only(**values):
+    """An analyzer that returns a fixed local reading (one readable page, the page count declared)."""
+    from app.analysis.types import IdentifierHit, LocalAnalysis, PageText
+
+    def run(data, mime, filename='', settings=None):
+        ids = [IdentifierHit(v, 1, 'person_id', False) for v in values.get('ids', ())]
+        return LocalAnalysis(engine='fake', pages=[PageText(1, values.get('text', 'synthetic page'), 'pdf_text')],
+                             kind=values.get('kind'), kind_score=0.9, year=values.get('year'), identifiers=ids,
+                             issuer=values.get('issuer'), declared_pages=1)
+    return run
+
+
+def processed(tmp_path, answer, name='106-maya-2025-employer-a.pdf', analyzer=None, client_out=None):
+    api = Api(ok(answer))
+    app = gated_app(tmp_path, api)
+    if analyzer is not None:
+        app.state.runtime.analyzer = analyzer
+    client = staff_client(app)
+    doc_id = upload(client, name, 'paper')
+    process(client)
+    assert len(api.requests) == 1
+    if client_out is not None:
+        client_out.append(client)
+    return detail(client, doc_id)
+
+
+def held_for_staff(doc):
+    assert doc['status'] == 'needs_matching' and doc['requirement_id'] is None, (doc['status'], doc['explanation_code'])
+
+
+@pytest.mark.parametrize('variant', [[MAYA, NOAM], [NOAM]])
+def test_r1_the_model_never_chooses_between_several_people_in_the_document(tmp_path, variant):
+    ids = [{'number': n, 'label': 'מספר זהות', 'category': 'person_id'} for n in variant]
+    doc = processed(tmp_path, reply(kind='867', tax_year=2025, person_id_number=NOAM, id_numbers=ids),
+                    name='867-joint-maya-noam-2025.pdf')
+    held_for_staff(doc)
+    assert doc['analysis']['owner_basis'] == 'model' and doc['explanation_code'] == 'several_candidates'
+    assert {c['id'] for c in doc['suggestion']['candidates']} >= {'demo-maya', 'demo-noam'}
+    assert any('בקריאה הנוספת' in r for r in doc['suggestion']['reasons'])
+
+
+def test_r2_a_year_only_the_model_found_never_files(tmp_path):
+    doc = processed(tmp_path, reply(kind='106', tax_year=2025, person_id_number=MAYA),
+                    analyzer=local_only(kind='106', ids=[MAYA], issuer='EMPLOYER-A'))
+    held_for_staff(doc)
+    assert doc['explanation_code'] == 'year_unknown'
+    assert doc['proposal']['year'] == 2025                     # shown to staff, pre-filled
+    assert doc['suggestion']['year'] == 2025
+    assert any('2025' in r and 'בקריאה הנוספת' in r for r in doc['suggestion']['reasons'])
+
+
+def test_r3_an_issuer_only_the_model_found_never_chooses_the_line(tmp_path):
+    doc = processed(tmp_path, reply(kind='106', tax_year=2025, person_id_number=MAYA, issuer_name='EMPLOYER-A'),
+                    analyzer=local_only(kind='106', year=2025, ids=[MAYA]))
+    held_for_staff(doc)
+    assert doc['explanation_code'] == 'other_issuer'
+    assert doc['proposal']['issuer'] == 'EMPLOYER-A'
+
+
+@pytest.mark.parametrize('answer,what', [
+    (reply(kind='106', tax_year=2024, person_id_number=MAYA), 'year'),
+    (reply(kind='867', tax_year=2025, person_id_number=MAYA), 'kind'),
+    (reply(kind='106', tax_year=2025, person_id_number=NOAM), 'owner'),
+])
+def test_a_disagreeing_reply_stops_a_filing_the_local_reading_would_make(tmp_path, answer, what):
+    doc = processed(tmp_path, answer)
+    held_for_staff(doc)
+    assert doc['explanation_code'] == 'model_disagrees'
+    assert any('הקריאה הנוספת' in r for r in doc['suggestion']['reasons']), doc['suggestion']['reasons']
+    # Staff still see the local values in the proposal, and the disagreement in the notes.
+    assert (doc['proposal']['kind'], doc['proposal']['year'], doc['proposal']['owner_identifier']) == ('106', 2025, MAYA)
+    assert any('לא התאימה' in n for n in doc['notes'])
+
+
+def test_an_agreeing_reply_does_not_change_a_local_filing(tmp_path):
+    doc = processed(tmp_path, reply(kind='106', tax_year=2025, person_id_number=MAYA, issuer_name='EMPLOYER-A'))
+    assert doc['status'] == 'review' and doc['requirement_id'] == 'demo-maya-2025-106'
+    assert doc['filed_reasons'] and not any('בקריאה הנוספת' in r for r in doc['filed_reasons'])
+
+
+def test_r4_a_paused_reader_is_a_warning_state_on_the_card(tmp_path):
+    from app.api.connections import PLAIN
+    app = gated_app(tmp_path, Api(api_error(401, 'authentication_error')))
+    client = staff_client(app)
+    upload(client, '106-maya-2025-employer-a.pdf', 'paper')
+    process(client)
+    card = next(c for c in client.get('/api/connections').json() if c['id'] == 'analysis')
+    assert card['state'] == 'error' and card['reader']['state'] == 'paused'
+    assert card['detail'].startswith(PLAIN['analysis']['connected']) and 'מושהית' in card['detail']

@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import logging
 import time
@@ -12,7 +12,7 @@ from . import malware
 from .analysis.types import LocalAnalysis, normalize
 from .contracts import KINDS, ExtractedField, Proposal
 from .db import Document, Intake, Job, Requirement, Case, Grant, Packet, audit, uid
-from .filing import AUTO_OWNER_BASES, Facts, build_suggestion, find_slot, is_restricted, issuer_compatible, known_identifiers, resolve_owner, scope_for
+from .filing import AUTO_OWNER_BASES, Facts, build_suggestion, prefer_reader_owner, find_slot, is_restricted, issuer_compatible, known_identifiers, resolve_owner, scope_for
 from .routing import Route, decide_route
 from .senders import resolve_sender
 from .explanations import explain
@@ -155,6 +155,12 @@ class Outcome:
     owner_blocked: bool = False
     kind_blocked: bool = False      # the kind came only from the external model
     facts: Facts = field(default_factory=Facts)
+    # Automatic filing is decided from the local reading alone: its proposal, its owner basis and
+    # its facts. `proposal` (and `shown_facts`) may add the external reader's values for staff.
+    filing: Proposal | None = None
+    filing_basis: str = 'none'
+    shown_facts: Facts | None = None
+    disagreements: list = field(default_factory=list)   # [(what, local value, reader value)]
     analysis: dict = field(default_factory=dict)
     route: Route = field(default_factory=lambda: Route(False, 'not_evaluated'))
     external_called: bool = False
@@ -241,6 +247,7 @@ def _evaluate(db, settings, doc, data, extractor, analyzer, external) -> Outcome
                               identifiers=[fixture.owner_identifier] if fixture.owner_identifier else [])
         outcome.route = Route(False, 'fixture')
         outcome.analysis = {'engine': 'fixture', 'engine_version': None}
+        outcome.filing, outcome.filing_basis = fixture, outcome.owner_basis
         return outcome
 
     local = _run_analyzer(analyzer or default_analyzer(settings), data, doc, settings)
@@ -252,6 +259,7 @@ def _evaluate(db, settings, doc, data, extractor, analyzer, external) -> Outcome
         outcome.proposal = _local_proposal(doc, local, owner)
         outcome.provider = 'local'
     outcome.analysis = local.summary()
+    outcome.filing, outcome.filing_basis = outcome.proposal, outcome.owner_basis
     outcome.route = decide_route(doc, local, settings)
     if outcome.route.external and external is not None:
         _call_external(outcome, external, doc, data, local, owner, db, scope, settings)
@@ -303,19 +311,6 @@ def _local_proposal(doc, local, owner) -> Proposal:
 EXTERNAL_FAILED = 'external reading failed'
 EXTERNAL_SKIPPED = 'external reading skipped: {code}'
 EXTERNAL_PAUSED = 'external reading paused'
-NUMBER_TOKEN = '(?<![0-9]){}(?![0-9])'
-
-
-def _local_has_number(local, number) -> bool:
-    """The local reading found this number in the document: as an identifier hit, or as a whole
-    number in its own text (never inside a longer number)."""
-    if any(hit.value == number for hit in local.identifiers):
-        return True
-    import re
-    pattern = re.compile(NUMBER_TOKEN.format(re.escape(number)))
-    return any(pattern.search(page.text or '') for page in local.pages)
-
-
 def _external_note(outcome, warning):
     outcome.analysis.setdefault('warnings', [])
     outcome.analysis['warnings'] = list(outcome.analysis['warnings']) + [warning]
@@ -373,16 +368,22 @@ def _call_external(outcome, external, doc, data, local, owner, db, scope, settin
     _merge_external(outcome, result, doc, local, owner, db, scope)
 
 
-def _merge_external(outcome, result, doc, local, owner, db, scope):
-    """The merge rules (docs/DOCUMENT_ANALYSIS.md, "Reading with Claude"):
+READER_NOTE = 'בקריאה הנוספת; לא נמצא בשרת'
+DISAGREEMENT_REASONS = {
+    'kind': 'הקריאה הנוספת זיהתה סוג מסמך אחר ({reader}) מזה שזוהה בשרת ({local}); צריך לבדוק.',
+    'year': 'הקריאה הנוספת מצאה שנת מס אחרת ({reader}) מזו שנמצאה בשרת ({local}); צריך לבדוק.',
+    'owner': 'הקריאה הנוספת מצאה ת״ז אחרת ({reader}) מזו שנמצאה בשרת ({local}); צריך לבדוק.',
+}
 
-    1. The local kind and year win; a kind found only by the model never files automatically.
-    2. A model-proposed owner files automatically only when the local reading found the same
-       number in the document and it is a known owner in scope; otherwise it blocks filing.
-    3. Completeness and readable pages always come from the local reading.
-    4. The model's ID numbers are stored as evidence that can only speak *against* a filing
-       (app/identity.py `identity_against`); they never add candidates or file anything.
-    5. Printed fields are kept as observations (never a target code).
+
+def _merge_external(outcome, result, doc, local, owner, db, scope):
+    """The merge rules (docs/DOCUMENT_ANALYSIS.md, "Reading with Claude").
+
+    Automatic filing is decided from the local reading alone (`outcome.filing`, untouched here).
+    The reader's reply can only (a) improve what staff see: the shown proposal, the suggestion and
+    its reasons (marked as coming from the additional reading), the printed fields and the notes;
+    and (b) block: a disagreement with a local kind, year or owner stops automatic filing, and its
+    ID numbers count as evidence against a filing (app/identity.py `identity_against`).
     """
     reading = result.reading
     outcome.analysis['external'] = {
@@ -391,50 +392,63 @@ def _merge_external(outcome, result, doc, local, owner, db, scope):
         'identifiers': [i.model_dump() for i in reading.identifiers],
         'pages_read': reading.pages_read, 'complete': reading.complete,
         'image_downscaled': result.image_downscaled}
-    warnings = []
-    kind = local.kind or reading.kind
-    if not local.kind and reading.kind:
-        # A kind only the model supplied never files automatically (it can be steered by the text).
+    warnings, from_reader = [], set()
+    for what, mine, theirs in (('kind', local.kind, reading.kind), ('year', local.year, reading.year),
+                               ('owner', owner, reading.owner_identifier)):
+        if mine and theirs and mine != theirs:
+            outcome.disagreements.append((what, mine, theirs))
+            warnings.append(f'external {what} disagrees with local analysis; local kept')
+        elif theirs and not mine:
+            from_reader.add(what)
+    if 'kind' in from_reader:
         outcome.kind_blocked = True
-    if local.kind and reading.kind and reading.kind != local.kind:
-        warnings.append('external kind disagrees with local analysis; local kept')
+    shown_owner = owner
+    if 'owner' in from_reader:
+        shown_owner = reading.owner_identifier
+        outcome.owner_basis = 'model'
+        outcome.owner_blocked = True
+    if reading.issuer and not local.issuer:
+        from_reader.add('issuer')
+    kind = local.kind or reading.kind
     year = local.year or reading.year
-    if local.year and reading.year and reading.year != local.year:
-        warnings.append('external year disagrees with local analysis; local kept')
-    final_owner = owner
-    if not owner and reading.owner_identifier:
-        final_owner = reading.owner_identifier
-        known = known_identifiers(db, scope.case_ids, [final_owner])
-        if known and _local_has_number(local, final_owner):
-            outcome.owner_basis = 'identifier_in_document'
-        else:
-            # A model-proposed owner that the local reading did not find blocks automatic filing.
-            outcome.owner_basis = 'model'
-            outcome.owner_blocked = True
-    elif owner and reading.owner_identifier and reading.owner_identifier != owner:
-        warnings.append('external owner disagrees with the identifier in the document; local kept')
     fields = [f for f in reading.fields if 1 <= f.page <= doc.pages and not f.target_code]
-    outcome.proposal = Proposal(kind=kind, year=year, owner_identifier=final_owner,
+    outcome.proposal = Proposal(kind=kind, year=year, owner_identifier=shown_owner,
                                 issuer=local.issuer or reading.issuer,
                                 pages_covered=sorted(p for p in local.readable_pages() if 1 <= p <= doc.pages),
                                 complete=_local_complete(doc, local), fields=fields, provider='claude',
                                 warnings=list(local.warnings[:10]) + reading.warnings[:5] + warnings)
     outcome.provider = 'claude'
-    outcome.facts.kind = kind
-    outcome.facts.year = year
-    if final_owner and final_owner not in outcome.facts.identifiers and not outcome.owner_blocked:
-        outcome.facts.identifiers.append(final_owner)
+    outcome.shown_facts = replace(outcome.facts, kind=kind, year=year, issuer=local.issuer or reading.issuer,
+                                  identifiers=list(outcome.facts.identifiers),
+                                  from_reader=frozenset(from_reader),
+                                  reader_owner=reading.owner_identifier if 'owner' in from_reader else None)
+
+
+def _disagreement_reasons(outcome) -> list[str]:
+    return [DISAGREEMENT_REASONS[what].format(local=_shown(what, mine), reader=_shown(what, theirs))
+            for what, mine, theirs in outcome.disagreements]
+
+
+def _shown(what, value):
+    return KINDS.get(value, value) if what == 'kind' else value
 
 
 def _apply(db, settings, doc, outcome: Outcome):
-    """Step 5: file automatically, or leave a suggestion. Sets status, explanation and its code."""
+    """Step 5: file automatically, or leave a suggestion. Sets status, explanation and its code.
+
+    Every filing decision below reads `outcome.filing` (the local reading alone) and the local
+    facts; the external reader's values only reach what staff see, or stop the filing."""
     proposal = outcome.proposal
+    filing = outcome.filing
+    facts = outcome.facts
+    shown = outcome.shown_facts or facts
     scope = scope_for(db, doc)
     doc.proposal = proposal.model_dump() if proposal else {}
     doc.analysis = {**outcome.analysis, 'route': outcome.route.as_dict(), 'owner_basis': outcome.owner_basis}
     doc.suggestion = {}
     kind = proposal.kind if proposal else None
-    restricted = is_restricted(doc, kind, settings)
+    restricted = is_restricted(doc, kind, settings) or (
+        filing is not proposal and is_restricted(doc, filing.kind if filing else None, settings))
     hint = hinted_requirement(db, doc)
     code = None
     filed = False
@@ -442,35 +456,51 @@ def _apply(db, settings, doc, outcome: Outcome):
         code = 'unrecognised'
     elif restricted:
         code = 'whatsapp_restricted'
+    elif outcome.disagreements:
+        code = 'model_disagrees'      # a person should look when the two readings disagree
     elif hint is not None:
-        filed, code = _file_into_hint(db, doc, proposal, outcome.facts, hint)
+        filed, code = _file_into_hint(db, doc, filing, facts, hint)
     elif not scope.automatic:
         code = 'sender_not_authorised'
-    elif outcome.owner_blocked:
-        code = 'model_owner'
-    elif outcome.kind_blocked:
-        code = 'model_kind'
-    elif outcome.owner_basis not in AUTO_OWNER_BASES:
-        code = None   # decided from the suggestion below (owner unknown / several / weak hint)
-    elif not proposal.year:
+    elif filing is None:
+        code = _model_owner_code(outcome) or ('model_kind' if outcome.kind_blocked else None)
+    elif outcome.filing_basis not in AUTO_OWNER_BASES:
+        code = _model_owner_code(outcome)   # None: decided from the suggestion (several, unknown...)
+    elif not filing.year:
         code = 'year_unknown'
-    elif _identity_conflict(db, doc, proposal):
+    elif _identity_conflict(db, doc, filing):
         code = 'identity_conflict'
     else:
-        filed, code = _file_automatically(db, doc, proposal, scope, outcome.facts)
+        filed, code = _file_automatically(db, doc, filing, scope, facts)
     if filed:
         doc.status = 'review'
         doc.assigned_by = doc.assigned_by or 'auto'
         doc.explanation = ''
         doc.explanation_code = ''
         if doc.assigned_by == 'auto':
-            doc.analysis = {**doc.analysis, 'filed_reasons': filed_reasons(outcome.facts, proposal)}
+            doc.analysis = {**doc.analysis, 'filed_reasons': filed_reasons(facts, filing)}
     else:
         doc.status = 'restricted' if restricted else 'needs_matching'
         sender_clients = resolve_sender(db, doc.sender).client_ids if doc.sender else []
-        doc.suggestion = build_suggestion(db, doc, outcome.facts, sender_clients)
-        explain(doc, code or _code_from_suggestion(doc.suggestion, outcome.facts))
+        suggestion = build_suggestion(db, doc, shown, sender_clients)
+        code = code or _code_from_suggestion(suggestion, shown)
+        if shown.reader_owner:
+            suggestion = prefer_reader_owner(db, doc, suggestion, shown)
+        if outcome.disagreements and suggestion:
+            suggestion['reasons'] = _disagreement_reasons(outcome) + list(suggestion.get('reasons') or [])
+        doc.suggestion = suggestion
+        explain(doc, code)
     doc.version += 1
+
+
+def _model_owner_code(outcome):
+    """`model_owner` when the reader proposed an owner the local reading did not find at all.
+    When the local reading found that number among several, the true reason is the local one
+    (for example `several_candidates`): the reader does not choose between them."""
+    shown = outcome.shown_facts
+    if not outcome.owner_blocked or (shown and shown.reader_owner in outcome.facts.identifiers):
+        return None
+    return 'model_owner'
 
 
 def filed_reasons(facts, proposal) -> list[str]:
