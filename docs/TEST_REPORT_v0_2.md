@@ -1,6 +1,6 @@
 # Test evidence — release 0.2.0
 
-29–30 November 2026, final commit `e8695bd` (the release plus five fix rounds and the UI rounds after three independent verifications, section 8; the rebuilt Claude reader, the go-live kit and the first CI runs, section 9; the fourth verification and its fixes, section 10). Scope: the independent application with synthetic clients and documents, in the `test` environment and in a `staging` rehearsal without containers. No office database, customer mailbox, WhatsApp number, SMS or SMTP service, Claude account, ClamAV daemon or Liram installation was connected. The 0.1.0 record is [TEST_REPORT.md](TEST_REPORT.md); it is kept unchanged as history.
+30 November 2026, final commit `323a4f6` (the release plus five fix rounds and the UI rounds after three independent verifications, section 8; the rebuilt Claude reader, the go-live kit and the first CI runs, section 9; the fourth verification and its fixes, section 10; the fifth verification and its fixes, section 11). Scope: the independent application with synthetic clients and documents, in the `test` environment and in a `staging` rehearsal without containers. No office database, customer mailbox, WhatsApp number, SMS or SMTP service, Claude account, ClamAV daemon or Liram installation was connected. The 0.1.0 record is [TEST_REPORT.md](TEST_REPORT.md); it is kept unchanged as history.
 
 Every claim below names the test, the rehearsal step or the report it comes from. "Not run" means not run.
 
@@ -52,8 +52,11 @@ npm ci && npm run typecheck && npm run build
 | PostgreSQL 17, CI run 46328935088 | `660588a` | 1049 passed, 3 skipped |
 | SQLite, documentation pass | `660588a` | 1045 passed, 7 skipped, 3 warnings, 211 s |
 | PostgreSQL 16.2, documentation pass | `660588a` | 1050 passed, 2 skipped, 4 warnings, 368 s |
-| **SQLite, final** | `e8695bd` | **1055 passed, 7 skipped**, 189 s (coordinator's run) |
-| **PostgreSQL 16.2 (pgserver), final** | `e8695bd` | **1060 passed, 2 skipped**, 404 s (coordinator's run) |
+| SQLite, coordinator's run | `e8695bd` | 1055 passed, 7 skipped, 189 s |
+| PostgreSQL 16.2 (pgserver), coordinator's run | `e8695bd` | 1060 passed, 2 skipped, 404 s |
+| CI runs 46334697593 (push) and 46334701523 (pull request) | `e8695bd` | all five jobs green |
+| **SQLite, final** | `323a4f6` | **1099 passed, 7 skipped**, 221 s (coordinator's run) |
+| **PostgreSQL 16.2 (pgserver), final** | `323a4f6` | **1104 passed, 2 skipped**, 452 s (coordinator's run) |
 | `npm run typecheck`, `npm run build`, by the documentation pass | `c8931b3` | passed; the rebuilt `dist/` was byte-identical to the committed one (`git status` clean) |
 
 The rows for `c8931b3` are the release as first integrated; the two bold rows are the state to rely on. The UI merge `c8931b3` changed only `frontend/`, `dist/`, `package*.json`, `scripts/build.mjs`, `tsconfig.json`, `.gitignore` and `docs/USER_GUIDE_HE.md`, so the backend results above apply to it.
@@ -64,7 +67,7 @@ The rows for `c8931b3` are the release as first integrated; the two bold rows ar
 
 **Baseline.** The 49 tests of 0.1.0 (`tests/test_system.py` 47, `tests/test_backup.py` 2) are unmodified: `git diff 3fb82a2 -- tests/test_system.py tests/test_backup.py` is empty, and `tests/test_auth_admin_tools.py::test_baseline_tests_are_untouched` checks it.
 
-### What the 1062 tests cover (at `e8695bd`)
+### What the 1106 tests cover (at `323a4f6`)
 
 | Area | Files (tests) | What they exercise |
 | --- | --- | --- |
@@ -81,7 +84,7 @@ The rows for `c8931b3` are the release as first integrated; the two bold rows ar
 | End to end | `test_e2e_upload.py` (24), `test_e2e_channels.py` (7), `test_e2e_gate.py` (11), `test_e2e_staging.py` (3) | Section 3 below |
 | Security fixes | `test_integration_security.py` (16) | Section 6 below |
 | Fix rounds | `test_integration_fixround.py` (16), `test_integration_round2.py` (47), `test_integration_round3.py` (8), `test_integration_round4.py` (24), `test_integration_round5.py` (10) | Section 8 below |
-| Go-live preparation | `test_claude_reader.py` (74), `test_analysis_isolation.py` (24), `test_make_env.py` (16), `test_worker_health.py` (7) | Section 9 below |
+| Go-live preparation | `test_claude_reader.py` (118), `test_analysis_isolation.py` (24), `test_make_env.py` (16), `test_worker_health.py` (7) | Section 9 below |
 
 ## 3. What the end-to-end tests prove, against spec §13
 
@@ -162,8 +165,9 @@ Later fixed: unexpected errors no longer reach the user or the log as a bare 500
 - **Real WhatsApp.** No Meta app, number or token: not the real handshake, signature behind a proxy, Graph lookup, media host, the 7-day media window, or volume.
 - **ClamAV.** Only a fake clamd and monkeypatched scans; the CI stack ran without the `clamav` profile.
 - **Real documents.** The analyzer's 24/24 on `fixtures/he/` proves code paths on invented, clean layouts. It says nothing about real payroll printouts, bank statements, phone photos or ID cards ([DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md) lists the likely failures).
-- **Not seen by the independent verifier:** fix round 5 and the last UI touches. The rebuilt Claude reader and the go-live kit were read and exercised by the fourth pass against a mock of the API (section 10); the fixes made after it (`eb4a1b1`, `3fb501f`, `54fcfa4`) rest on the builders' tests.
-- **CI on the final commit.** The last CI run is 46328935088 on `660588a`; the commits after it (`54fcfa4`, `3fb501f`, `eb4a1b1`, up to `e8695bd`) have not been run in CI at the time of writing.
+- **Not confirmed by an independent verifier:** fix round 5 and the last UI touches (`4dd2e0f`, `2918aff`); the bootstrap's three checks (`3fb501f`) and the shared readiness limit (`54fcfa4`), which rest on the builders' tests and on CI runs 46334697593 and 46334701523 (the stack job runs `deploy/bootstrap.sh`), not on a verifier; The fifth pass's fixes (`cad654f`) were re-checked independently (section 11). The rebuilt reader and the go-live kit were covered by the fourth pass against a mock of the API (section 10), and the reader merge rule of `eb4a1b1` by the fifth (section 11).
+- **CI on the final commit.** CI is green on `e8695bd` (runs 46334697593 and 46334701523; the first green run with the container stack was 46328935088 on `660588a`). The fix after the fifth pass (`cad654f`, merged as `323a4f6`) had not been run in CI at the time of writing; the workflow runs on every push.
+- **What the re-check of the fifth pass could not reach:** a client named by an authorised email sender (the demo contacts have phone numbers only), S4, a rendered browser check, a real API call.
 - **People and devices.** No test with the four employees or with clients on their own phones; no accessibility audit; no real authenticator app.
 - **Load and time.** No sustained load, long-running worker, large mailbox or provider rate limits.
 - **Accounting.** No posting, tax calculation, official report, submission or payment. The Liram part is a simulator.
@@ -255,6 +259,7 @@ The branch was pushed with the owner's approval; pull request #1 (`deploy-readin
 | 46323999082 | `d1a30c3` | First CI run. **Both image targets (`staging`, `test`) built**, the first build of the image anywhere; the frontend job passed. Two machine-dependent tests failed in both Python jobs: the isolated analysis memory-limit test and the byte comparison of the email samples. Fixed in `dfaa070` (one documented failure contract with stable reason codes for the isolated child, `tests/test_analysis_isolation.py`; the email samples compared by structure and decoded content) |
 | 46327235861 | `3dda5f7` | First real container run. The stack job failed inside `deploy/bootstrap.sh`: `docker compose up --wait` refused the worker because its health check was disabled. Fixed with a real worker health check, `python -m app.worker check` (healthy when the schema is at head and this host's heartbeat is recent, about 280 s with default settings; `tests/test_worker_health.py`), used by `compose.staging.yaml` |
 | 46328935088 | `660588a` | **All five jobs green.** Python on SQLite: 1045 passed, 7 skipped. Python on PostgreSQL 17: 1049 passed, 3 skipped. The stack job on GitHub's `ubuntu-24.04` runner: `scripts/make_env.py` wrote a mode-600 env file; `deploy/bootstrap.sh --skip-firewall --no-update` built the `staging` image and brought PostgreSQL 17.12, app, worker and Caddy (internal certificate for `tik.localhost`) up healthy; migrations reached head; an admin was created through the CLI; sign-in worked (`scripts/smoke_staging.py`); `provident-dana-2025.pdf` was filed automatically and `provident-dana-2025-scan.pdf` was read by OCR inside the container with isolation on; the test and documentation routes answered 404; a backup was taken, verified and restored into a fresh database; a second bootstrap run and a restart of app and worker left the stack healthy. Per the deployment report the job also checks the http→https redirect, security headers, both trial-restriction examples in the real Caddy, and that no generated secret or traceback appears in the logs |
+| 46334697593 (push), 46334701523 (pull request) | `e8695bd` | All five jobs green, including the stack job with the new bootstrap checks (`3fb501f`), the shared readiness limit (`54fcfa4`) and the reader merge rule (`eb4a1b1`) |
 
 Local runs of the documentation pass on `660588a` (Python 3.12, tesseract 5.3.4, pgserver PostgreSQL 16.2): SQLite **1045 passed, 7 skipped**, 3 warnings, 211 s; PostgreSQL **1050 passed, 2 skipped**, 4 warnings, 368 s. With the CI rows above, the suite has now passed on PostgreSQL 16.2 (locally) and 17 (CI).
 
@@ -278,4 +283,31 @@ The reader tests (`tests/test_claude_reader.py`, 65) cover the request shape, re
 | K3 | polish | The model id `claude-sonnet-5-5` was not confirmed against the API | Open; `check-reader` with the real key is the proof |
 
 Also added in `eb4a1b1`: `::test_a_disagreeing_reply_stops_a_filing_the_local_reading_would_make` (`model_disagrees`), `::test_an_agreeing_reply_does_not_change_a_local_filing`, and `tests/test_intake_pipeline.py::test_model_owner_present_in_local_text_still_does_not_file`. `54fcfa4` (readiness uses the worker check's limit): `tests/test_worker_health.py::test_readiness_uses_the_same_limit_as_the_worker_check`.
+
+## 11. Fifth independent verification (the merge rule, `e8695bd`) and its re-check (`323a4f6`)
+
+**Scope.** A narrow pass on the rule of `eb4a1b1`, that automatic filing is decided from the local reading alone. It used pass 4's harness: the real app in the test environment with every reader setting on, the real `ClaudeExtractor` on a mock of the Messages API, and the real local analyzer; no key, no real API call. It ran a differential test: 30 samples (the 24 in `fixtures/he/` plus 6 crafted files), two database setups, each sample processed with the reader off and then once per crafted reply (owners, years, kinds, issuers, ID lists, pages, printed fields and random combinations). It also re-ran R1–R4, other ways in (a line chosen at upload, the portal, `.eml`, a second line of one issuer), the disagreement path, pre-filled suggestions, and the go-live walkthrough with the reader off, with agreeing replies and with careless replies.
+
+**Result.** 1,808 runs; the reader accepted 1,406 replies and the merge ran on them (240 were held back by the gate, 162 rejected as invalid). **No document filed with the reader on that did not file with it off, and none filed to a different client, year or line.** 384 runs that filed with the reader off were held with it on, all with `model_disagrees`; each such document needed one click and no reason to file, then a normal approval. R1–R4 confirmed fixed. A spot-check of the local analyzer on 8 samples matched `expected.json`.
+
+| id | sev | Finding | Status |
+| --- | --- | --- | --- |
+| S1 | major | With the trial settings, an honest `kind: null` reply on a document the local reader could not classify crashed the merge: the flyer of walkthrough step 6 showed "העיבוד נכשל" instead of "not recognised" | Fixed in `cad654f`: a null kind on both sides keeps the local result (`unrecognised`), and any failure while merging restores the local outcome with a note (`analysis.external.outcome: merge_failed`). `tests/test_claude_reader.py::test_s1_the_flyer_with_an_honest_null_reply_is_unrecognised_as_with_the_reader_off`, `::test_a_failure_while_merging_keeps_the_local_outcome`, `::test_a_reply_never_leaves_a_document_worse_off_than_the_local_reading` |
+| S2 | minor | The reader's owner replaced a person's choice in the pre-filled suggestion (a line chosen at upload; the portal client's own case), with reasons about another client underneath | Fixed in `cad654f`: the reader's owner pre-fills only when no person chose another client and the local reading names no one else. `::test_s2a_the_reader_owner_never_replaces_the_line_staff_chose`, `::test_s2b_the_reader_owner_never_replaces_the_portal_clients_own_case`, `::test_s2_the_reader_owner_never_goes_against_other_local_id_numbers`, `::test_s2_a_pre_fill_carries_no_reason_about_another_client`, `::test_s2_the_reader_owner_pre_fills_when_no_person_is_named_and_nobody_chose` |
+| S3 | minor | A year only the reader found got a high-confidence pre-fill | Fixed in `cad654f`: any line-deciding value from the reader caps confidence at low. `::test_s3_a_line_deciding_value_from_the_reader_means_low_confidence` |
+| S4 | polish | After a staff filing of a pre-fill whose owner came only from the reader, the document shows "no ID found" although the reader reported one | Open ([NEXT_STEPS.md](NEXT_STEPS.md)); not re-checked |
+| S5 | polish, docs | Walkthrough step 5 said "does not guess"; with the reader on the suggestion can be pre-filled | Fixed in [GO_LIVE.md](GO_LIVE.md) (step 5) |
+| S6 | polish, docs | With a careless model, steps 1–3 are held with `model_disagrees`, so step 3's "line already taken" does not happen | Fixed in [GO_LIVE.md](GO_LIVE.md): a rehearsal with `arnona-noam-2025.pdf` before the client arrives, and step 3 now says to file step 2 first if it was held |
+
+**Could not verify:** printed-field replies (the harness's field objects carried an extra key and were rejected, so field handling and box codes in the merge were not exercised); unclassified documents in the differential run (it used `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=no`; with replies they were covered only in the walkthrough and portal runs, where S1 appeared); a rendered browser check (the frontend was read, not rendered; the client page only as HTTP 200); the identity check after a reader pre-fill on the unknown-person 106; email from an authorised contact address; any real API call.
+
+**Re-check on `323a4f6`.** The verifier re-ran the pass on the fix: S1, S2 (both variants) and S3 confirmed fixed, and the unknown-person case keeps its "new client" suggestion. 1,748 further differential runs with the trial settings (`TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes`, channels paper, email, portal): every reply accepted; four unclassified samples sent on every run (232 runs) with null-kind, all-null and every catalog-kind replies; printed-field replies (with and without box codes, on missing pages, up to 200 fields) and deliberately awkward replies (all null, empty strings, repeated IDs, a 5,000-character issuer, control characters). **No filing the local reading would not make, no different line, no `processing_failed`, no HTTP 500; a null kind always stayed `unrecognised`; no printed field filed or moved anything.** New, open, no code change:
+
+| id | sev | Finding | Status |
+| --- | --- | --- | --- |
+| S7 | minor | When the reader's owner is refused as a pre-fill (the unknown-person 106 with a reply naming Maya; a portal upload with a reply naming another client), the explanation still says `model_owner` ("the owner was proposed by the external reading") next to a suggestion that is not the reader's; without the reader it is `owner_unknown` / `weak_hint` | Open ([NEXT_STEPS.md](NEXT_STEPS.md)) |
+| S8 | minor, errs on the safe side | A reply that labels 20 or more numbers as personal IDs loses its own owner to the 20-number cap, and the truncated list then speaks against the owner: a filing the local reading would make is blocked (`identity_conflict`) | Open ([NEXT_STEPS.md](NEXT_STEPS.md)) |
+| S9 | polish, docs | With careless replies step 2 waits, so step 3's line is still free and the scan is offered it instead of "line taken"; step 4 shows the disagreement explanation but still suggests "new client" | Fixed in [GO_LIVE.md](GO_LIVE.md) (steps 3 and 4) |
+
+The re-check could not reach: a client named by an authorised email sender (the demo contacts have phone numbers only), S4, a rendered browser check, a real API call.
 

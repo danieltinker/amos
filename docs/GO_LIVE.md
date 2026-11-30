@@ -18,12 +18,18 @@ Total time: about 45 minutes before the client arrives, then the session itself.
 - [ ] **A DNS name pointing at it**: an `A` record such as `tik.example.co.il` → the server's
       address, created at least 15 minutes earlier. Check from your laptop:
       `nslookup tik.example.co.il` shows the server's address. (No domain? See the appendix.)
-- [ ] **The Anthropic API key**, in a password manager, not in a chat or an e-mail.
+- [ ] **An Anthropic API key created only for this trial** (in the Anthropic console, a new key with
+      a name such as "tik-trial"), kept in a password manager, not in a chat or an e-mail. A key of
+      its own can be revoked after the session without touching anything else. The owner pastes it
+      on the server himself (step 3 or 5); nobody else needs to see it.
 - [ ] **An e-mail address** for certificate notices.
 - [ ] On your laptop: the samples from `fixtures/he/` (download the repository from GitHub as a ZIP,
       branch `deploy-readiness`, or `git clone`).
-- [ ] The latest CI run of branch `deploy-readiness` is green, including the job
-      **"Staging stack end to end"**. If it is red, stop: the image may not build.
+- [ ] The CI run for the commit you are about to deploy (the latest commit of branch
+      `deploy-readiness`, under the repository's "Actions" tab) is green in all five jobs, including
+      **"Staging stack end to end"**. The workflow runs on every push. If it is red, or there is no
+      run for that commit yet, stop: the image may not build. (For reference: the first green run
+      with the container stack was 46328935088; run 46334697593 is green on `e8695bd`.)
 
 ## The checklist
 
@@ -133,6 +139,15 @@ Total time: about 45 minutes before the client arrives, then the session itself.
     tik exec app python -m app.manage seed-demo
     ```
 
+12. **Rehearsal, before the client arrives** (2 min). Sign in as a staff user, open
+    **הוספת מסמכים**, choose **נמסרו במשרד** and drop `fixtures/he/arnona-noam-2025.pdf` (it is not
+    used in the walkthrough). Within about a minute it should **file itself** to Noam's case: that
+    shows the server and Claude agree on a clean sample. If instead it waits in "מחכים לך" with
+    **"הקריאה הנוספת לא התאימה לקריאה בשרת"**, expect the same in steps 1 and 2 of the walkthrough:
+    each then needs one click to file, with no typing. "העיבוד נכשל" or a red card under
+    הגדרות וכלים → חיבורים means something is wrong: look at "During the session" below. The
+    verifier checked that steps 1 to 3 still behave as written after this file.
+
 ## Ten-minute walkthrough with the client
 
 On the office computer, signed in as a staff user. Use **הוספת מסמכים** (add documents), choose
@@ -146,12 +161,20 @@ On the office computer, signed in as a staff user. Use **הוספת מסמכים
 2. `provident-dana-2025.pdf`: Dana's provident statement, filed automatically.
 3. `provident-dana-2025-scan.pdf`: a scan with no text layer, read by OCR on the server. Its line is
    already taken by step 2, so it waits in "מחכים לך" and the suggestion says so (replace the
-   document on that line, or add a second line).
-4. `106-unknown-person-2025.pdf`: an ID that matches no client. The suggestion is "new client".
-5. `867-joint-maya-noam-2025.pdf`: two known IDs; the system asks which client, and does not guess.
-   Nothing is filed. With the Claude reader on, the suggestion may already be filled in with the
-   client the additional reading named; that is only a suggestion, and the clerk still chooses.
-6. `irrelevant-flyer.pdf`: not a tax document; mark it "לא רלוונטי" (it can be undone).
+   document on that line, or add a second line). This depends on step 2 having been filed. If step 2
+   waited (see below) and is still unfiled, the line is free, so the scan is offered that line
+   instead of saying it is taken. To see step 3 as described, file step 2 first with one click,
+   then drop the scan.
+4. `106-unknown-person-2025.pdf`: an ID that matches no client. The suggestion is "new client"; it
+   stays "new client" even when, with the reader on, the explanation above it mentions that the
+   additional reading did not match.
+5. `867-joint-maya-noam-2025.pdf`: two known IDs; the system does not file it and asks which client.
+   With the Claude reader on, the one-click suggestion may already be filled in with the client the
+   additional reading named, marked "נמצא בקריאה הנוספת ולא נמצא בשרת עצמו". That is only a
+   suggestion: the clerk still chooses.
+6. `irrelevant-flyer.pdf`: not a tax document, so the system does not recognise it (with the reader
+   on it may show reasons marked as coming from the additional reading); mark it "לא רלוונטי" (it
+   can be undone).
 7. Show the client page (לקוחות → מאיה לוי): what was received, what is still missing.
 8. Then **the office's own test files**, one at a time, and talk through what the system understood.
    For those, the office first creates the test client (לקוחות → new client) with the ID number
@@ -161,7 +184,11 @@ On the office computer, signed in as a staff user. Use **הוספת מסמכים
 server's own reading only; Claude's reading can add to what staff see, or stop a filing, but never
 file anything by itself. In practice:
 - a suggestion can carry a reason saying a value **"נמצא בקריאה הנוספת ולא נמצא בשרת עצמו"** (found
-  in the additional reading, not by the server itself): look at the document and decide;
+  in the additional reading, not by the server itself). Such a suggestion is always marked low
+  confidence, and Claude's client is put into it only when nobody chose another client (at upload,
+  through the portal, or as the sender) and the server's reading names no one else; otherwise the
+  suggestion stays as it would be without Claude, with one extra reason. Look at the document and
+  decide;
 - a document that steps 1 or 2 describe as filing itself can instead wait in **"מחכים לך"** with
   **"הקריאה הנוספת לא התאימה לקריאה בשרת"** when Claude read a different form, year or ID number
   than the server did. Open it: the two values are shown in the reasons. Compare them with the
@@ -234,12 +261,20 @@ document file itself when the server's own reading would have held it (the joint
 or an employer only Claude saw), that the connections page did not show a paused reader, and that
 the bootstrap's final check could fail on servers that cannot reach their own public address. All
 of those are fixed: filing is now decided by the server's own reading alone, the paused reader shows
-as "יש תקלה", and the bootstrap checks on the server itself.
+as "יש תקלה", and the bootstrap checks on the server itself. A fifth pass compared 1,808 runs of the
+same 30 samples with the reader off and on: no document filed with the reader on that did not file
+with it off, and none filed elsewhere. It found that an honest "I don't know what this is" reply
+made the flyer in step 6 show "העיבוד נכשל", and that Claude's client could override a person's
+choice in a pre-filled suggestion; both are fixed (a reply can no longer leave a document worse off
+than the server's own reading), and the verifier's re-check confirmed it in 1,748 more runs with
+these trial settings. Two small wording and safety-side issues it found are listed in
+[NEXT_STEPS.md](NEXT_STEPS.md).
 
 What still stands in the way of real documents ([NEXT_STEPS.md](NEXT_STEPS.md) §2):
 
-- software: an independent check of the changes no verifier has seen yet (the last fix round and UI
-  touches, and the fixes after the fourth pass), a CI run on the final commit, and one server-side
+- software: an independent check of the changes no verifier has confirmed yet (the last fix round
+  and UI touches, and the bootstrap and readiness changes), a green CI run on the commit you deploy, a
+  small note after filing (an ID that only Claude found shows as "no ID found"), and one server-side
   rule (a completion request on a document filed under an identity override is warned about in the
   screen but not yet blocked by the server);
 - owner decisions and tests: a real mailbox test, a Meta WhatsApp test number, outgoing mail for
