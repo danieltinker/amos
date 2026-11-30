@@ -57,8 +57,14 @@ Total time: about 45 minutes before the client arrives, then the session itself.
      nothing is sent until you change it;
    - whether to type the API key now: you can, it is not shown; or answer **no** and do step 5.
 
-   It ends with "Done" and the next steps. If it stops, the last lines say why; running it again is
-   safe. Then **log out and in again** so the `tik` shortcut exists. `tik ps` should list `db`,
+   It checks three things on the server itself (so it works even where a server cannot reach its own
+   public address): **a.** the app is ready, **b.** Caddy answers for the name, **c.** the HTTPS
+   certificate is valid. It ends with the next steps and "Done". If only **c** is missing it says
+   **NOT DONE YET**, shows Caddy's certificate log lines and what to check (the DNS record, then ports
+   80 and 443 in the provider's firewall); Caddy keeps retrying by itself. Any other stop names the
+   service at fault and shows its last lines; running the script again is safe.
+   **On your laptop**, open `https://tik.example.co.il`: the padlock in the address bar (no
+   certificate warning) is the proof that HTTPS works from outside. Then **log out and in again** so the `tik` shortcut exists. `tik ps` should list `db`,
    `app`, `worker` and `caddy` as running, with `db`, `app` and `worker` "(healthy)". If bootstrap
    stops, it names the service that is not healthy and shows its last health check and log lines.
 
@@ -94,7 +100,7 @@ Total time: about 45 minutes before the client arrives, then the session itself.
    missing (key, model, approval, channels); `FAIL` (exit 1) says what went wrong with the call. The system still works without Claude: documents are then read on the server
    only.
 
-7. **Sign in** (2 min): open `https://tik.example.co.il` in a browser, sign in as the administrator,
+7. **Sign in** (2 min): open `https://tik.example.co.il` in a browser (check the padlock), sign in as the administrator,
    and set up the authenticator app under "my account" if you want it.
 
 8. **Optional quick check from your laptop** (1 min), if Python 3 is installed there:
@@ -127,6 +133,8 @@ On the office computer, signed in as a staff user. Use **הוספת מסמכים
 1. `106-maya-2025-employer-a.pdf`: recognised as Maya's 2025 form 106 and **filed automatically** to
    her case. Open it: the reasons are shown ("למה?"), the status is "received", not "approved".
    Approve it after checking owner, year and pages.
+   With the Claude reader on, each document takes a few seconds longer to finish being read, and
+   "קוראים את המסמך…" for up to a minute on a scan is normal.
 2. `provident-dana-2025.pdf`: Dana's provident statement, filed automatically.
 3. `provident-dana-2025-scan.pdf`: a scan with no text layer, read by OCR on the server. Its line is
    already taken by step 2, so it waits in "מחכים לך" and the suggestion says so (replace the

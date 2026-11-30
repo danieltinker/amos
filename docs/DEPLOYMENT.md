@@ -151,7 +151,9 @@ remove the password line again after the first sign-in.)
 
 ### 3.6 Check it is ready
 
-From any computer:
+From any computer (on the server itself, some providers do not let a machine reach its own public
+address; there add `--resolve tik-staging.example.invalid:443:127.0.0.1` to each `curl`, which is
+what `deploy/bootstrap.sh` does):
 
 ```bash
 curl -fsS https://tik-staging.example.invalid/api/health
