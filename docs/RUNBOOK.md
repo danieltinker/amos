@@ -206,7 +206,7 @@ Mutating authenticated calls need the session's `X-CSRF-Token`. New v0.2 endpoin
 | Admin | `GET`/`POST /api/staff-users`, `PATCH /api/staff-users/{id}` |
 | `test` only | `POST /api/test/staff-login`, `/api/test/whatsapp`, `/api/test/process-jobs`, `GET /api/test/fixtures[/…]` (not registered in staging) |
 
-`/api/health` is liveness only. `/api/ready` is readiness: database, schema at head, storage write, free space at least `TIK_MIN_FREE_MB`, worker heartbeat under 120 s, queue depth; 503 when a check fails. It is public by decision.
+`/api/health` is liveness only. `/api/ready` is readiness: database, schema at head, storage write, free space at least `TIK_MIN_FREE_MB`, worker heartbeat within the shared limit (`app.worker.health_max_age`, about 280 s by default), queue depth; 503 when a check fails. It is public by decision.
 
 ## 7. Data and local recovery (test environment)
 
