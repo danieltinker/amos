@@ -22,7 +22,8 @@
 #   4. clones or fast-forwards the repository to --ref; it stops if the checkout has local changes;
 #   5. creates .env.staging with scripts/make_env.py if there is none (asks for the server name);
 #   6. backs up the running stack (only when one is running), then builds and starts it;
-#   7. waits until https://<TIK_DOMAIN>/api/ready answers, and prints the next steps.
+#   7. checks, on the loopback address, the app, the proxy and the certificate separately, and
+#      prints the next steps. Exit 3: everything runs but the public certificate is not there yet.
 #   It also creates /etc/tik/caddy (for the optional trial restriction) and /etc/profile.d/tik.sh
 #   (the `tik` shortcut).
 #
@@ -212,55 +213,91 @@ fi
 "${compose[@]}" ps
 
 # ------------------------------------------------------------------------------ 7. readiness
-say "Waiting for https://$domain/api/ready (the first certificate can take a minute or two)"
-# A *.localhost name (a local rehearsal or CI) gets Caddy's own local certificate, which no
-# browser or curl trusts by default; every real name gets a public certificate and is verified.
-curl_tls=()
-case "$domain" in
-    localhost|*.localhost) curl_tls=(--insecure) ;;
-esac
-# With a trial restriction in /etc/tik/caddy, Caddy answers 401/403 to this server itself; that
-# still proves the certificate and the proxy work.
-accepted='^200$'
-if compgen -G '/etc/tik/caddy/*.caddy' >/dev/null; then
-    accepted='^(200|401|403)$'
-fi
+# Three separate questions, all asked on this server's loopback address, so the answer does not
+# depend on whether the provider lets a server reach its own public address ("hairpin NAT"):
+#   a. is the app itself ready (database, schema, disk, worker)?
+#   b. does Caddy answer for the name (plain http, which works before any certificate exists)?
+#   c. does Caddy serve a valid certificate for the name (https, verified)?
+say "Checking the app, the proxy and the certificate for $domain"
+
+app_ready() {
+    "${compose[@]}" exec -T app python -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:8000/api/ready", timeout=10)' >/dev/null 2>&1
+}
 ready=0
-code=000
-for _ in $(seq 1 60); do
-    code="$(curl -s -o /dev/null -w '%{http_code}' "${curl_tls[@]}" --max-time 10 "https://$domain/api/ready" || true)"
-    if [[ "$code" =~ $accepted ]]; then
-        ready=1
-        break
-    fi
+for _ in $(seq 1 24); do
+    if app_ready; then ready=1; break; fi
     sleep 5
 done
-if [ "$ready" -eq 1 ]; then
-    echo "ready: https://$domain/api/ready answers $code"
-    "${compose[@]}" exec -T app python -c 'import urllib.request as u; u.urlopen("http://127.0.0.1:8000/api/ready", timeout=10)' \
-        || die "the app itself is not ready (database, migrations, disk or worker); see: tik logs app worker"
-else
-    warn "https://$domain/api/ready did not answer within 5 minutes."
-    echo "Inside the server the app says:"
-    "${compose[@]}" exec -T app python -c 'import json,urllib.request as u
+if [ "$ready" -ne 1 ]; then
+    echo "The app says:"
+    "${compose[@]}" exec -T app python -c 'import urllib.request as u
 try:
     print(u.urlopen("http://127.0.0.1:8000/api/ready", timeout=5).read().decode())
 except Exception as e:
     print("not ready:", getattr(e, "read", lambda: str(e).encode())().decode()[:500])' || true
-    echo "Caddy (certificate) log:"
-    "${compose[@]}" logs --tail 30 --no-color caddy || true
-    die "check that $domain points at this server and that ports 80 and 443 are open at your provider too."
+    explain_unhealthy
+    die "the app is not ready (the failing part is named above); see: tik logs app worker"
 fi
+echo "a. app ready (database, schema, disk, worker)"
+
+# --resolve sends the request to 127.0.0.1 while keeping $domain as the host and TLS name.
+local_to_caddy=(--resolve "$domain:80:127.0.0.1" --resolve "$domain:443:127.0.0.1")
+http_code="$(curl -s -o /dev/null -w '%{http_code}' "${local_to_caddy[@]}" --max-time 10 "http://$domain/" || true)"
+if [ "$http_code" = 000 ]; then
+    "${compose[@]}" logs --tail 30 --no-color caddy || true
+    die "Caddy does not answer on this server (port 80); its log lines are above."
+fi
+echo "b. Caddy answers for $domain (http $http_code)"
+
+# A *.localhost name (a local rehearsal or CI) gets Caddy's own local certificate, which nothing
+# trusts by default; every real name must present a valid public certificate.
+curl_tls=()
+case "$domain" in
+    localhost|*.localhost) curl_tls=(--insecure) ;;
+esac
+# With a trial restriction in /etc/tik/caddy, Caddy answers 401/403; that still proves the
+# certificate and the proxy.
+accepted='^(200|401|403)$'
+certificate=0
+code=000
+for _ in $(seq 1 36); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' "${local_to_caddy[@]}" "${curl_tls[@]}" --max-time 10 "https://$domain/api/ready" || true)"
+    if [[ "$code" =~ $accepted ]]; then certificate=1; break; fi
+    sleep 5
+done
 
 cat <<EOF
 
-Done. The stack runs at https://$domain
+The stack runs at https://$domain
 
 Next steps (docs/GO_LIVE.md). Log out and in again once, so the "tik" shortcut exists
 (it means: sudo docker compose --env-file $dir/.env.staging -f $dir/compose.staging.yaml).
   1. First admin:      tik exec app python -m app.manage create-admin --username YOUR.NAME --display-name "Your name"
   2. API key:          sudo nano $dir/.env.staging   (ANTHROPIC_API_KEY=...), then:  tik up -d
   3. Reader self-test: tik exec app python -m app.manage check-reader
-  4. Sign in:          https://$domain
+  4. Sign in:          open https://$domain on your laptop; the padlock in the address bar is the proof
   5. Nightly backups:  see docs/DEPLOYMENT.md section 9.1
 EOF
+
+if [ "$certificate" -eq 1 ]; then
+    echo
+    echo "c. certificate valid for $domain (https $code). Done."
+    exit 0
+fi
+
+cat >&2 <<EOF
+
+========================================================================================
+NOT DONE YET: the app and the proxy are fine, but Caddy has no valid certificate for
+$domain after 3 minutes. Nothing is wrong with Tik itself. Check, in this order:
+  1. DNS: on your laptop, "nslookup $domain" must show this server's public address.
+  2. Ports 80 and 443 must be open in the PROVIDER's firewall / security group (its control
+     panel), not only on this server: the certificate authority connects from the internet.
+  3. Then wait a minute and look again:  tik logs caddy --tail 50
+Caddy keeps retrying by itself; there is no need to run this script again. When the padlock
+shows in a browser on your laptop, you are done. Relevant Caddy log lines:
+========================================================================================
+EOF
+"${compose[@]}" logs --no-color --tail 200 caddy 2>/dev/null \
+    | grep -iE 'acme|certificate|challenge|tls|error|obtain' | tail -15 >&2 || true
+exit 3
