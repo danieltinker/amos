@@ -114,10 +114,10 @@ Total time: about 45 minutes before the client arrives, then the session itself.
    It must end with **PASS** (exit status 0). `NOT CONFIGURED` (exit 2) lists the settings still
    missing (key, model, approval, channels). `FAIL` (exit 1) says what went wrong; when the API
    refused the call it also prints a line **`API said: …`**. Copy that line and the `FAIL` line to
-   the developer: they contain no key and no document text. A 404 means the model name is wrong
-   (`TIK_CLAUDE_MODEL`). A timeout on the very first run is normal (the reply format is prepared on
-   the API's side): run it once more. The system still works without Claude: documents are then
-   read on the server only.
+   the developer: they carry no document text, and a key would be shown as `[key]` (glance at the
+   line before you send it). A 404 means the model name is wrong (`TIK_CLAUDE_MODEL`). A timeout on
+   the very first run can happen (the reply format is prepared on the API's side): run it once
+   more. The system still works without Claude: documents are then read on the server only.
 
 7. **Sign in** (2 min): open `https://tik.example.co.il` in a browser (check the padlock), sign in as the administrator,
    and set up the authenticator app under "my account" if you want it.
@@ -272,7 +272,9 @@ with it off, and none filed elsewhere. It found that an honest "I don't know wha
 made the flyer in step 6 show "העיבוד נכשל", and that Claude's client could override a person's
 choice in a pre-filled suggestion; both are fixed (a reply can no longer leave a document worse off
 than the server's own reading), and the verifier's re-check confirmed it in 1,748 more runs with
-these trial settings. Two small wording and safety-side issues it found are listed in
+these trial settings. A last check on the final code confirmed the remaining fix and that the
+self-test's error text stays on your terminal. The small issues still open from these passes (the
+wording of two notes on screen, and how the self-test's `API said:` line is cleaned) are listed in
 [NEXT_STEPS.md](NEXT_STEPS.md).
 
 What still stands in the way of real documents ([NEXT_STEPS.md](NEXT_STEPS.md) §2):
