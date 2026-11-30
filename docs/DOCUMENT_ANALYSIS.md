@@ -369,8 +369,19 @@ would make (`explanation_code: model_disagrees`, with the disagreement in the su
 and its ID numbers count only as evidence against a filing (`identity_conflict`; staff filing or
 approval then needs the recorded override; `app/identity.py`, `identity_against`). A kind only Claude
 found waits with `model_kind`; an owner only Claude named, which the local reading did not find at
-all, waits with `model_owner` (the suggestion is pre-filled with that client at low confidence); a
-year or issuer only Claude found decides nothing (the local reason stands, for example `year_unknown`).
+all, waits with `model_owner` (pre-filled only as below); a year or issuer only Claude found decides
+nothing (the local reason stands, for example `year_unknown`).
+
+**Never worse off:** nothing in a reply, and no failure while merging it, leaves a document worse
+off than the local reading alone (a null kind on both sides stays `unrecognised`). If merging
+raises, the local outcome is restored untouched, with the failure note and the exception type in
+the log.
+
+**Pre-fill:** Claude's owner pre-fills the suggestion (always `low`, as whenever an owner, kind or
+year came only from Claude) only if no person chose another client (a line or client chosen at
+upload, the portal client's case, an authorised sender's client) and the local reading found no
+person's number or this one among several. Otherwise the suggestion stays as it would be without
+Claude, plus one reason line saying the additional reading found another number.
 
 ### Failures
 

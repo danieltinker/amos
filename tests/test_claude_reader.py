@@ -781,3 +781,158 @@ def test_r4_a_paused_reader_is_a_warning_state_on_the_card(tmp_path):
     card = next(c for c in client.get('/api/connections').json() if c['id'] == 'analysis')
     assert card['state'] == 'error' and card['reader']['state'] == 'paused'
     assert card['detail'].startswith(PLAIN['analysis']['connected']) and 'מושהית' in card['detail']
+
+
+# ---------------------------------------------------------------- verification 5: never worse off
+
+TRIAL = dict(external_allow_unclassified=True)
+OTHER_NUMBER = 'הקריאה הנוספת מצאה במסמך ת״ז אחרת'
+
+
+def test_s1_the_flyer_with_an_honest_null_reply_is_unrecognised_as_with_the_reader_off(tmp_path):
+    api = Api(ok(reply(kind=None, tax_year=None, pages_read=[1], looks_complete=True)))
+    app = gated_app(tmp_path, api, **TRIAL)
+    client = staff_client(app)
+    doc_id = upload(client, 'irrelevant-flyer.pdf', 'paper')
+    process(client)
+    doc = detail(client, doc_id)
+    assert len(api.requests) == 1
+    assert doc['status'] == 'needs_matching' and doc['explanation_code'] == 'unrecognised'
+    assert doc['explanation'] == 'לא זיהינו את סוג המסמך. אפשר לשייך אותו ידנית.'
+    assert doc['analysis']['external']['outcome'] == 'ok' and doc['analysis']['external']['kind'] is None
+    assert client.post(f'/api/documents/{doc_id}/dismiss',
+                       json={'version': doc['version'], 'reason': 'לא רלוונטי'}).status_code == 200
+
+
+def outcome_of(tmp_path, name, answer=None, reader=True, monkeypatch=None, explode=False):
+    api = Api(ok(answer or reply()))
+    app = gated_app(tmp_path, api, **TRIAL) if reader else make_app(tmp_path)
+    if explode:
+        from app import pipeline
+
+        def broken(outcome, *args, **kwargs):
+            outcome.proposal, outcome.provider, outcome.kind_blocked = None, 'claude', True
+            outcome.facts.identifiers.clear()
+            raise RuntimeError('merge failed')
+        monkeypatch.setattr(pipeline, '_merge_external', broken)
+    client = staff_client(app)
+    doc_id = upload(client, name, 'paper')
+    process(client)
+    return detail(client, doc_id)
+
+
+LOCAL_CASES = {'known': ('106-maya-2025-employer-a.pdf', '106'), 'unknown': ('irrelevant-flyer.pdf', '106')}
+# With the reader off (pinned by test_reader_off_baselines; one database per test on PostgreSQL,
+# so the off and on runs cannot share a test).
+OFF = {'known': ('review', 'demo-maya-2025-106', ''), 'unknown': ('needs_matching', None, 'unrecognised')}
+UNKNOWN_PERSON_OFF = ['ת״ז 000000018 מופיעה במסמך ואינה ברשימת הלקוחות', 'זוהה כטופס 106',
+                      'שנת המס 2025 מופיעה במסמך']
+
+
+@pytest.mark.parametrize('local', sorted(LOCAL_CASES))
+def test_reader_off_baselines(tmp_path, local):
+    off = outcome_of(tmp_path, LOCAL_CASES[local][0], reader=False)
+    assert (off['status'], off['requirement_id'], off['explanation_code']) == OFF[local]
+
+
+def test_reader_off_baseline_for_the_unknown_person(tmp_path):
+    off = outcome_of(tmp_path, '106-unknown-person-2025.pdf', reader=False)
+    assert off['suggestion']['action'] == 'new_client' and off['suggestion']['owner_identifier'] == SAMPLE_ID
+    assert off['suggestion']['reasons'] == UNKNOWN_PERSON_OFF
+
+
+@pytest.mark.parametrize('local', sorted(LOCAL_CASES))
+@pytest.mark.parametrize('kind', [None, 'agree'])
+@pytest.mark.parametrize('year', [None, 2025])
+@pytest.mark.parametrize('owner', [None, MAYA])
+@pytest.mark.parametrize('issuer', [None, 'EMPLOYER-A'])
+def test_a_reply_never_leaves_a_document_worse_off_than_the_local_reading(tmp_path, local, kind, year, owner, issuer):
+    name, local_kind = LOCAL_CASES[local]
+    answer = reply(kind=local_kind if kind else None, tax_year=year, person_id_number=owner, issuer_name=issuer)
+    on = outcome_of(tmp_path, name, answer)
+    assert on['analysis']['external']['outcome'] == 'ok'
+    assert (on['status'], on['requirement_id']) == OFF[local][:2]
+    assert on['explanation_code'] != 'processing_failed'
+
+
+@pytest.mark.parametrize('local', sorted(LOCAL_CASES))
+def test_a_failure_while_merging_keeps_the_local_outcome(tmp_path, monkeypatch, local, caplog):
+    name, _ = LOCAL_CASES[local]
+    on = outcome_of(tmp_path, name, monkeypatch=monkeypatch, explode=True)
+    assert (on['status'], on['requirement_id'], on['explanation_code']) == OFF[local]
+    assert on['proposal'].get('provider') in (None, 'local')
+    assert on['analysis']['external']['outcome'] == 'merge_failed'
+    assert 'קריאה נוספת לא הצליחה כרגע; נשארה הקריאה מהשרת.' in on['notes']
+    assert 'RuntimeError' in caplog.text and 'merge failed' not in caplog.text
+
+
+def test_s2a_the_reader_owner_never_replaces_the_line_staff_chose(tmp_path):
+    api = Api(ok(reply(kind='provident', tax_year=2025, person_id_number=MAYA)))
+    app = gated_app(tmp_path, api, **TRIAL)
+    app.state.runtime.analyzer = local_only(kind='provident', year=2025)
+    client = staff_client(app)
+    doc_id = upload(client, 'provident-dana-2025.pdf', 'paper', requirement_id='demo-dana-2025-provident')
+    process(client)
+    doc = detail(client, doc_id)
+    assert doc['status'] == 'needs_matching'
+    suggestion = doc['suggestion']
+    assert (suggestion['client'] or {}).get('id') != 'demo-maya' and suggestion['owner_identifier'] != MAYA
+    assert any(OTHER_NUMBER in r for r in suggestion['reasons'])
+
+
+def test_s2b_the_reader_owner_never_replaces_the_portal_clients_own_case(tmp_path):
+    from test_e2e_gate import portal_upload
+    api = Api(ok(reply(kind='provident', tax_year=2025, person_id_number=NOAM)))
+    app = gated_app(tmp_path, api, **TRIAL)
+    app.state.runtime.analyzer = local_only(kind='provident', year=2025)
+    doc_id = portal_upload(app, 'demo-dana-2025', '050-0000003', 'provident-dana-2025.pdf')
+    client = staff_client(app)
+    process(client)
+    suggestion = detail(client, doc_id)['suggestion']
+    assert (suggestion['client'] or {}).get('id') != 'demo-noam' and suggestion['owner_identifier'] != NOAM
+    assert any(OTHER_NUMBER in r for r in suggestion['reasons'])
+
+
+def test_s2_the_reader_owner_never_goes_against_other_local_id_numbers(tmp_path):
+    on = outcome_of(tmp_path, '106-unknown-person-2025.pdf', reply(person_id_number=MAYA))
+    assert on['suggestion']['action'] == 'new_client' and on['suggestion']['owner_identifier'] == SAMPLE_ID
+    assert on['suggestion']['reasons'] == UNKNOWN_PERSON_OFF + [f'{OTHER_NUMBER} ({MAYA}); צריך לבדוק.']
+
+
+def test_s2_a_pre_fill_carries_no_reason_about_another_client(tmp_path):
+    """No person's number in the document, sender is Dana's contact: the reader names Maya.
+    The sender is a person's choice, so there is no pre-fill for Maya."""
+    from app.pipeline import ingest
+    api = Api(ok(reply(kind='provident', tax_year=2025, person_id_number=MAYA)))
+    app = gated_app(tmp_path, api, **TRIAL)
+    app.state.runtime.analyzer = local_only(kind='provident', year=2025)
+    with app.state.factory() as db:
+        doc, _ = ingest(db, app.state.settings, data=he_bytes('provident-dana-2025.pdf'), filename='p.pdf',
+                        source='email', key='test:s2', case_id=None, contact_id='demo-dana-contact', actor='test',
+                        channel='email', entry='connector')
+        doc_id = doc.id
+    client = staff_client(app)
+    process(client)
+    suggestion = detail(client, doc_id)['suggestion']
+    assert (suggestion['client'] or {}).get('id') != 'demo-maya'
+
+
+def test_s2_the_reader_owner_pre_fills_when_no_person_is_named_and_nobody_chose(tmp_path):
+    api = Api(ok(reply(kind='provident', tax_year=2025, person_id_number=MAYA)))
+    app = gated_app(tmp_path, api, **TRIAL)
+    app.state.runtime.analyzer = local_only(kind='provident', year=2025)
+    client = staff_client(app)
+    doc_id = upload(client, 'provident-dana-2025.pdf', 'paper')
+    process(client)
+    suggestion = detail(client, doc_id)['suggestion']
+    assert suggestion['client']['id'] == 'demo-maya' and suggestion['confidence'] == 'low'
+    assert suggestion['reasons'][0] == f'ת״ז {MAYA} נמצא בקריאה הנוספת ולא נמצא בשרת עצמו'
+    assert not any('השולח' in r or 'המשרד ציין' in r for r in suggestion['reasons'])
+
+
+def test_s3_a_line_deciding_value_from_the_reader_means_low_confidence(tmp_path):
+    doc = processed(tmp_path, reply(kind='106', tax_year=2025, person_id_number=MAYA),
+                    analyzer=local_only(kind='106', ids=[MAYA], issuer='EMPLOYER-A'))
+    assert doc['explanation_code'] == 'year_unknown'
+    assert doc['suggestion']['requirement_id'] == 'demo-maya-2025-106'
+    assert doc['suggestion']['confidence'] == 'low'

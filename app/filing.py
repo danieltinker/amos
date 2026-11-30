@@ -202,15 +202,45 @@ def line_owner_clients(db, identifiers, kind, year) -> dict[str, str]:
 READER_ONLY = 'נמצא בקריאה הנוספת ולא נמצא בשרת עצמו'
 
 
-def prefer_reader_owner(db, doc, suggestion, facts) -> dict:
+OTHER_NUMBER = 'הקריאה הנוספת מצאה במסמך ת״ז אחרת ({owner}); צריך לבדוק.'
+HINT_TEXT = {'sender': 'השולח רשום אצל הלקוח', 'line_owner': 'בתיק של הלקוח יש שורה מאותו סוג ושנה על שם מספר הזהות שבמסמך',
+             'name_in_text': 'שם הלקוח מופיע במסמך', 'staff_hint': 'המשרד ציין את הלקוח בהעלאה'}
+
+
+def _fact_reasons(facts):
+    """(kind reason, year reason), each marked when only the external reader found it."""
+    kind_reason = _kind_reason(facts.kind) if facts.kind else None
+    year_reason = f'שנת המס {facts.year} מופיעה במסמך' if facts.year else None
+    if kind_reason and 'kind' in facts.from_reader:
+        kind_reason = f'{kind_reason} ({READER_ONLY})'
+    if year_reason and 'year' in facts.from_reader:
+        year_reason = f'שנת המס {facts.year} ({READER_ONLY})'
+    return kind_reason, year_reason
+
+
+def prefer_reader_owner(db, doc, suggestion, facts, sender_client_ids=()) -> dict:
     """Pre-fill the one-click suggestion with the client whose ID number the external reader
-    proposed (low confidence, with a reason saying so). Candidates and hints stay as they were;
-    nothing is filed, and the identity check still applies when staff click."""
+    proposed (low confidence, with a reason saying so), only when it goes against nothing better:
+    no person chose another client (a line or client chosen at upload, the portal client's own
+    case, an authorised sender's client), and the local reading found either no person's number or
+    this number among several. Otherwise the suggestion stays as it is, with one reason line.
+    Nothing is filed, and the identity check still applies when staff click."""
+    from .identity import evidence
     owner = facts.reader_owner
     client = db.scalar(select(Client).where(Client.identifier == owner)) if owner else None
     if client is None or suggestion.get('identity_conflict'):
         return suggestion
-    reasons = [f'ת״ז {owner} {READER_ONLY}'] + [r for r in suggestion.get('reasons') or []]
+    chosen = {c for c in [arrival_client(db, doc), *sender_client_ids] if c}
+    people = evidence(db, doc.analysis, doc.proposal)
+    if (chosen and client.id not in chosen) or (people and owner not in people):
+        if suggestion:
+            suggestion = {**suggestion, 'reasons': list(suggestion.get('reasons') or [])
+                          + [OTHER_NUMBER.format(owner=owner)]}
+        return suggestion
+    # Only reasons about this client (or about the document itself) go under its pre-fill.
+    reasons = [f'ת״ז {owner} {READER_ONLY}'] + [r for r in _fact_reasons(facts) if r]
+    reasons += [HINT_TEXT[h['reason']] for h in suggestion.get('hints') or []
+                if h.get('client_id') == client.id and h.get('reason') in HINT_TEXT]
     placed = _place(db, client.id, facts, owner, reasons)
     out = _suggestion(placed, 'low', facts, owner, reasons, candidates=suggestion.get('candidates'),
                       hints=suggestion.get('hints'))
@@ -342,12 +372,7 @@ def build_suggestion(db, doc, facts: Facts, sender_client_ids=()) -> dict:
     for client_id, owner in line_owner_clients(db, facts.identifiers, facts.kind, facts.year).items():
         if client_id not in by_identifier:
             hints.setdefault(client_id, set()).add('line_owner')
-    kind_reason = _kind_reason(facts.kind) if facts.kind else None
-    year_reason = f'שנת המס {facts.year} מופיעה במסמך' if facts.year else None
-    if kind_reason and 'kind' in facts.from_reader:
-        kind_reason = f'{kind_reason} ({READER_ONLY})'
-    if year_reason and 'year' in facts.from_reader:
-        year_reason = f'שנת המס {facts.year} ({READER_ONLY})'
+    kind_reason, year_reason = _fact_reasons(facts)
     arrival = arrival_client(db, doc)
     named = sorted(by_identifier)
     hint_list = _hint_list(hints, exclude=named)
@@ -425,6 +450,8 @@ def _hint_reasons(why):
 
 
 def _suggestion(placed, confidence, facts, owner, reasons, candidates=None, hints=None):
+    if facts.from_reader & {'kind', 'year', 'owner'}:
+        confidence = 'low'      # a value that decides the line came only from the external reader
     out = {'action': placed['action'], 'confidence': confidence,
            'client_id': placed['client_id'], 'case_id': placed['case_id'],
            'requirement_id': placed['requirement_id'],

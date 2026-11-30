@@ -1,3 +1,4 @@
+import copy
 from dataclasses import dataclass, field, replace
 import hashlib
 import logging
@@ -365,10 +366,24 @@ def _call_external(outcome, external, doc, data, local, owner, db, scope, settin
         return
     outcome.external_called = True
     _record_external(db, settings, doc, external, outcome_code='ok', result=result)
-    _merge_external(outcome, result, doc, local, owner, db, scope)
+    # Never worse off than the local reading: if anything goes wrong while the reply is merged,
+    # the local outcome is put back untouched and the document carries the failure note.
+    before = copy.deepcopy({name: getattr(outcome, name) for name in MERGED_FIELDS})
+    try:
+        _merge_external(outcome, result, doc, local, owner, db, scope)
+    except Exception as exc:
+        for name, value in before.items():
+            setattr(outcome, name, value)
+        logger.warning('Merging the external reading of document %s failed (%s); local result kept',
+                       doc.id, type(exc).__name__)
+        outcome.analysis['external'] = {'called': True, 'ok': False, 'outcome': 'merge_failed',
+                                        'provider': 'claude', 'model': result.model,
+                                        'request_id': result.request_id}
+        _external_note(outcome, EXTERNAL_FAILED)
 
 
-READER_NOTE = 'בקריאה הנוספת; לא נמצא בשרת'
+MERGED_FIELDS = ('proposal', 'provider', 'owner_basis', 'owner_blocked', 'kind_blocked', 'facts',
+                 'shown_facts', 'disagreements', 'analysis')
 DISAGREEMENT_REASONS = {
     'kind': 'הקריאה הנוספת זיהתה סוג מסמך אחר ({reader}) מזה שזוהה בשרת ({local}); צריך לבדוק.',
     'year': 'הקריאה הנוספת מצאה שנת מס אחרת ({reader}) מזו שנמצאה בשרת ({local}); צריך לבדוק.',
@@ -412,16 +427,22 @@ def _merge_external(outcome, result, doc, local, owner, db, scope):
     kind = local.kind or reading.kind
     year = local.year or reading.year
     fields = [f for f in reading.fields if 1 <= f.page <= doc.pages and not f.target_code]
+    outcome.shown_facts = replace(outcome.facts, kind=kind, year=year, issuer=local.issuer or reading.issuer,
+                                  identifiers=list(outcome.facts.identifiers),
+                                  from_reader=frozenset(from_reader),
+                                  reader_owner=reading.owner_identifier if 'owner' in from_reader else None)
+    if kind is None:
+        # Neither reading knows what this is: the document stays exactly as the local reading left
+        # it (`unrecognised`); the reply is kept in analysis.external and as marked reasons only.
+        outcome.owner_basis = outcome.filing_basis
+        outcome.owner_blocked = False
+        return
     outcome.proposal = Proposal(kind=kind, year=year, owner_identifier=shown_owner,
                                 issuer=local.issuer or reading.issuer,
                                 pages_covered=sorted(p for p in local.readable_pages() if 1 <= p <= doc.pages),
                                 complete=_local_complete(doc, local), fields=fields, provider='claude',
                                 warnings=list(local.warnings[:10]) + reading.warnings[:5] + warnings)
     outcome.provider = 'claude'
-    outcome.shown_facts = replace(outcome.facts, kind=kind, year=year, issuer=local.issuer or reading.issuer,
-                                  identifiers=list(outcome.facts.identifiers),
-                                  from_reader=frozenset(from_reader),
-                                  reader_owner=reading.owner_identifier if 'owner' in from_reader else None)
 
 
 def _disagreement_reasons(outcome) -> list[str]:
@@ -482,15 +503,30 @@ def _apply(db, settings, doc, outcome: Outcome):
     else:
         doc.status = 'restricted' if restricted else 'needs_matching'
         sender_clients = resolve_sender(db, doc.sender).client_ids if doc.sender else []
-        suggestion = build_suggestion(db, doc, shown, sender_clients)
-        code = code or _code_from_suggestion(suggestion, shown)
-        if shown.reader_owner:
-            suggestion = prefer_reader_owner(db, doc, suggestion, shown)
-        if outcome.disagreements and suggestion:
-            suggestion['reasons'] = _disagreement_reasons(outcome) + list(suggestion.get('reasons') or [])
+        suggestion, code = _suggest(db, doc, outcome, shown, sender_clients, code)
         doc.suggestion = suggestion
         explain(doc, code)
     doc.version += 1
+
+
+def _suggest(db, doc, outcome, shown, sender_clients, code):
+    """The suggestion and the explanation code. With an external reading the suggestion may show
+    its values (marked); if building that fails, the suggestion from the local facts stands."""
+    local = build_suggestion(db, doc, outcome.facts, sender_clients)
+    if shown is outcome.facts:
+        return local, code or _code_from_suggestion(local, outcome.facts)
+    try:
+        suggestion = build_suggestion(db, doc, shown, sender_clients)
+        code = code or _code_from_suggestion(suggestion, shown)
+        if shown.reader_owner:
+            suggestion = prefer_reader_owner(db, doc, suggestion, shown, sender_clients)
+        if outcome.disagreements and suggestion:
+            suggestion['reasons'] = _disagreement_reasons(outcome) + list(suggestion.get('reasons') or [])
+        return suggestion, code
+    except Exception as exc:
+        logger.warning('Suggestion from the external reading failed for document %s (%s); local kept',
+                       doc.id, type(exc).__name__)
+        return local, code or _code_from_suggestion(local, outcome.facts)
 
 
 def _model_owner_code(outcome):
