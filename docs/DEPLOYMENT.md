@@ -112,7 +112,7 @@ alias tik='docker compose --env-file /srv/tik/.env.staging -f /srv/tik/compose.s
 cd /srv/tik
 tik build            # builds the image: a few minutes the first time
 tik up -d            # starts database, app, worker and Caddy in the background
-tik ps               # all four should be "running"; app becomes "healthy" within a minute
+tik ps               # all four "running"; db, app and worker "healthy" within a minute or two
 ```
 
 What happens on start:
@@ -121,7 +121,11 @@ What happens on start:
 2. `app` waits for the database, runs `python -m app.manage migrate` (creates or updates the tables),
    then starts serving. It does **not** do background work (`TIK_WORKERS=0`).
 3. `worker` starts once the app is healthy, and does the background work: reading documents,
-   polling the mailbox, downloading WhatsApp media.
+   polling the mailbox, downloading WhatsApp media. Its health check (`python -m app.worker check`)
+   is healthy only while its own heartbeat is recent and the schema is at head; a worker that runs
+   but is stuck turns "unhealthy" in `tik ps` (Docker does not restart it by itself: look at
+   `tik logs worker`, then `tik restart worker`). The health checks use `start_interval`, which
+   needs Docker Engine 25 or newer (bootstrap installs a current one).
 4. `caddy` requests the HTTPS certificate for `TIK_DOMAIN` and starts forwarding to the app.
 
 If something is not running, look at its log, for example `tik logs app --tail 100` (section 11).

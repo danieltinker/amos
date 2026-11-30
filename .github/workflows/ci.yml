@@ -183,6 +183,15 @@ jobs:
             --cafile "$RUNNER_TEMP/caddy-root.crt" --username ci.admin --password-stdin --wait 240 \
             --upload fixtures/he/provident-dana-2025.pdf:filed \
             --upload fixtures/he/provident-dana-2025-scan.pdf:ocr
+      - name: Worker health check and reader self-test run inside the image
+        run: |
+          docker compose exec -T worker python -m app.worker check
+          # No API key on CI: the self-test must say NOT CONFIGURED (exit 2), not crash.
+          set +e
+          docker compose exec -T app python -m app.manage check-reader
+          code=$?
+          set -e
+          test "$code" = 2 || { echo "check-reader exited $code, expected 2 (not configured)" >&2; exit 1; }
       - name: The app itself (not only Caddy) answers 404 for test and docs routes
         run: docker compose exec -T app python - --base-url http://127.0.0.1:8000 --wait 30 < scripts/smoke_staging.py
       - name: Caddy redirects to https and sends the security headers

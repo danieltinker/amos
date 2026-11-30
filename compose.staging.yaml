@@ -68,6 +68,15 @@ services:
   app:
     <<: *tik-app
     command: ["web"]
+    # Same check as the image's HEALTHCHECK, polled every 5 s while starting so `--wait` returns
+    # soon after the app is up.
+    healthcheck:
+      test: ["CMD", "python", "/app/deploy/healthcheck.py"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 5s
     environment:
       <<: *tik-env
       # The separate worker container does the background work.
@@ -82,10 +91,18 @@ services:
   worker:
     <<: *tik-app
     command: ["worker"]
-    # The image's HTTP health check does not apply: the worker serves no HTTP. Its heartbeat is
-    # reported by GET /api/ready on the app.
+    # The worker serves no HTTP, so it gets its own check instead of the image's: healthy only when
+    # the schema is at head and THIS container's heartbeat is recent: younger than the longest
+    # legitimate single document (OCR budget + TIK_CLAUDE_TIMEOUT_SECONDS + a margin, about 280 s by
+    # default). A worker that runs but is stuck stops beating and turns unhealthy (`tik ps` shows
+    # it). `--wait` relies on it.
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-m", "app.worker", "check"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 120s
+      start_interval: 5s
     depends_on:
       # The app container applies migrations before it becomes healthy.
       app:

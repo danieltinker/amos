@@ -148,6 +148,29 @@ echo "code at $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
 compose=(docker compose --env-file "$dir/.env.staging" -f "$dir/compose.staging.yaml")
 
+# Name every service that is not running or not healthy, with its last health-check output and
+# its last log lines, instead of a general "something failed".
+explain_unhealthy() {
+    local service state health container
+    printf '\n%-8s %-10s %s\n' SERVICE STATE HEALTH
+    "${compose[@]}" ps -a --format '{{.Service}} {{.State}} {{.Health}}' | while read -r service state health; do
+        printf '%-8s %-10s %s\n' "$service" "$state" "${health:--}"
+    done
+    "${compose[@]}" ps -a --format '{{.Service}} {{.State}} {{.Health}}' | while read -r service state health; do
+        if [ "$state" = running ] && { [ -z "$health" ] || [ "$health" = healthy ]; }; then
+            continue
+        fi
+        printf '\n---- %s is %s%s ----\n' "$service" "$state" "${health:+ ($health)}"
+        container="$("${compose[@]}" ps -a -q "$service" | head -1)"
+        if [ -n "$container" ]; then
+            echo "last health checks:"
+            docker inspect --format '{{if .State.Health}}{{range .State.Health.Log}}  exit {{.ExitCode}}: {{.Output}}{{end}}{{else}}  (no health check){{end}}' "$container" | tail -5
+        fi
+        echo "last log lines:"
+        "${compose[@]}" logs --no-color --tail 40 "$service" || true
+    done
+}
+
 # Server-local Caddy additions (the trial access restriction) live outside the checkout.
 install -d -m 0755 /etc/tik/caddy
 # A `tik` shortcut for every login shell: `tik ps`, `tik logs app`, `tik exec app ...`.
@@ -182,11 +205,10 @@ if [ -n "$("${compose[@]}" ps -q app 2>/dev/null)" ]; then
     deploy/backup-staging.sh "$backups"
 fi
 say "Building and starting the stack (the first build takes several minutes)"
-"${compose[@]}" up -d --build --wait --wait-timeout 600 || {
-    "${compose[@]}" ps -a
-    "${compose[@]}" logs --tail 80 --no-color
-    die "the stack did not become healthy; the log lines above say why (docs/DEPLOYMENT.md section 11)."
-}
+if ! "${compose[@]}" up -d --build --wait --wait-timeout 600; then
+    explain_unhealthy
+    die "the stack did not become healthy: see the service(s) named above (docs/DEPLOYMENT.md section 11)."
+fi
 "${compose[@]}" ps
 
 # ------------------------------------------------------------------------------ 7. readiness

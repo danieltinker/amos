@@ -58,8 +58,9 @@ Total time: about 45 minutes before the client arrives, then the session itself.
    - whether to type the API key now: you can, it is not shown; or answer **no** and do step 5.
 
    It ends with "Done" and the next steps. If it stops, the last lines say why; running it again is
-   safe. Then **log out and in again** so the `tik` shortcut exists (`tik ps` should list `db`,
-   `app`, `worker`, `caddy`).
+   safe. Then **log out and in again** so the `tik` shortcut exists. `tik ps` should list `db`,
+   `app`, `worker` and `caddy` as running, with `db`, `app` and `worker` "(healthy)". If bootstrap
+   stops, it names the service that is not healthy and shows its last health check and log lines.
 
 4. **Create the first administrator** (1 min)
 
@@ -89,8 +90,8 @@ Total time: about 45 minutes before the client arrives, then the session itself.
    tik exec app python -m app.manage check-reader
    ```
 
-   It must end with **PASS** (exit status 0). If it fails, the message says what is missing (key,
-   model, approval). The system still works without Claude: documents are then read on the server
+   It must end with **PASS** (exit status 0). `NOT CONFIGURED` (exit 2) lists the settings still
+   missing (key, model, approval, channels); `FAIL` (exit 1) says what went wrong with the call. The system still works without Claude: documents are then read on the server
    only.
 
 7. **Sign in** (2 min): open `https://tik.example.co.il` in a browser, sign in as the administrator,
