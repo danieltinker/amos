@@ -52,8 +52,8 @@ npm ci && npm run typecheck && npm run build
 | PostgreSQL 17, CI run 46328935088 | `660588a` | 1049 passed, 3 skipped |
 | SQLite, documentation pass | `660588a` | 1045 passed, 7 skipped, 3 warnings, 211 s |
 | PostgreSQL 16.2, documentation pass | `660588a` | 1050 passed, 2 skipped, 4 warnings, 368 s |
-| **SQLite, final** | `e8695bd` | **FINAL_SQ** |
-| **PostgreSQL 16.2 (pgserver), final** | `e8695bd` | **FINAL_PG** |
+| **SQLite, final** | `e8695bd` | **1055 passed, 7 skipped**, 189 s (coordinator's run) |
+| **PostgreSQL 16.2 (pgserver), final** | `e8695bd` | **1060 passed, 2 skipped**, 404 s (coordinator's run) |
 | `npm run typecheck`, `npm run build`, by the documentation pass | `c8931b3` | passed; the rebuilt `dist/` was byte-identical to the committed one (`git status` clean) |
 
 The rows for `c8931b3` are the release as first integrated; the two bold rows are the state to rely on. The UI merge `c8931b3` changed only `frontend/`, `dist/`, `package*.json`, `scripts/build.mjs`, `tsconfig.json`, `.gitignore` and `docs/USER_GUIDE_HE.md`, so the backend results above apply to it.
@@ -64,7 +64,7 @@ The rows for `c8931b3` are the release as first integrated; the two bold rows ar
 
 **Baseline.** The 49 tests of 0.1.0 (`tests/test_system.py` 47, `tests/test_backup.py` 2) are unmodified: `git diff 3fb82a2 -- tests/test_system.py tests/test_backup.py` is empty, and `tests/test_auth_admin_tools.py::test_baseline_tests_are_untouched` checks it.
 
-### What the 1052 tests cover (at `660588a`)
+### What the 1062 tests cover (at `e8695bd`)
 
 | Area | Files (tests) | What they exercise |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ The rows for `c8931b3` are the release as first integrated; the two bold rows ar
 | End to end | `test_e2e_upload.py` (24), `test_e2e_channels.py` (7), `test_e2e_gate.py` (11), `test_e2e_staging.py` (3) | Section 3 below |
 | Security fixes | `test_integration_security.py` (16) | Section 6 below |
 | Fix rounds | `test_integration_fixround.py` (16), `test_integration_round2.py` (47), `test_integration_round3.py` (8), `test_integration_round4.py` (24), `test_integration_round5.py` (10) | Section 8 below |
-| Go-live preparation | `test_claude_reader.py` (65), `test_analysis_isolation.py` (24), `test_make_env.py` (16), `test_worker_health.py` (6) | Section 9 below |
+| Go-live preparation | `test_claude_reader.py` (74), `test_analysis_isolation.py` (24), `test_make_env.py` (16), `test_worker_health.py` (7) | Section 9 below |
 
 ## 3. What the end-to-end tests prove, against spec §13
 
