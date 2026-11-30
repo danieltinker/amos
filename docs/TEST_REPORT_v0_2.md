@@ -1,6 +1,6 @@
 # Test evidence — release 0.2.0
 
-29–30 November 2026, final commit `660588a` (the release plus five fix rounds and the UI rounds after three independent verifications, section 8; then the rebuilt Claude reader, the go-live kit and the first CI runs, section 9). Scope: the independent application with synthetic clients and documents, in the `test` environment and in a `staging` rehearsal without containers. No office database, customer mailbox, WhatsApp number, SMS or SMTP service, Claude account, ClamAV daemon or Liram installation was connected. The 0.1.0 record is [TEST_REPORT.md](TEST_REPORT.md); it is kept unchanged as history.
+29–30 November 2026, final commit `e8695bd` (the release plus five fix rounds and the UI rounds after three independent verifications, section 8; the rebuilt Claude reader, the go-live kit and the first CI runs, section 9; the fourth verification and its fixes, section 10). Scope: the independent application with synthetic clients and documents, in the `test` environment and in a `staging` rehearsal without containers. No office database, customer mailbox, WhatsApp number, SMS or SMTP service, Claude account, ClamAV daemon or Liram installation was connected. The 0.1.0 record is [TEST_REPORT.md](TEST_REPORT.md); it is kept unchanged as history.
 
 Every claim below names the test, the rehearsal step or the report it comes from. "Not run" means not run.
 
@@ -50,8 +50,10 @@ npm ci && npm run typecheck && npm run build
 | PostgreSQL 16.2, documentation pass | `4dd2e0f` | 944 passed, 2 skipped, 4 warnings, 376 s |
 | SQLite, CI run 46328935088 | `660588a` | 1045 passed, 7 skipped |
 | PostgreSQL 17, CI run 46328935088 | `660588a` | 1049 passed, 3 skipped |
-| **SQLite, documentation pass, final** | `660588a` | **1045 passed, 7 skipped**, 3 warnings, 211 s |
-| **PostgreSQL 16.2, documentation pass, final** | `660588a` | **1050 passed, 2 skipped**, 4 warnings, 368 s |
+| SQLite, documentation pass | `660588a` | 1045 passed, 7 skipped, 3 warnings, 211 s |
+| PostgreSQL 16.2, documentation pass | `660588a` | 1050 passed, 2 skipped, 4 warnings, 368 s |
+| **SQLite, final** | `e8695bd` | **1055 passed, 7 skipped**, 189 s (coordinator's run) |
+| **PostgreSQL 16.2 (pgserver), final** | `e8695bd` | **1060 passed, 2 skipped**, 404 s (coordinator's run) |
 | `npm run typecheck`, `npm run build`, by the documentation pass | `c8931b3` | passed; the rebuilt `dist/` was byte-identical to the committed one (`git status` clean) |
 
 The rows for `c8931b3` are the release as first integrated; the two bold rows are the state to rely on. The UI merge `c8931b3` changed only `frontend/`, `dist/`, `package*.json`, `scripts/build.mjs`, `tsconfig.json`, `.gitignore` and `docs/USER_GUIDE_HE.md`, so the backend results above apply to it.
@@ -62,7 +64,7 @@ The rows for `c8931b3` are the release as first integrated; the two bold rows ar
 
 **Baseline.** The 49 tests of 0.1.0 (`tests/test_system.py` 47, `tests/test_backup.py` 2) are unmodified: `git diff 3fb82a2 -- tests/test_system.py tests/test_backup.py` is empty, and `tests/test_auth_admin_tools.py::test_baseline_tests_are_untouched` checks it.
 
-### What the 1052 tests cover (at `660588a`)
+### What the 1062 tests cover (at `e8695bd`)
 
 | Area | Files (tests) | What they exercise |
 | --- | --- | --- |
@@ -79,7 +81,7 @@ The rows for `c8931b3` are the release as first integrated; the two bold rows ar
 | End to end | `test_e2e_upload.py` (24), `test_e2e_channels.py` (7), `test_e2e_gate.py` (11), `test_e2e_staging.py` (3) | Section 3 below |
 | Security fixes | `test_integration_security.py` (16) | Section 6 below |
 | Fix rounds | `test_integration_fixround.py` (16), `test_integration_round2.py` (47), `test_integration_round3.py` (8), `test_integration_round4.py` (24), `test_integration_round5.py` (10) | Section 8 below |
-| Go-live preparation | `test_claude_reader.py` (65), `test_analysis_isolation.py` (24), `test_make_env.py` (16), `test_worker_health.py` (6) | Section 9 below |
+| Go-live preparation | `test_claude_reader.py` (74), `test_analysis_isolation.py` (24), `test_make_env.py` (16), `test_worker_health.py` (7) | Section 9 below |
 
 ## 3. What the end-to-end tests prove, against spec §13
 
@@ -160,7 +162,8 @@ Later fixed: unexpected errors no longer reach the user or the log as a bare 500
 - **Real WhatsApp.** No Meta app, number or token: not the real handshake, signature behind a proxy, Graph lookup, media host, the 7-day media window, or volume.
 - **ClamAV.** Only a fake clamd and monkeypatched scans; the CI stack ran without the `clamav` profile.
 - **Real documents.** The analyzer's 24/24 on `fixtures/he/` proves code paths on invented, clean layouts. It says nothing about real payroll printouts, bank statements, phone photos or ID cards ([DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md) lists the likely failures).
-- **Not seen by the independent verifier:** fix round 5, the last UI touches, the rebuilt Claude reader and the go-live kit (`make_env.py`, `bootstrap.sh`, `smoke_staging.py`, the worker health check, the CI stack job). They rest on the builders' tests, CI and the documentation pass's own runs.
+- **Not seen by the independent verifier:** fix round 5 and the last UI touches. The rebuilt Claude reader and the go-live kit were read and exercised by the fourth pass against a mock of the API (section 10); the fixes made after it (`eb4a1b1`, `3fb501f`, `54fcfa4`) rest on the builders' tests.
+- **CI on the final commit.** The last CI run is 46328935088 on `660588a`; the commits after it (`54fcfa4`, `3fb501f`, `eb4a1b1`, up to `e8695bd`) have not been run in CI at the time of writing.
 - **People and devices.** No test with the four employees or with clients on their own phones; no accessibility audit; no real authenticator app.
 - **Load and time.** No sustained load, long-running worker, large mailbox or provider rate limits.
 - **Accounting.** No posting, tax calculation, official report, submission or payment. The Liram part is a simulator.
@@ -256,4 +259,23 @@ The branch was pushed with the owner's approval; pull request #1 (`deploy-readin
 Local runs of the documentation pass on `660588a` (Python 3.12, tesseract 5.3.4, pgserver PostgreSQL 16.2): SQLite **1045 passed, 7 skipped**, 3 warnings, 211 s; PostgreSQL **1050 passed, 2 skipped**, 4 warnings, 368 s. With the CI rows above, the suite has now passed on PostgreSQL 16.2 (locally) and 17 (CI).
 
 The reader tests (`tests/test_claude_reader.py`, 65) cover the request shape, reply validation, guards, retries, the pause, usage records, the merge rules and `check-reader`, all over a mock transport. `tests/test_make_env.py` (16) covers the env generator, including that its output passes `Settings.prepare()` in staging. CI's stack job runs `check-reader` with no key and expects exit 2 (not configured).
+
+## 10. Fourth independent verification (reader and go-live kit, `660588a`)
+
+**What it covered.** The external reader through the real pipeline with every reader setting on, the real `ClaudeExtractor` wired to a mock of the Messages API (no key, nothing left the machine): the gate (what is kept back and what is sent), the request content (no client names, ID numbers, staff names, file names or addresses outside the file), hostile replies (extra keys, `target_code`, refusals, truncation, oversized lists, instructions inside strings), retries, the pause, logs and stored data free of the key and document text, and `check-reader`. The go-live kit by reading `docs/GO_LIVE.md` against `deploy/bootstrap.sh`, `scripts/make_env.py` and the compose and entrypoint files, and by running `make_env.py`. Not covered: a real API call, a public certificate on a real domain, `ufw` and Docker installation on a fresh server, an anonymous clone of the repository, the provider's firewall.
+
+**Verdict.** The reader is safe to switch on for a trial with test documents; the checklist can be followed as written. Two things to fix before the morning: with the trial settings a model reply could make a document file itself when the local reading alone would have held it (R1), and the bootstrap's readiness check of its own public name (K2).
+
+| id | sev | Finding | Status |
+| --- | --- | --- | --- |
+| R1 | major | The joint 867 (two known IDs) filed itself to the client the model named; without the model it waits for a choice | Fixed in `eb4a1b1`: automatic filing is decided from the local reading alone. `tests/test_claude_reader.py::test_r1_the_model_never_chooses_between_several_people_in_the_document` |
+| R2 | major | A year only the model supplied filed a 106 that has no printed year | Fixed in `eb4a1b1`. `::test_r2_a_year_only_the_model_found_never_files` |
+| R3 | major | An issuer only the model supplied chose the line | Fixed in `eb4a1b1`. `::test_r3_an_issuer_only_the_model_found_never_chooses_the_line` |
+| R4 | minor | The document-reading card said "connected" while the reader was paused | Fixed in `eb4a1b1`: the card shows `error` ("יש תקלה") during a pause. `::test_r4_a_paused_reader_is_a_warning_state_on_the_card` |
+| R5 | minor, trial only | With `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes` (the trial value) an unrecognised ID card would be sent | Disclosed and accepted for test documents; set `no` before real documents ([GO_LIVE.md](GO_LIVE.md)) |
+| K1 | minor | GO_LIVE's "what stands in the way" listed only F3 | Fixed in this documentation delta |
+| K2 | minor | The bootstrap checked `https://<domain>/api/ready` from the server itself, which fails without hairpin NAT | Fixed in `3fb501f`: three checks on the loopback address (app, proxy, certificate); a missing certificate ends with "NOT DONE YET" and exit 3 |
+| K3 | polish | The model id `claude-sonnet-5-5` was not confirmed against the API | Open; `check-reader` with the real key is the proof |
+
+Also added in `eb4a1b1`: `::test_a_disagreeing_reply_stops_a_filing_the_local_reading_would_make` (`model_disagrees`), `::test_an_agreeing_reply_does_not_change_a_local_filing`, and `tests/test_intake_pipeline.py::test_model_owner_present_in_local_text_still_does_not_file`. `54fcfa4` (readiness uses the worker check's limit): `tests/test_worker_health.py::test_readiness_uses_the_same_limit_as_the_worker_check`.
 

@@ -19,7 +19,7 @@ This repository is Amos, branded **תיק / Tik** in the Hebrew UI. It is a CRM 
 - Model and analyzer output is untrusted data. It cannot choose permissions, destination accounts, target tax codes, tools or financial actions.
 - Preserve originals, case/year/owner/issuer identity, source evidence, corrections, approvals and operation IDs. Receipt, approval, posting, report generation and filing are separate events. Automatic filing may set `received`, never `approved`.
 - A sender (phone, email address) is a hint about who is writing, not proof of whose document it is. Connectors never choose a case.
-- A document that names another person is never filed or approved under someone else without a recorded override reason (`identity_mismatch`, `identity_override`). A kind found only by an external reader never files automatically.
+- A document that names another person is never filed or approved under someone else without a recorded override reason (`identity_mismatch`, `identity_override`). Automatic filing is decided from the local reading alone: an external reader's reply can pre-fill what staff see or stop a filing (`model_disagrees` when it contradicts the local kind, year or owner; `model_kind` and `model_owner` when only it found the kind or the owner), never cause one.
 - Never invent accounting codes or imply fixture tests establish tax correctness. Professional rules and target mappings need accountant/vendor validation.
 - Use supported Liram bulk interfaces later; no direct writes to undocumented vendor tables. RPA is not the default.
 

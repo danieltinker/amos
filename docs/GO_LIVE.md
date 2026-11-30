@@ -46,9 +46,9 @@ Total time: about 45 minutes before the client arrives, then the session itself.
    sudo bash /srv/tik/deploy/bootstrap.sh --ref deploy-readiness
    ```
 
-   It installs Docker from Docker's repository, opens only SSH, 80 and 443 in the firewall, creates
-   `/srv/tik/.env.staging` with fresh random passwords, builds and starts the stack, and waits until
-   `https://<your name>/api/ready` answers. It asks you:
+   It installs Docker from Docker's repository (only if it is missing), opens only SSH, 80 and 443
+   in the firewall, creates `/srv/tik/.env.staging` with fresh random passwords, and builds and
+   starts the stack. It asks you:
    - the server name (`tik.example.co.il`) and the public address (press Enter for the suggestion);
    - the e-mail for certificate notices;
    - whether to turn on the Claude reader with the trial settings: answer **yes**;
@@ -57,16 +57,24 @@ Total time: about 45 minutes before the client arrives, then the session itself.
      nothing is sent until you change it;
    - whether to type the API key now: you can, it is not shown; or answer **no** and do step 5.
 
-   It checks three things on the server itself (so it works even where a server cannot reach its own
-   public address): **a.** the app is ready, **b.** Caddy answers for the name, **c.** the HTTPS
-   certificate is valid. It ends with the next steps and "Done". If only **c** is missing it says
-   **NOT DONE YET**, shows Caddy's certificate log lines and what to check (the DNS record, then ports
-   80 and 443 in the provider's firewall); Caddy keeps retrying by itself. Any other stop names the
-   service at fault and shows its last lines; running the script again is safe.
-   **On your laptop**, open `https://tik.example.co.il`: the padlock in the address bar (no
-   certificate warning) is the proof that HTTPS works from outside. Then **log out and in again** so the `tik` shortcut exists. `tik ps` should list `db`,
-   `app`, `worker` and `caddy` as running, with `db`, `app` and `worker` "(healthy)". If bootstrap
-   stops, it names the service that is not healthy and shows its last health check and log lines.
+   At the end it checks three things, on the server itself (so the answer does not depend on whether
+   the server can reach its own public address): **a.** the app is ready (database, schema, disk,
+   worker); **b.** Caddy answers for your name; **c.** Caddy has a valid HTTPS certificate for it.
+   Then it prints the next steps and one of three endings:
+   - **"Done"**: all three are fine.
+   - **"NOT DONE YET"** (exit status 3): the app and Caddy are fine, but the certificate has not
+     arrived yet. Nothing is wrong with Tik. Check the two things it lists (the DNS record points at
+     this server; ports 80 and 443 are open in the provider's own firewall), and **carry on with
+     steps 4 to 6** meanwhile: Caddy keeps asking for the certificate by itself, and there is no
+     need to run the script again. Before step 7, open `https://tik.example.co.il` on your laptop:
+     when the padlock shows with no certificate warning, HTTPS works.
+   - **"STOPPED"**: something else failed. It names the service that is not healthy and shows its
+     last health check and log lines. Fix what it says and run the script again; that is safe.
+
+   After "Done" or "NOT DONE YET", **log out and in again** so the `tik` shortcut exists. `tik ps`
+   should list `db`, `app`, `worker` and `caddy` as running, with `db`, `app` and `worker`
+   "(healthy)". With "Done", the padlock on your laptop is still the final proof that HTTPS works
+   from outside.
 
 4. **Create the first administrator** (1 min)
 
@@ -141,11 +149,23 @@ On the office computer, signed in as a staff user. Use **הוספת מסמכים
    document on that line, or add a second line).
 4. `106-unknown-person-2025.pdf`: an ID that matches no client. The suggestion is "new client".
 5. `867-joint-maya-noam-2025.pdf`: two known IDs; the system asks which client, and does not guess.
+   Nothing is filed. With the Claude reader on, the suggestion may already be filled in with the
+   client the additional reading named; that is only a suggestion, and the clerk still chooses.
 6. `irrelevant-flyer.pdf`: not a tax document; mark it "לא רלוונטי" (it can be undone).
 7. Show the client page (לקוחות → מאיה לוי): what was received, what is still missing.
 8. Then **the office's own test files**, one at a time, and talk through what the system understood.
    For those, the office first creates the test client (לקוחות → new client) with the ID number
    that appears in the file.
+
+**What the Claude reader changes on screen.** Whether a document files itself is decided by the
+server's own reading only; Claude's reading can add to what staff see, or stop a filing, but never
+file anything by itself. In practice:
+- a suggestion can carry a reason saying a value **"נמצא בקריאה הנוספת ולא נמצא בשרת עצמו"** (found
+  in the additional reading, not by the server itself): look at the document and decide;
+- a document that steps 1 or 2 describe as filing itself can instead wait in **"מחכים לך"** with
+  **"הקריאה הנוספת לא התאימה לקריאה בשרת"** when Claude read a different form, year or ID number
+  than the server did. Open it: the two values are shown in the reasons. Compare them with the
+  document, and file it with one click.
 
 With the Claude reader on, **every** document that arrives on an allowed channel (the ones listed in
 `TIK_EXTERNAL_CHANNELS`: in the trial settings, staff uploads marked "paper" or "email", and the
@@ -162,6 +182,13 @@ token counts.
 
 - **הגדרות וכלים → חיבורים** (connections): document reading, storage and the reader. Anything red
   says what to do.
+- **The document-reading card shows "יש תקלה"** while the Claude reader is paused. It pauses for 30
+  minutes after Anthropic rejects the key, refuses permission, or reports a billing problem (for
+  example no credit left). Meanwhile documents are still read on the server and nothing is lost;
+  they just get no additional reading. What to do: check the key line in `/srv/tik/.env.staging`
+  and the balance in the Anthropic console, then `tik up -d` if you changed the file, and run
+  `tik exec app python -m app.manage check-reader`. A **PASS** ends the pause at once; so does a
+  different key, or the 30 minutes running out.
 - On the server: `tik logs -f app worker` (Ctrl+C to stop watching). Errors show a type and a
   request id, never document text or passwords. `tik ps` should show all four running.
 - A document stuck on "קוראים את המסמך…" for more than two minutes: check `tik logs worker`.
@@ -200,17 +227,27 @@ It does **not** prove accuracy on real tax documents (the samples are invented),
 WhatsApp number (not connected today), the client portal (off without outgoing mail), or long-term
 operation (backups off the server, updates, monitoring).
 
-The independent verifier's verdict on this release was: **fit for a protected staging trial with
-test documents, not yet for real client documents.** What stands in the way
-([NEXT_STEPS.md](NEXT_STEPS.md) §2):
+The independent verifier's third pass judged this release **fit for a protected staging trial
+with test documents, not yet for real client documents.** Its fourth pass looked at the Claude
+reader and this checklist. It found that, with the trial settings, a reply from Claude could make a
+document file itself when the server's own reading would have held it (the joint 867 above, a year
+or an employer only Claude saw), that the connections page did not show a paused reader, and that
+the bootstrap's final check could fail on servers that cannot reach their own public address. All
+of those are fixed: filing is now decided by the server's own reading alone, the paused reader shows
+as "יש תקלה", and the bootstrap checks on the server itself.
 
-- software: an independent check of the last fix round and UI touches, and one server-side rule (a
-  completion request on a document filed under an identity override is not yet blocked by the server);
+What still stands in the way of real documents ([NEXT_STEPS.md](NEXT_STEPS.md) §2):
+
+- software: an independent check of the changes no verifier has seen yet (the last fix round and UI
+  touches, and the fixes after the fourth pass), a CI run on the final commit, and one server-side
+  rule (a completion request on a document filed under an identity override is warned about in the
+  screen but not yet blocked by the server);
 - owner decisions and tests: a real mailbox test, a Meta WhatsApp test number, outgoing mail for
-  codes if the portal is wanted, this server build with a real backup-and-restore drill, the
-  accountant's review on authorised real samples, the portal visibility policy, a trial with all
-  four staff on their own devices, the written privacy decision about the external reader, and the
-  rest of the checklist in [DEPLOYMENT.md](DEPLOYMENT.md) §13.
+  codes if the portal is wanted, this server build with a real backup-and-restore drill, the first
+  `check-reader` PASS with the real key, the accountant's review on authorised real samples, the
+  portal visibility policy, a trial with all four staff on their own devices, the written privacy
+  decision about the external reader for real documents, `TIK_EXTERNAL_ALLOW_UNCLASSIFIED` set back
+  to `no`, and the rest of the checklist in [DEPLOYMENT.md](DEPLOYMENT.md) §13.
 
 Until all of that is done and written down, staging holds test documents only.
 

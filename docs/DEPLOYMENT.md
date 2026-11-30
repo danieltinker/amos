@@ -52,6 +52,16 @@ For a first trial, [GO_LIVE.md](GO_LIVE.md) does sections 3.1 to 3.6 with one sc
 (`deploy/bootstrap.sh`: Docker from Docker's repository, firewall, code, settings, start, readiness).
 The steps below are what it does, for doing them by hand or understanding them.
 
+The script's last step checks three things on the server's own loopback address, so the answer does
+not depend on whether the provider lets a server reach its own public address: **a.** the app is
+ready (`/api/ready` inside the app container: database, schema, disk, worker); **b.** Caddy answers
+for the name over plain http; **c.** Caddy serves a valid certificate for the name (https,
+verified; for a `*.localhost` name, Caddy's own local certificate is accepted). Exit status: **0**
+when all three pass ("Done"); **3** when a and b pass but no valid certificate arrived within about
+3 minutes ("NOT DONE YET": check the DNS record and ports 80 and 443 in the provider's firewall;
+Caddy keeps retrying and the script need not be run again); **1** for any other failure
+("STOPPED", with the failing service's health checks and log lines).
+
 ### 3.1 Point the name at the server
 
 At your DNS provider, create an **A record** for `tik-staging.example.invalid` with the server's
@@ -516,15 +526,15 @@ internet access to most hosts. Be precise about what that means:
 | Item | Status |
 | --- | --- |
 | Full test suite on SQLite | **Verified** (`pytest`). |
-| Full test suite on a real PostgreSQL (one fresh database per test) | **Verified** with PostgreSQL **16.2** from the `pgserver` wheel (`TIK_TEST_POSTGRES=1`). Not run on 17, which the stack and CI use. |
-| `scripts/backup.py` backup + restore, hash checks, refusal to overwrite, tamper detection, streamed backup (`backup -`) | **Verified** against that PostgreSQL 16 with its `pg_dump`/`pg_restore` (`tests/test_backup_postgres.py`, `tests/test_integration_round2.py`). `deploy/backup-staging.sh` itself was not run (it needs the compose stack). |
+| Full test suite on a real PostgreSQL (one fresh database per test) | **Verified** with PostgreSQL **16.2** from the `pgserver` wheel (`TIK_TEST_POSTGRES=1`) locally, and with **PostgreSQL 17** in CI (job "Python tests (PostgreSQL 17)", run 46328935088 on `660588a`: 1049 passed, 3 skipped). |
+| `scripts/backup.py` backup + restore, hash checks, refusal to overwrite, tamper detection, streamed backup (`backup -`) | **Verified** against PostgreSQL 16 locally and 17 in CI (`tests/test_backup_postgres.py`, `tests/test_integration_round2.py`). `deploy/backup-staging.sh` and the restore drill of §9.2 ran inside the stack in CI run 46328935088 (backup verified, restored into a fresh database). |
 | `/api/ready` free-space check, per-address lockout, one HSTS value | **Verified** in the tests (`test_integration_round2.py`, `test_auth_login.py`). |
 | `app/malware.py` protocol handling (clean, infected, unreachable, size limit, timeout) | **Verified** against a fake clamd in the tests. **Not verified** against a real ClamAV. |
 | `compose.staging.yaml` and `compose.yaml` syntax and variable substitution | **Verified** with `docker compose config` and a throwaway env file. |
 | `deploy/*.sh` | **Verified** with `sh -n`/`bash -n` and `shellcheck` 0.11.0; the entrypoint's refusal of an unset `TIK_ENV` was run. `deploy/backup-staging.sh` and `deploy/bootstrap.sh` (except Docker install and firewall) run in CI job `staging-stack`. |
-| Building the image, starting the whole stack (PostgreSQL 17, app, worker, Caddy) | **Not executed on the build machine** (no Docker daemon). From the go-live preparation on, the CI job `staging-stack` builds the staging image and runs `deploy/bootstrap.sh`, the smoke test, the backup, the restore drill and the trial restrictions on a GitHub runner on every push. Read that job's result before trusting this row: until it has passed once, the image has never been built. |
+| Building the image, starting the whole stack (PostgreSQL 17, app, worker, Caddy) | **Verified in CI.** The image first built in run 46323999082 (`d1a30c3`). Run 46328935088 (`660588a`) passed all five jobs: on GitHub's `ubuntu-24.04` runner the job "Staging stack end to end (Docker Compose)" built the `staging` image, ran `deploy/bootstrap.sh --skip-firewall --no-update`, and brought PostgreSQL 17.12, app, worker and Caddy up healthy; the smoke test, an automatic filing, OCR of a scan inside the container, the 404 checks, the backup, the restore drill, the trial restrictions, a second bootstrap run and a restart all passed. The workflow runs on every push and pull request; read the run for the commit you deploy. Not run on the build machine (no Docker daemon). |
 | Caddy configuration, headers, redirect, the trial restriction examples | **CI job `staging-stack`** (Caddy's own local certificate for `tik.localhost`). **A public Let's Encrypt certificate is only proven on the real server**, the first time it starts with a real name. Log filtering is not checked by CI. |
-| Migrations (`app.manage migrate`), `create-admin`, `list-users`, `app.worker`, `/api/ready`, `TIK_ENV=staging` behaviour, `scripts/backup.py` round trip | **Executed after integration, outside containers**: the staging rehearsal ran these commands directly on the build machine against PostgreSQL 16.2 ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4). Not executed inside the image. |
+| Migrations (`app.manage migrate`), `create-admin`, `app.worker` and its health check, `/api/ready`, `TIK_ENV=staging` behaviour, `scripts/backup.py` round trip | **Executed inside the image** in CI run 46328935088 (migrations to head, an admin created through the CLI, worker and readiness healthy, backup and restore), and earlier outside containers in the staging rehearsals against PostgreSQL 16.2 ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §4, §9). |
 | Read-only container filesystem, dropped capabilities, private networks in practice | **CI job `staging-stack`** runs the stack with them (OCR and analysis in the worker included). The firewall part of `deploy/bootstrap.sh` and Docker's installation are skipped on the runner (Docker is preinstalled there) and are first run on the real server. |
 | Real mailbox, real WhatsApp number, real Claude API | **Not executed**, by design. |
 | Copying backups off the server | **Not provided**: the script keeps them on the same host; copying them elsewhere, encrypted, is the operator's job (section 9.1). |
