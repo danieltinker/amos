@@ -162,8 +162,9 @@ HEALTH_MIN_AGE = 90
 
 
 def health_max_age(cfg) -> int:
-    """Longest silence that still means 'alive': one document may take the whole OCR budget plus
-    the external reader's timeout before the next heartbeat, plus a margin."""
+    """Longest heartbeat silence that still means 'alive', shared by `python -m app.worker check`
+    and GET /api/ready: one document may take the whole OCR budget plus the external reader's
+    timeout before the next heartbeat, plus a margin."""
     from .analysis.reading import OCR_TOTAL_SECONDS
     return max(HEALTH_MIN_AGE, int(OCR_TOTAL_SECONDS + cfg.claude_timeout_seconds + 60))
 

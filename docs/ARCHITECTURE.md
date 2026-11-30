@@ -89,7 +89,7 @@ flowchart TD
     Retry --> Failed["Fifth failure: visible problem"]
 ```
 
-`/api/ready` answers 200 only when the database answers, the schema is at the migration head, the data directory is writable and has at least `TIK_MIN_FREE_MB` free, and the worker's heartbeat is less than 120 s old. `python -m app.worker` never migrates; it waits for the schema head. Migrations run from `python -m app.manage migrate` (the web container's entrypoint runs it first) and again, as a no-op when at head, when the web app starts. Connector state (IMAP progress, the WhatsApp token pause, the heartbeat) lives in the `connector_state` table. Details: [EMAIL_INTAKE.md](EMAIL_INTAKE.md), [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md).
+`/api/ready` answers 200 only when the database answers, the schema is at the migration head, the data directory is writable and has at least `TIK_MIN_FREE_MB` free, and the worker's heartbeat is younger than the limit it shares with the worker container's health check (`app.worker.health_max_age`: OCR budget plus `TIK_CLAUDE_TIMEOUT_SECONDS` plus a margin, about 280 s by default). `python -m app.worker` never migrates; it waits for the schema head. Migrations run from `python -m app.manage migrate` (the web container's entrypoint runs it first) and again, as a no-op when at head, when the web app starts. Connector state (IMAP progress, the WhatsApp token pause, the heartbeat) lives in the `connector_state` table. Details: [EMAIL_INTAKE.md](EMAIL_INTAKE.md), [WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md).
 
 ## Current domain model
 

@@ -12,11 +12,10 @@ from ..config import APP_VERSION
 from ..connectors import whatsapp as whatsapp_connector
 from ..contracts import CATALOG, KINDS
 from ..db import ConnectorState, Job, current_revision, head_revision
-from ..worker import HEARTBEAT_KEY
+from ..worker import HEARTBEAT_KEY, health_max_age
 from .deps import factory_of, runtime_of, settings_of
 
 router = APIRouter()
-HEARTBEAT_MAX_AGE = 120
 
 
 @router.get('/api/health')
@@ -84,12 +83,15 @@ def _check_disk(cfg):
     return {'ok': free_mb >= cfg.min_free_mb, 'free_mb': free_mb, 'min_mb': cfg.min_free_mb}
 
 
-def _check_worker(db):
+def _check_worker(db, cfg):
+    """Same limit as the worker container's own health check (app.worker.health_max_age), so one
+    long document (OCR budget plus the external reader's timeout) is not mistaken for a dead worker."""
+    limit = health_max_age(cfg)
     row = db.get(ConnectorState, HEARTBEAT_KEY)
     if not row:
-        return {'ok': False, 'age_seconds': None}
+        return {'ok': False, 'age_seconds': None, 'max_age_seconds': limit}
     age = time.time() - float(row.value.get('last_beat_at', 0))
-    return {'ok': age <= HEARTBEAT_MAX_AGE, 'age_seconds': round(age, 1)}
+    return {'ok': age <= limit, 'age_seconds': round(age, 1), 'max_age_seconds': limit}
 
 
 def _guarded(check, *args):
@@ -106,7 +108,7 @@ def ready(request: Request):
         checks = {'database': _guarded(_check_database, db),
                   'storage': _guarded(_check_storage, cfg),
                   'disk': _guarded(_check_disk, cfg),
-                  'worker': _guarded(_check_worker, db)}
+                  'worker': _guarded(_check_worker, db, cfg)}
         try:
             depth = db.scalar(select(func.count()).select_from(Job).where(Job.status.in_(['pending', 'processing'])))
         except Exception:
