@@ -161,9 +161,13 @@ On the office computer, signed in as a staff user. Use **הוספת מסמכים
 2. `provident-dana-2025.pdf`: Dana's provident statement, filed automatically.
 3. `provident-dana-2025-scan.pdf`: a scan with no text layer, read by OCR on the server. Its line is
    already taken by step 2, so it waits in "מחכים לך" and the suggestion says so (replace the
-   document on that line, or add a second line). This depends on step 2 having been filed: if step 2
-   was held (see below), file it first with one click, then drop the scan.
-4. `106-unknown-person-2025.pdf`: an ID that matches no client. The suggestion is "new client".
+   document on that line, or add a second line). This depends on step 2 having been filed. If step 2
+   waited (see below) and is still unfiled, the line is free, so the scan is offered that line
+   instead of saying it is taken. To see step 3 as described, file step 2 first with one click,
+   then drop the scan.
+4. `106-unknown-person-2025.pdf`: an ID that matches no client. The suggestion is "new client"; it
+   stays "new client" even when, with the reader on, the explanation above it mentions that the
+   additional reading did not match.
 5. `867-joint-maya-noam-2025.pdf`: two known IDs; the system does not file it and asks which client.
    With the Claude reader on, the one-click suggestion may already be filled in with the client the
    additional reading named, marked "נמצא בקריאה הנוספת ולא נמצא בשרת עצמו". That is only a
@@ -262,12 +266,14 @@ same 30 samples with the reader off and on: no document filed with the reader on
 with it off, and none filed elsewhere. It found that an honest "I don't know what this is" reply
 made the flyer in step 6 show "העיבוד נכשל", and that Claude's client could override a person's
 choice in a pre-filled suggestion; both are fixed (a reply can no longer leave a document worse off
-than the server's own reading). Those last fixes have not yet been re-checked by the verifier.
+than the server's own reading), and the verifier's re-check confirmed it in 1,748 more runs with
+these trial settings. Two small wording and safety-side issues it found are listed in
+[NEXT_STEPS.md](NEXT_STEPS.md).
 
 What still stands in the way of real documents ([NEXT_STEPS.md](NEXT_STEPS.md) §2):
 
 - software: an independent check of the changes no verifier has confirmed yet (the last fix round
-  and UI touches, and the fixes after the fifth pass), a green CI run on the commit you deploy, a
+  and UI touches, and the bootstrap and readiness changes), a green CI run on the commit you deploy, a
   small note after filing (an ID that only Claude found shows as "no ID found"), and one server-side
   rule (a completion request on a document filed under an identity override is warned about in the
   screen but not yet blocked by the server);
