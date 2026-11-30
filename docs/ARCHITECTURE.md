@@ -27,7 +27,7 @@ flowchart TD
     Local --> Gate{"Gate allows external reader?"}
     Gate -->|"no (default)"| Filing["Filing or suggestion"]
     Gate -->|"yes, opt-in"| Claude["Claude adapter"]
-    Claude --> Filing
+    Claude -->|"pre-fill or stop only"| Filing
     Filing --> DB
 ```
 
@@ -36,7 +36,7 @@ Notes:
 - Staff "add documents" uploads, `.eml` uploads, portal uploads, IMAP mail and WhatsApp media all end in the same `pipeline.ingest()`. Connectors never choose a case.
 - The malware scan (`app/malware.py`, ClamAV, optional) runs inside `ingest()` before any of our parsers read the bytes.
 - In staging the local analyzer and the page preview (`/api/documents/{id}/preview`) run in an isolated child process with time, CPU, memory and file-size limits and no secrets in its environment; in `test` both run inline.
-- The external reader (`app/claude_reader.py`) is off unless every gate setting is present; after the gate, a pause (after a rejected key) or a size or page guard can still keep a file local, and an unclassified document stays local unless `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes` ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6). A kind supplied only by the external reader never files automatically. No test or rehearsal has called the real Anthropic API.
+- The external reader (`app/claude_reader.py`) is off unless every gate setting is present; after the gate, a pause (after a rejected key) or a size or page guard can still keep a file local, and an unclassified document stays local unless `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes` ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6). Automatic filing is decided from the local reading alone: the reader's reply can only pre-fill what staff see (marked as coming from the additional reading) or stop a filing (`model_disagrees`, `model_kind`, `model_owner`). No test or rehearsal has called the real Anthropic API.
 - Staff and connector uploads are deduplicated by content hash against the same case, filed copies (a client's portal copy only once approved) and unfiled office copies; dismissed copies never block. Portal uploads deduplicate only within the client's case.
 - Filing and approval check identity against the document's evidence (`app/identity.py`): when it names known people and the line owner is not among them, a person must record a reason (`identity_override`). A new line in another person's name and moving a portal upload also need a recorded reason. A document with no evidence is not blocked.
 - A client opens only its own uploads and approved filed documents of cases it may view (`serializers.client_may_open`); a staff hint keeps an upload out of the case until it is filed.

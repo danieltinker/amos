@@ -367,7 +367,10 @@ its values and reasons saying "נמצא בקריאה הנוספת ולא נמצ�
 or block: a kind, year or owner that disagrees with the local one stops a filing the local reading
 would make (`explanation_code: model_disagrees`, with the disagreement in the suggestion's reasons),
 and its ID numbers count only as evidence against a filing (`identity_conflict`; staff filing or
-approval then needs the recorded override; `app/identity.py`, `identity_against`).
+approval then needs the recorded override; `app/identity.py`, `identity_against`). A kind only Claude
+found waits with `model_kind`; an owner only Claude named, which the local reading did not find at
+all, waits with `model_owner` (the suggestion is pre-filled with that client at low confidence); a
+year or issuer only Claude found decides nothing (the local reason stands, for example `year_unknown`).
 
 ### Failures
 
@@ -378,7 +381,7 @@ their own notes) and `analysis.external {called, ok, outcome, provider, model, r
 | Situation | Behaviour |
 | --- | --- |
 | 429, 529, other 5xx | Up to 3 attempts, waiting `retry-after` or 2 s then 8 s; a `retry-after` over 30 s is not waited for. |
-| 401, 403, 402 or a billing error | Not retried. External reading pauses for 30 minutes for this key (a new key ends the pause; a PASS of `check-reader` clears it). The card says so. |
+| 401, 403, 402 or a billing error | Not retried. External reading pauses for 30 minutes for this key (a new key ends the pause; any successful call, such as a PASS of `check-reader`, clears it). The document-reading card shows the warning state (`error`, "יש תקלה") while it lasts. |
 | Other 4xx, 413, a redirect | Not retried; redirects are never followed. |
 | Timeout (`TIK_CLAUDE_TIMEOUT_SECONDS`), network error | Not retried (a retry could double the cost of a slow read). |
 | PDF over 32 MB, over `TIK_CLAUDE_MAX_PAGES` pages, password-protected; image still over 10 MB base64 after downscaling; other types | Nothing sent (`skipped_*`). |
