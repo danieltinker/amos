@@ -42,6 +42,9 @@ REASONS = {
 }
 
 
+NOT_FOUND = 'the model id was not found; check TIK_CLAUDE_MODEL (HTTP 404).'
+
+
 @dataclass
 class Check:
     label: str
@@ -166,8 +169,16 @@ def run(settings, file=None, channel=None, out=print, external=None, analyzer=No
                                      seconds=round(took, 2), pauses=error.pauses, sent=error.sent)
         out(f'  model {reader.model}, {took:.1f} s, HTTP {error.status or "-"}, request id {error.request_id or "-"}, '
             f'tokens in {error.usage.input_tokens} out {error.usage.output_tokens}')
+        from .claude_reader import describe_api_error
+        detail = describe_api_error(error, settings.anthropic_api_key)
+        if detail:
+            out(f'  API said: {detail}')
         out('')
-        out(f'FAIL: {REASONS.get(error.code, error.code)}')
+        reason = NOT_FOUND if error.status == 404 else REASONS.get(error.code, error.code)
+        if error.code == 'timeout':
+            reason += (' The first call with a new reply format can be slow because the format is prepared'
+                       ' on the API\'s side; run it once more.')
+        out(f'FAIL: {reason}')
         return FAIL
     if factory is not None:
         reader_state.record_call(_bind(factory), settings, object_id='check-reader', actor='cli',

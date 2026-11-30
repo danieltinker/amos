@@ -936,3 +936,59 @@ def test_s3_a_line_deciding_value_from_the_reader_means_low_confidence(tmp_path)
     assert doc['explanation_code'] == 'year_unknown'
     assert doc['suggestion']['requirement_id'] == 'demo-maya-2025-106'
     assert doc['suggestion']['confidence'] == 'low'
+
+
+# ---------------------------------------------------------------- self-test detail and S8
+
+def test_s8_the_replys_own_person_id_is_always_part_of_its_evidence():
+    others = [{'number': f'1000000{n:02d}', 'label': 'מספר זהות', 'category': 'person_id'} for n in range(20)]
+    reading = cr.validate_reply(json.dumps(reply(person_id_number=MAYA, id_numbers=others)))
+    values = [i.value for i in reading.identifiers]
+    assert MAYA in values and len(values) == cr.MAX_ID_NUMBERS
+
+
+def test_s8_twenty_other_numbers_do_not_stop_a_local_filing(tmp_path):
+    others = [{'number': f'1000000{n:02d}', 'label': 'מספר זהות', 'category': 'person_id'} for n in range(20)]
+    doc = processed(tmp_path, reply(kind='106', tax_year=2025, person_id_number=MAYA, id_numbers=others))
+    assert doc['status'] == 'review' and doc['requirement_id'] == 'demo-maya-2025-106'
+
+
+API_MESSAGE = 'output_config.format.schema: unsupported keyword\x07 near sk-ant-api03-abcDEF_123 and ' + KEY
+
+
+@pytest.mark.parametrize('status,kind', [(400, 'invalid_request_error'), (403, 'permission_error'),
+                                         (500, 'api_error')])
+def test_check_reader_prints_the_apis_own_error(tmp_path, status, kind):
+    code, text = run_check(tmp_path, Api(api_error(status, kind, API_MESSAGE + ' ' + 'x' * 400)))
+    assert code == selftest.FAIL
+    [line] = [l for l in text.splitlines() if l.strip().startswith('API said:')]
+    assert f'{kind}: output_config.format.schema: unsupported keyword near [key] and [key]' in line
+    assert KEY not in text and 'sk-ant-api03' not in text and '\x07' not in text
+    assert len(line.split('API said: ', 1)[1]) <= 300
+
+
+def test_check_reader_explains_a_404_and_a_timeout(tmp_path):
+    code, text = run_check(tmp_path / 'a', Api(api_error(404, 'not_found_error', 'model: claude-sonnet-5-5')))
+    assert code == selftest.FAIL and 'the model id was not found; check TIK_CLAUDE_MODEL' in text
+    assert 'not_found_error: model: claude-sonnet-5-5' in text
+    code, text = run_check(tmp_path / 'b', Api(httpx.ReadTimeout('slow')))
+    assert code == selftest.FAIL and 'run it once more' in text and 'API said' not in text
+
+
+def test_the_apis_message_never_reaches_the_log_the_database_or_the_document(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    secret_text = 'unsupported keyword SENTINEL-MESSAGE'
+    api = Api(api_error(400, 'invalid_request_error', secret_text))
+    app = gated_app(tmp_path, api)
+    client = staff_client(app)
+    doc_id = upload(client, '106-maya-2025-employer-a.pdf', 'paper')
+    process(client)
+    doc = detail(client, doc_id)
+    cards = client.get('/api/connections').text
+    stored = json.dumps([doc, audit_rows(app)], ensure_ascii=False, default=str)
+    with app.state.factory() as db:
+        stored += json.dumps(reader_state.read_state(db), default=str)
+    for text in (caplog.text, stored, cards):
+        assert 'SENTINEL-MESSAGE' not in text
+    assert 'rejected' in caplog.text and 'req_400' in caplog.text
+    assert doc['analysis']['external']['outcome'] == 'rejected'
