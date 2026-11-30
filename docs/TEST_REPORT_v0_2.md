@@ -58,8 +58,8 @@ npm ci && npm run typecheck && npm run build
 | SQLite, coordinator's run | `323a4f6` | 1099 passed, 7 skipped, 221 s |
 | PostgreSQL 16.2 (pgserver), coordinator's run | `323a4f6` | 1104 passed, 2 skipped, 452 s |
 | CI runs 46338659100 (push) and 46338664763 (pull request) | `98cbc90` | all five jobs green |
-| **SQLite, final** | `820e6f4` | **F7_SQ** |
-| **PostgreSQL 16.2 (pgserver), final** | `820e6f4` | **F7_PG** |
+| **SQLite, final** | `820e6f4` | **1106 passed, 7 skipped**, 241 s (coordinator's run) |
+| **PostgreSQL 16.2 (pgserver), final** | `820e6f4` | **1111 passed, 2 skipped**, 396 s (coordinator's run) |
 | `npm run typecheck`, `npm run build`, by the documentation pass | `c8931b3` | passed; the rebuilt `dist/` was byte-identical to the committed one (`git status` clean) |
 
 The rows for `c8931b3` are the release as first integrated; the two bold rows are the state to rely on. The UI merge `c8931b3` changed only `frontend/`, `dist/`, `package*.json`, `scripts/build.mjs`, `tsconfig.json`, `.gitignore` and `docs/USER_GUIDE_HE.md`, so the backend results above apply to it.
