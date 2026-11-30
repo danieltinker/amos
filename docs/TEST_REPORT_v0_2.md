@@ -50,8 +50,8 @@ npm ci && npm run typecheck && npm run build
 | PostgreSQL 16.2, documentation pass | `4dd2e0f` | 944 passed, 2 skipped, 4 warnings, 376 s |
 | SQLite, CI run 46328935088 | `660588a` | 1045 passed, 7 skipped |
 | PostgreSQL 17, CI run 46328935088 | `660588a` | 1049 passed, 3 skipped |
-| **SQLite, documentation pass, final** | `660588a` | **SQ6** |
-| **PostgreSQL 16.2, documentation pass, final** | `660588a` | **PG6** |
+| **SQLite, documentation pass, final** | `660588a` | **1045 passed, 7 skipped**, 3 warnings, 211 s |
+| **PostgreSQL 16.2, documentation pass, final** | `660588a` | **1050 passed, 2 skipped**, 4 warnings, 368 s |
 | `npm run typecheck`, `npm run build`, by the documentation pass | `c8931b3` | passed; the rebuilt `dist/` was byte-identical to the committed one (`git status` clean) |
 
 The rows for `c8931b3` are the release as first integrated; the two bold rows are the state to rely on. The UI merge `c8931b3` changed only `frontend/`, `dist/`, `package*.json`, `scripts/build.mjs`, `tsconfig.json`, `.gitignore` and `docs/USER_GUIDE_HE.md`, so the backend results above apply to it.
@@ -253,7 +253,7 @@ The branch was pushed with the owner's approval; pull request #1 (`deploy-readin
 | 46327235861 | `3dda5f7` | First real container run. The stack job failed inside `deploy/bootstrap.sh`: `docker compose up --wait` refused the worker because its health check was disabled. Fixed with a real worker health check, `python -m app.worker check` (healthy when the schema is at head and this host's heartbeat is recent, about 280 s with default settings; `tests/test_worker_health.py`), used by `compose.staging.yaml` |
 | 46328935088 | `660588a` | **All five jobs green.** Python on SQLite: 1045 passed, 7 skipped. Python on PostgreSQL 17: 1049 passed, 3 skipped. The stack job on GitHub's `ubuntu-24.04` runner: `scripts/make_env.py` wrote a mode-600 env file; `deploy/bootstrap.sh --skip-firewall --no-update` built the `staging` image and brought PostgreSQL 17.12, app, worker and Caddy (internal certificate for `tik.localhost`) up healthy; migrations reached head; an admin was created through the CLI; sign-in worked (`scripts/smoke_staging.py`); `provident-dana-2025.pdf` was filed automatically and `provident-dana-2025-scan.pdf` was read by OCR inside the container with isolation on; the test and documentation routes answered 404; a backup was taken, verified and restored into a fresh database; a second bootstrap run and a restart of app and worker left the stack healthy. Per the deployment report the job also checks the http→https redirect, security headers, both trial-restriction examples in the real Caddy, and that no generated secret or traceback appears in the logs |
 
-Local runs of the documentation pass on `660588a` (Python 3.12, tesseract 5.3.4, pgserver PostgreSQL 16.2): SQLite **SQ6**; PostgreSQL **PG6**. With the CI rows above, the suite has now passed on PostgreSQL 16.2 (locally) and 17 (CI).
+Local runs of the documentation pass on `660588a` (Python 3.12, tesseract 5.3.4, pgserver PostgreSQL 16.2): SQLite **1045 passed, 7 skipped**, 3 warnings, 211 s; PostgreSQL **1050 passed, 2 skipped**, 4 warnings, 368 s. With the CI rows above, the suite has now passed on PostgreSQL 16.2 (locally) and 17 (CI).
 
 The reader tests (`tests/test_claude_reader.py`, 65) cover the request shape, reply validation, guards, retries, the pause, usage records, the merge rules and `check-reader`, all over a mock transport. `tests/test_make_env.py` (16) covers the env generator, including that its output passes `Settings.prepare()` in staging. CI's stack job runs `check-reader` with no key and expects exit 2 (not configured).
 
