@@ -48,8 +48,8 @@ Successful reading of these samples proves the code paths, not accuracy on real 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt -r requirements-dev.txt
-.venv/bin/python -m pytest -q                       # SQLite: 939 passed, 7 skipped (at 4dd2e0f)
-TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: 944 passed, 2 skipped (at 4dd2e0f)
+.venv/bin/python -m pytest -q                       # SQLite: SQ6 (at 660588a)
+TIK_TEST_POSTGRES=1 .venv/bin/python -m pytest -q   # PostgreSQL 16 via pgserver: PG6 (at 660588a)
 npm ci
 npm run typecheck
 npm run build
@@ -140,6 +140,8 @@ All application settings are read in `app/config.py`; blank values count as unse
 | `TIK_CLAUDE_MODEL` | empty | No default model |
 | `TIK_PROVIDER_PRIVACY_APPROVED` | empty | Must be `yes` for any external call |
 | `TIK_EXTERNAL_CHANNELS` | empty | Comma list from `portal,paper,email,whatsapp`; empty means nothing goes out |
+| `TIK_CLAUDE_TIMEOUT_SECONDS` | `120` | One external reading may take at most this long (10–600) |
+| `TIK_CLAUDE_MAX_PAGES` | `20` | PDFs with more pages are not sent; they keep the local reading (1–100) |
 | `TIK_EXTERNAL_ALLOW_UNCLASSIFIED` | `no` | `yes` or `no` (anything else refuses to start). With `no`, a document the local analyzer could not classify never goes out (gate rule 5) |
 | `TIK_WHATSAPP_RESTRICTED_KINDS` | `106,867,id` | WhatsApp kinds that are never filed automatically or sent out |
 | `TIK_IMAP_HOST`, `TIK_IMAP_USER`, `TIK_IMAP_PASSWORD` | empty | All three switch the email connector on |
@@ -161,6 +163,8 @@ All application settings are read in `app/config.py`; blank values count as unse
 | `TIK_CLAMAV_HOST` | empty | When set, every file is scanned and uploads are refused while the scanner is unreachable (outside `test`) |
 | `TIK_CLAMAV_PORT` | `3310` | |
 | `TIK_LOG_LEVEL` | `INFO` | Read by `python -m app.worker` |
+
+Lines starting with `#trial` in `.env.staging.example` are the first-trial values that `scripts/make_env.py` switches on: `TIK_EXTERNAL_EXTRACTOR=claude`, `TIK_CLAUDE_MODEL=claude-sonnet-5-5`, `TIK_EXTERNAL_CHANNELS=paper,email,portal` and `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes` (the owner's decision for a session with test documents only; set it back to `no` before any real document). The privacy approval and the key are never `#trial` lines. Both `app` and `worker` read these settings at start.
 
 Deployment-only names (read by Compose, Caddy, scripts or tests, not by the app):
 
@@ -186,9 +190,14 @@ Size limits: a request body may be at most `max(TIK_MAX_UPLOAD_MB, TIK_EMAIL_MAX
 | `python -m app.manage create-admin --username NAME [--display-name TEXT]` | Creates an admin; the password is prompted twice on a terminal or read from the first line of stdin. There is no `--password` option. Does not force a password change |
 | `python -m app.manage reset-password --username NAME [--reset-mfa]` | Sets a new password (the user must change it at sign-in), ends sessions, clears lockout; optionally removes the authenticator |
 | `python -m app.manage list-users` | Lists staff users |
+| `python -m app.manage check-reader [--file PATH] [--channel CHANNEL]` | Live self-test of the external reader through the gate (`CHANNEL` is `paper`, `email`, `portal` or `whatsapp`): PASS (exit 0), FAIL (1, with a reason), NOT CONFIGURED (2). Never prints the key; a `--file` has its ID numbers masked |
+| `python -m app.worker check` | The worker container's health check: exit 0 when the schema is at head and this host's heartbeat is recent (about 280 s) |
 | `python -m app.worker` | The background worker: jobs, email poll, WhatsApp media, heartbeat. Waits for the schema head, never migrates; stops cleanly on SIGTERM |
 | `python scripts/backup.py backup FILE` / `backup -` / `restore FILE` | PostgreSQL plus originals, with hashes; `--database-url`, `--data-dir` (default from the environment), `--pg-bin`, `--work-dir` (for `-`). `-` streams to stdout. Restore refuses a non-empty database or directory |
 | `python scripts/backup_test.py backup .data FILE` / `restore FILE DIR` | The local SQLite test layout only, with the app stopped |
+| `python3 scripts/make_env.py` | Writes a fresh `.env.staging` (mode 600, never overwrites): random secrets, asks for the domain, URL and certificate e-mail, applies the `#trial` lines of `.env.staging.example`, asks for the privacy approval and the API key without showing it |
+| `sudo bash deploy/bootstrap.sh [--ref BRANCH] [--skip-firewall] [--no-update]` | Server setup: Docker (only when missing), ufw, checkout, `make_env.py` when no env file exists, build, `up --wait`, readiness; safe to run again (backs up first). See [GO_LIVE.md](GO_LIVE.md) |
+| `python3 scripts/smoke_staging.py --base-url URL --username NAME` | Outside-in check of a running staging server: readiness, config, 404 for test and docs routes, sign-in; ends with `SMOKE TEST PASSED` |
 | `python3 scripts/start_test.py --port N`, `python3 scripts/dev.py --port N` | Test environment launcher; development server |
 
 In the container image these are reached through the entrypoint (`web`, `worker`, `migrate`, `manage …`, `backup …`); see [DEPLOYMENT.md](DEPLOYMENT.md).
@@ -247,6 +256,8 @@ Backup refuses an existing output; restore refuses an existing directory; both c
 | Packet preparation returns 409 | Resolve missing/unapproved requirements or extra documents; do not bypass the gate |
 | Approval returns 409 | State/version changed or identity/completeness conflicts; reload and review |
 | Simulator shows unknown outcome | Reconcile the same operation by read-back; do not create another packet merely to retry |
+| `check-reader` says FAIL or NOT CONFIGURED | NOT CONFIGURED lists the missing settings (extractor, key, model, approval, channels). FAIL names the cause, for example a rejected key (401), which also pauses the reader for 30 minutes until a different key is set. Both `app` and `worker` read the settings at start: after editing `.env.staging`, `tik up -d` |
+| The worker shows "unhealthy" | `python -m app.worker check` fails: the schema is not at head, or the heartbeat stopped (a stuck job). Look at `tik logs worker` |
 | `500` with `code: server_error` and a `request_id` | An unexpected error. The log line `Request <id> failed (<ExceptionType>)` with the same id names the exception type; the log never holds values. Report the id and the type |
 | Upload refused 503 with a scanner message | `TIK_CLAMAV_HOST` is set but ClamAV is unreachable; uploads fail closed outside `test` |
 

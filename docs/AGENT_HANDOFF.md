@@ -1,6 +1,6 @@
 # Full handoff for an agent with no previous context
 
-Handoff updated 29 November 2026 for application release **0.2.0**, including the five fix rounds that followed three independent verifications (final commit `4dd2e0f`). The 0.1.0 baseline was implemented and originally tested on 11 November 2026; 0.2.0 was built on 29 November 2026 against [plan/V0_2_SPEC.md](plan/V0_2_SPEC.md). Read this document as an engineering handoff, not a production-readiness certificate.
+Handoff updated 29 November 2026 for application release **0.2.0**, including the five fix rounds that followed three independent verifications, the rebuilt Claude reader, the go-live kit and the first green CI run (final commit `660588a`, 30 November 2026). The 0.1.0 baseline was implemented and originally tested on 11 November 2026; 0.2.0 was built on 29 November 2026 against [plan/V0_2_SPEC.md](plan/V0_2_SPEC.md). Read this document as an engineering handoff, not a production-readiness certificate.
 
 ## 1. What we are building and why
 
@@ -29,6 +29,8 @@ Release 0.2.0 makes the independent application deployable to a protected **stag
 10. **A `staging` environment exists** (`TIK_ENV=staging`): internet-deployable and protected, with no test routes. The `test` guard stays, and `production` is still refused at startup until client acceptance.
 11. **A local analyzer reads arbitrary documents** on our own server (PDF text, Hebrew OCR, rule-based classification). The exact-hash fixture extractor remains, in `test` only. The Claude adapter is an **opt-in external reader behind the pre-extraction gate**, off by default.
 
+**Decided by the owner for the first trial** (30 November 2026): a Linux server with Docker Compose (`deploy/bootstrap.sh`, [GO_LIVE.md](GO_LIVE.md)); test documents only; his own Anthropic key on the server; the trial settings switch the reader on for `paper,email,portal` (WhatsApp left out) and send unclassified documents too (`TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes`), to be set back to `no` before any real document. The branch is on GitHub with pull request #1 open; `main` is untouched.
+
 Still not authorised: office DB access, office WhatsApp number cutover, customer-data transfer, Liram contact, financial posting, filing, payment. Connectors ship switched off; which mailbox or number is connected, and with which data, is the owner's decision at deploy time.
 
 ## 3. Context about the office and vendor
@@ -53,12 +55,12 @@ Evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) (tests, rehearsal, wal
 | Upload, storage, malware hook | Tests for every channel; scan before parsing; size limits incl. chunked bodies | Real ClamAV; managed object storage; HEIC; mixed-document splitting; preview not isolated |
 | Local analysis | `test_analysis_*` (207); 23/23 synthetic Hebrew samples; e2e tests with the real engine | **No real document read**; rules and catalog wording unreviewed by the accountant |
 | Filing and suggestions | `test_intake_pipeline.py`, `test_triage_*`, `test_e2e_upload.py`, `test_integration_fixround.py`, `test_integration_round2.py`, `test_integration_round3.py`, `test_integration_round4.py` (identity evidence and overrides, issuer rule, replace, reopen, copies, moves, client visibility); UI walked through these flows against the real backend (UI report, final check) | Calibration on real samples; the accountant's view of which suggestions are safe; fix round 5 has not been independently verified |
-| External reader (Claude) | Gate tests (`test_e2e_gate.py`) over every channel; adapter over a mock transport | Any real call; provider terms; accuracy |
+| External reader (Claude) | Gate tests over every channel; the rebuilt adapter, merge rules, pause and self-test in `tests/test_claude_reader.py` (65) over a mock transport; CI runs `check-reader` unconfigured (exit 2) | Any real call (the owner's first `check-reader`); accuracy on real documents; provider terms |
 | Email intake | 113 email tests; simulated IMAP; `.eml` upload in the walkthrough | Any real mailbox or provider; Microsoft 365 (no OAuth) |
 | WhatsApp intake | 79 WhatsApp tests over `httpx.MockTransport` | Any Meta account: handshake, signature, Graph, media host, 7-day media window |
-| PostgreSQL and migrations | Full suite on PostgreSQL 16.2; populated 0.1.0 upgrade to `0004` | PostgreSQL 17 |
-| Backup and restore | `test_backup_postgres.py`; rehearsal steps 8–10 | A drill on the real staging host |
-| Deployment package | `docker compose config`; `sh -n`; entrypoint commands run directly in the rehearsal; `test_deploy_settings.py`; free-space readiness check and streamed backup (`test_integration_round2.py`) | **No image built or container run**; Caddy not run; backups not yet copied off the host |
+| PostgreSQL and migrations | Full suite on PostgreSQL 16.2 (local) and 17 (CI run 46328935088); populated 0.1.0 upgrade to head; migrations ran inside the container in CI | — |
+| Backup and restore | `test_backup_postgres.py`; rehearsals; in CI's stack job a backup taken, verified and restored into a fresh database | A drill on the real staging host; backups off the host |
+| Deployment package | CI run 46328935088: the `staging` image built and the stack (PostgreSQL 17.12, app, worker, Caddy with an internal certificate) started healthy through `deploy/bootstrap.sh` on a GitHub runner; sign-in, automatic filing and OCR inside the container; test routes 404; a second bootstrap and a restart stayed healthy | A real server and domain: public certificate, the Docker install and firewall steps, provider firewalls |
 | Office UI | Typecheck and build; headless-Chrome walkthroughs in `test` and staging after each round (final check on the round-4 backend); two independent verifiers' walkthroughs (`c8931b3`, `a0670c5`) | The four employees on their own machines; keyboard and screen-reader tests; real phones |
 | Annual packet and Liram | Baseline simulator tests | Book-readiness gate, target mappings, real vendor execution and reports |
 | Income/expenses and VAT | Product requirements and boundaries only | Period models, accounting proposals, professional rules and vendor operations |
@@ -95,9 +97,11 @@ The 0.1.0 test report is [TEST_REPORT.md](TEST_REPORT.md) and the repository-imp
 | `frontend/` | React/TypeScript UI: `src/api.ts` (only server calls), `src/pages/`, `src/components/`, `src/lib/`, `src/styles/`; `src/mock/` is linked only by `npm run build:mock` |
 | `dist/` | Built UI, tracked for the quickstart |
 | `fixtures/` | English hash-pinned PDFs (`manifest.json`), `he/` (23 synthetic Hebrew samples, `expected.json`), `email/` (six `.eml` samples) |
-| `tests/` | 946 tests; `conftest.py` selects PostgreSQL with `TIK_TEST_POSTGRES=1`; `e2e_support.py` |
+| `tests/` | 1052 tests; `conftest.py` selects PostgreSQL with `TIK_TEST_POSTGRES=1`; `e2e_support.py` |
 | `Dockerfile`, `compose.yaml`, `compose.staging.yaml`, `deploy/`, `.env.staging.example`, `.github/workflows/ci.yml` | Deployment package ([DEPLOYMENT.md](DEPLOYMENT.md)) |
-| `scripts/` | `start_test.py`, `dev.py`, `backup.py` (PostgreSQL), `backup_test.py` (SQLite), fixture generators, `build.mjs` |
+| `scripts/` | `start_test.py`, `dev.py`, `backup.py` (PostgreSQL), `backup_test.py` (SQLite), `make_env.py` (writes a fresh `.env.staging`), `smoke_staging.py` (outside-in check), fixture generators, `build.mjs` |
+| `deploy/bootstrap.sh` | One-command server setup: Docker, firewall, checkout, env file, build, start, readiness ([GO_LIVE.md](GO_LIVE.md)) |
+| `app/claude_reader.py`, `app/reader_state.py`, `app/selftest.py` | The external reader adapter; its pause and usage records; `check-reader` |
 | `docs/openapi.json` | API snapshot generated from the test-environment app (includes `/api/test/*`) |
 
 ## 6. Behaviour worth understanding before editing
@@ -182,7 +186,16 @@ See "What a client can see and open" under the identity rules above. A contact w
 
 ### The gate (`routing.decide_route`)
 
-Document bytes go to the external reader only when **all** hold: `TIK_EXTERNAL_EXTRACTOR=claude`, an API key and `TIK_CLAUDE_MODEL` set, `TIK_PROVIDER_PRIVACY_APPROVED=yes`; the channel is in `TIK_EXTERNAL_CHANNELS` (empty by default); not WhatsApp with an unknown or restricted kind; not an ID card on any channel; and not unclassified (`kind` unknown) unless `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes` (reason `unclassified_not_allowed`). It reads only settings, the channel and the local classification. The decision is stored in `analysis.route` and the audit. The external result is merged conservatively: local kind and year win when present, completeness always comes from local analysis, and a model-proposed owner missing from the local text blocks automatic filing (`owner_basis=model`).
+Document bytes go to the external reader only when **all** hold: `TIK_EXTERNAL_EXTRACTOR=claude`, an API key and `TIK_CLAUDE_MODEL` set, `TIK_PROVIDER_PRIVACY_APPROVED=yes`; the channel is in `TIK_EXTERNAL_CHANNELS` (empty by default); not WhatsApp with an unknown or restricted kind; not an ID card on any channel; and not unclassified (`kind` unknown) unless `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes` (reason `unclassified_not_allowed`). It reads only settings, the channel and the local classification. The decision is stored in `analysis.route` and the audit. After the gate, a reader pause or a guard can still keep the file local.
+
+### The Claude reader as built (`app/claude_reader.py`, `app/reader_state.py`)
+
+- **Request.** One Messages API call per document with the file (a PDF up to 32 MB and `TIK_CLAUDE_MAX_PAGES` pages, default 20; a photo downscaled in memory) and fixed instructions with the catalog; the reply must match a JSON schema (`output_config.format`, structured output). No client names, ID numbers or database lists are sent. Encrypted PDFs and other types are not sent.
+- **Failures.** Timeout `TIK_CLAUDE_TIMEOUT_SECONDS` (default 120); no redirects; retries only on 429, 529 and 5xx (3 attempts, honouring `retry-after` up to 30 s). A rejected key, permission or billing error pauses the reader for 30 minutes, keyed by a fingerprint of the key (a new key ends the pause). On any failure the local result stands and staff get a Hebrew note.
+- **Usage.** Each call writes an `external_read` audit row (model, outcome, request id, tokens, seconds), in its own transaction; the analysis connection card shows on/off/paused, documents read today and this week, and token totals (technical detail for admins only).
+- **Merge rules.** Local kind and year win; a kind only from Claude never files automatically (`model_kind`); a year from Claude is used only when the local reading has the kind but no year. An owner proposed by Claude files automatically only when the local reading found the same number and it is a known owner in scope (otherwise `owner_basis=model`, no filing). The ID numbers Claude reads are kept in `analysis.external.identifiers` and count **only against** a filing: they can stop automatic filing (`identity_conflict`) and make `assign` and approval require an override reason, but never lift a local conflict or add candidates. Completeness and readable pages come from the local reading; printed box codes are kept as `source_code`, `target_code` is always empty.
+- **Self-test.** `python -m app.manage check-reader [--file PATH] [--channel CHANNEL]` sends the built-in synthetic sample (`app/samples/reader-check-106.pdf`) or a file through the gate and the adapter and prints PASS (exit 0), FAIL (1, with a plain reason) or NOT CONFIGURED (2); it never prints the key and masks ID numbers of a `--file`.
+- Never run against the real API; tests use a mock transport. Details: [DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md), "Reading with Claude".
 
 ### Forced sign-in steps
 
@@ -201,6 +214,10 @@ An outermost middleware (`main.ServerErrors`) turns any unexpected exception int
 ### Several lines of one kind from one issuer
 
 A line is identified by `(case_id, kind, owner_identifier, issuer, occurrence)`. `assign` with `new_line: true` takes the next `occurrence`, and the label shows it from 2 on (`אישור בנק 867 (2)`): two accounts at one bank, or two employers with one name. Copying a case to a new year keeps every line and its occurrence.
+
+### Worker health
+
+`python -m app.worker check` is the worker container's health check: healthy when the schema is at head and this host's heartbeat is newer than about 280 s (the OCR budget plus `TIK_CLAUDE_TIMEOUT_SECONDS` plus a margin); the job loop refreshes the heartbeat after each document. `/api/ready` still treats a heartbeat older than 120 s as not ready, so one long OCR-plus-Claude document can make readiness flip to 503 briefly (noted by the deployment agent; a one-line alignment in `app/api/health.py`).
 
 ### Previews and readiness
 

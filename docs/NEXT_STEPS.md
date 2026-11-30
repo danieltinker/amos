@@ -1,6 +1,6 @@
 # Prioritized implementation backlog
 
-This is the execution queue for a fresh agent, updated for release 0.2.0 (29 November 2026) including five fix rounds after three independent verifications (final commit `4dd2e0f`). Continue the existing implementation; do not restart from screenshots or rebuild an unrelated demo. Scope and owner inputs are in [AGENT_HANDOFF.md](AGENT_HANDOFF.md); evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md).
+This is the execution queue for a fresh agent, updated for release 0.2.0 (29 November 2026) including five fix rounds after three independent verifications, the rebuilt Claude reader and the go-live kit (final commit `660588a`, CI run 46328935088 green). Continue the existing implementation; do not restart from screenshots or rebuild an unrelated demo. Scope and owner inputs are in [AGENT_HANDOFF.md](AGENT_HANDOFF.md); evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md).
 
 ## 1. Done in 0.2.0 (from the 0.1.0 backlog)
 
@@ -21,6 +21,7 @@ This is the execution queue for a fresh agent, updated for release 0.2.0 (29 Nov
 | Verifier V1–V19 (fix rounds 1 and 2) | Identity check with recorded override; issuer choice and issuer-in-text rule; replace or new line for a taken line; reopen an approval; office-wide duplicates; reasons kept after filing; unclassified documents stay local; a model-only kind never files; isolated previews; staff-only dismissal reasons; true explanation sentences; problem codes and acknowledge; per-cause upload errors; one meaning for card counts; free-space readiness; streamed backups; lockout per account and address; one HSTS value; a seeded-case Hebrew 106 sample | `tests/test_integration_fixround.py`, `tests/test_integration_round2.py`; [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §8 |
 | Second verification (fix rounds 3 and 4) | One issuer rule for filing and approval; suggestions read against the line's current state; identity evidence includes unlabelled known numbers (scans); a reason for a new line in another person's name; clients open only their own uploads and approved filed documents; staff hints held out of the case until filed; a client's wrong upload no longer blocks the office's copy; moving a portal upload with a reason; removing a line created by a mistaken filing; reasons of at least 5 characters; candidates versus hints; uploads refused when storage is low; UI for all of these | `tests/test_integration_round3.py`, `tests/test_integration_round4.py`; UI final check |
 | Third verification (fix round 5) | A second line of one kind from one issuer (`occurrence`, migration `0006`); no bare 500 (`server_error` with a request id); no values or tracebacks in logs outside `test`; fixture readings count as identity evidence; Hebrew agreement in refusals | `tests/test_integration_round5.py`; not yet independently verified |
+| Go-live preparation | Claude reader on structured output with guards, retries, pause, usage and merge rules, `check-reader`; `make_env.py`, `bootstrap.sh`, `smoke_staging.py`, [GO_LIVE.md](GO_LIVE.md); worker health check; CI with the staging stack end to end | `tests/test_claude_reader.py`, `tests/test_make_env.py`, `tests/test_worker_health.py`; CI run 46328935088 ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §9) |
 
 ## 2. Gates before real client documents go in
 
@@ -28,8 +29,9 @@ The third independent verification (`2c01d0c`) found the system fit for a protec
 
 ### 2a. Software (what is left)
 
-1. **Independent check of fix round 5 and of the last UI touches** (`4dd2e0f`, `2918aff`): the second line from one issuer, the `server_error` answer and the log rule were checked by the builders' tests, the documentation pass's test run and the planner's own reproduction through the API; the UI touches by the UI builder's browser walk in the test environment. None of it was seen by the independent verifier.
+1. **Independent check of fix round 5, the last UI touches, the rebuilt reader and the go-live kit** (`4dd2e0f`, `2918aff`, `660588a`). For round 5 and the UI: the second line from one issuer, the `server_error` answer and the log rule were checked by the builders' tests, the documentation pass's test run and the planner's own reproduction through the API; the UI touches by the UI builder's browser walk in the test environment. The reader rests on its mocked tests and the go-live kit on CI. None of it was seen by the independent verifier.
 2. **F3, a completion request on a document filed under an identity override.** The request reaches the client named in the case, who is then asked to complete another person's document. Since `2918aff` the document panel warns staff and asks for a deliberate confirm before sending it. The server does not enforce this: a direct API call still sends the request without a warning. A server-side rule is the remaining work.
+3. **Readiness versus the worker's health window.** `/api/ready` fails when the heartbeat is older than 120 s, while the worker health check allows about 280 s; one long OCR-plus-Claude document can make readiness flip to 503 briefly. A one-line alignment in `app/api/health.py`.
 
 ### 2b. Owner-only (decisions, accounts and infrastructure; no code)
 
@@ -38,11 +40,12 @@ Each needs a named person, a date and a written result. Until all are passed, st
 1. **A real mailbox test**: a dedicated test mailbox; synthetic PDFs, an unsupported attachment, a forwarded and an oversize message from real mail clients; inbox, problems list and "מייל" card checked, mail only marked read. If the office's provider refuses passwords, this waits for OAuth (§3).
 2. **A Meta WhatsApp test number** with a real handshake, signature behind Caddy, and a real media download ([WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md) §3); the media host and the 7-day window confirmed from Meta's pages.
 3. **SMTP code delivery**, if the portal is to be on, tested against the real server.
-4. **The Docker, Caddy and TLS build on the target server, with PostgreSQL 17**, through [DEPLOYMENT.md](DEPLOYMENT.md) §3.6 (certificate, `/api/ready` 200 including `disk`, test routes 404, OCR inside the container), backups copied off the host, and **a real backup and restore drill** there (§9.2); and the trial access decision (§3.7).
-5. **The accountant's review** of the catalog, the employer and issuer rules, the reading rules and the profit rule, on **authorised real samples** in a controlled setting, with results per document type and identity-check misses counted separately ([DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md)).
-6. **The portal visibility policy**: who may see what (today: own uploads, and approved filed documents with `can_view_documents`), and whether a staff identity override should change that.
-7. **A trial with the four staff on their own devices and phones**, including the authenticator app; record what confused them.
-8. Also before real documents: the privacy decision about the external reader (until then `TIK_EXTERNAL_EXTRACTOR=none`), virus scanning on or declined in writing, and the rest of [DEPLOYMENT.md](DEPLOYMENT.md) §13.
+4. **The real server.** CI run 46328935088 proved the image builds and the stack (PostgreSQL 17, app, worker, Caddy) starts healthy, migrates, files a document, reads a scan by OCR inside the container and restores a backup, on a GitHub runner with an internal certificate. What only the real server shows: the domain and a **public certificate** from Let's Encrypt, the provider's firewall, the Docker install and ufw steps of `deploy/bootstrap.sh`, backups copied off the host, and **a restore drill on that host** (§9.2); and the trial access decision (§3.7). [GO_LIVE.md](GO_LIVE.md) is the checklist.
+5. **The first real call to Claude**: the owner's `check-reader` with his key must print PASS; until then reading with Claude is unproven.
+6. **The accountant's review** of the catalog, the employer and issuer rules, the reading rules and the profit rule, on **authorised real samples** in a controlled setting, with results per document type and identity-check misses counted separately ([DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md)).
+7. **The portal visibility policy**: who may see what (today: own uploads, and approved filed documents with `can_view_documents`), and whether a staff identity override should change that.
+8. **A trial with the four staff on their own devices and phones**, including the authenticator app; record what confused them.
+9. Also before real documents: the privacy decision about the external reader for **real** documents (the trial's approval covers test documents only), `TIK_EXTERNAL_ALLOW_UNCLASSIFIED` set back to `no` unless the office decides otherwise in writing, virus scanning on or declined in writing, and the rest of [DEPLOYMENT.md](DEPLOYMENT.md) §13.
 
 ## 3. Software work, re-prioritised
 

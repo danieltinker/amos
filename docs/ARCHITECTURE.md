@@ -36,7 +36,7 @@ Notes:
 - Staff "add documents" uploads, `.eml` uploads, portal uploads, IMAP mail and WhatsApp media all end in the same `pipeline.ingest()`. Connectors never choose a case.
 - The malware scan (`app/malware.py`, ClamAV, optional) runs inside `ingest()` before any of our parsers read the bytes.
 - In staging the local analyzer and the page preview (`/api/documents/{id}/preview`) run in an isolated child process with time, CPU, memory and file-size limits and no secrets in its environment; in `test` both run inline.
-- The external reader is off unless every gate setting is present, and an unclassified document stays local unless `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes` ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6). A kind supplied only by the external reader never files automatically. No test or rehearsal has called the real Anthropic API.
+- The external reader (`app/claude_reader.py`) is off unless every gate setting is present; after the gate, a pause (after a rejected key) or a size or page guard can still keep a file local, and an unclassified document stays local unless `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes` ([AGENT_HANDOFF.md](AGENT_HANDOFF.md) §6). A kind supplied only by the external reader never files automatically. No test or rehearsal has called the real Anthropic API.
 - Staff and connector uploads are deduplicated by content hash against the same case, filed copies (a client's portal copy only once approved) and unfiled office copies; dismissed copies never block. Portal uploads deduplicate only within the client's case.
 - Filing and approval check identity against the document's evidence (`app/identity.py`): when it names known people and the line owner is not among them, a person must record a reason (`identity_override`). A new line in another person's name and moving a portal upload also need a recorded reason. A document with no evidence is not blocked.
 - A client opens only its own uploads and approved filed documents of cases it may view (`serializers.client_may_open`); a staff hint keeps an upload out of the case until it is filed.
@@ -236,7 +236,7 @@ stateDiagram-v2
 
 Unchanged from 0.1.0. Operation identity and digest prevent duplicate simulated writes. `verified` means a simulator acknowledgment/data echo only. No official tax calculation, booking, DAT or report exists. Historical verified operations do not automatically validate a subsequently changed case. The real connector must bind approvals to vendor destination state, mapping/version and source data, then handle partial failures and correction semantics.
 
-## Current staging deployment (designed, not yet run in containers)
+## Current staging deployment (run in CI, not yet on a real server)
 
 ```mermaid
 flowchart TD
@@ -251,7 +251,7 @@ flowchart TD
     Worker --> Scan
 ```
 
-`compose.staging.yaml` puts Caddy and the app on an `edge` network, the database, app, worker and ClamAV on an internal `backend` network, and gives the worker and ClamAV an `egress` network. Only Caddy publishes ports. The containers are configured with a read-only root filesystem and dropped capabilities. None of this was executed: no image was built and no container started ([DEPLOYMENT.md](DEPLOYMENT.md) §14).
+`compose.staging.yaml` puts Caddy and the app on an `edge` network, the database, app, worker and ClamAV on an internal `backend` network, and gives the worker and ClamAV an `egress` network. Only Caddy publishes ports. The containers are configured with a read-only root filesystem and dropped capabilities. CI run 46328935088 built the image and ran this stack on a GitHub runner, with Caddy's internal certificate for `tik.localhost` ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §9); it has not yet run on a real server with a public certificate.
 
 ## Target protected staging and extraction boundary
 
