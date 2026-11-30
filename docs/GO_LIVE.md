@@ -138,10 +138,16 @@ On the office computer, signed in as a staff user. Use **הוספת מסמכים
    For those, the office first creates the test client (לקוחות → new client) with the ID number
    that appears in the file.
 
-With the Claude reader on, a document the server could not read fully may also be sent to Claude,
-but only when the gate allows it (never ID cards, never unrecognised WhatsApp files, only the
-channels set in `.env.staging`). The audit record of each document notes whether the external reader
-was called.
+With the Claude reader on, **every** document that arrives on an allowed channel (the ones listed in
+`TIK_EXTERNAL_CHANNELS`: in the trial settings, staff uploads marked "paper" or "email", and the
+portal) is also sent to Claude after the server has read it, not only the ones the server could not
+read. The gate holds back a document the server recognised as an ID card, and WhatsApp files of a
+restricted or unrecognised kind. The trial settings also set `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=yes`,
+which sends documents the server could not classify at all; that includes an ID-card photo the
+server failed to recognise, and is acceptable only because today's documents are test documents.
+Set it to `no` before any real client document. The audit record of each document notes whether the
+external reader was called, and הגדרות וכלים → חיבורים shows how many documents it read and the
+token counts.
 
 ## During the session: what to watch
 
