@@ -235,8 +235,13 @@ class Usage:
 class ReaderError(Exception):
     """A failed or skipped reading. `str()` is the code only: no key, document or model text."""
 
-    def __init__(self, code, *, status=None, request_id=None, usage=None, sent=True, attempts=1):
+    def __init__(self, code, *, status=None, request_id=None, usage=None, sent=True, attempts=1,
+                 api_error_type=None, api_error_message=None):
         super().__init__(code)
+        # The API's own error type and message describe the request, not the document. Only the
+        # operator's self-test prints them (through `describe_api_error`); never logged or stored.
+        self.api_error_type = api_error_type
+        self.api_error_message = api_error_message
         self.code = code
         self.status = status
         self.request_id = request_id
@@ -385,8 +390,10 @@ def validate_reply(text, pages=None) -> ExternalReading:
         if len(identifiers) >= MAX_ID_NUMBERS:
             break
     owner = normalise_digits(raw.person_id_number)
-    if owner and owner not in seen and len(identifiers) < MAX_ID_NUMBERS:
-        # The person the document is issued to is always part of the identity evidence.
+    if owner and owner not in seen:
+        # The person the document is issued to is always part of the identity evidence, whatever
+        # the cap: it takes the last slot when the list is full (verification 5, S8).
+        identifiers = identifiers[:MAX_ID_NUMBERS - 1]
         identifiers.append(IdNumber(value=owner, label='person_id_number', category='person_id',
                                     checksum_valid=id_check_digit_valid(owner)))
     fields = []
@@ -561,6 +568,33 @@ def _error_code(status, body) -> str:
     return 'rejected'
 
 
+def _api_error_fields(body):
+    error = body.get('error') if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return None, None
+    kind, message = error.get('type'), error.get('message')
+    return (str(kind)[:100] if kind is not None else None,
+            str(message)[:2000] if message is not None else None)
+
+
+API_DETAIL_LIMIT = 300
+KEY_PATTERN = re.compile(r'sk-ant-[A-Za-z0-9_\-]+')
+
+
+def describe_api_error(error, key='') -> str | None:
+    """`type: message` from a non-2xx answer, for the operator's terminal only: control characters
+    removed, anything that looks like a key replaced by [key], at most 300 characters."""
+    kind, message = getattr(error, 'api_error_type', None), getattr(error, 'api_error_message', None)
+    if not kind and not message:
+        return None
+    text = ': '.join(part for part in (kind, message) if part)
+    if key:
+        text = text.replace(key, '[key]')
+    text = KEY_PATTERN.sub('[key]', text)
+    text = ''.join(ch for ch in text if unicodedata.category(ch) not in ('Cc', 'Cf'))
+    return re.sub(r'\s+', ' ', text).strip()[:API_DETAIL_LIMIT]
+
+
 def _retry_after(response) -> float | None:
     raw = response.headers.get('retry-after')
     try:
@@ -625,8 +659,10 @@ class ClaudeExtractor:
                 if response.status_code == 200:
                     return data, request_id, attempt, usage
                 code = _error_code(response.status_code, data)
+                api_type, api_message = _api_error_fields(data)
                 error = ReaderError(code, status=response.status_code, request_id=request_id,
-                                    usage=usage, attempts=attempt)
+                                    usage=usage, attempts=attempt, api_error_type=api_type,
+                                    api_error_message=api_message)
                 if not error.retriable or attempt == MAX_ATTEMPTS:
                     raise error
                 wait = _retry_after(response)
