@@ -12,13 +12,14 @@ import logging
 import os
 import signal
 import socket
+import sys
 import threading
 import time
 
 from .config import ROOT, Settings, debug_tracebacks
 from .connectors import email as email_connector
 from .connectors import whatsapp as whatsapp_connector
-from .db import ConnectorState, current_revision, database, head_revision
+from .db import ConnectorState, current_revision, database, head_revision, make_engine
 from .extraction import extractor_for, external_from_settings
 from .pipeline import process_job
 
@@ -72,7 +73,10 @@ def _process_jobs(runtime) -> int:
         if not handled:
             break
         done += 1
-    runtime.processed += done
+        runtime.processed += 1
+        # A batch of slow documents (OCR) must not look like a stuck worker; heartbeat() is
+        # throttled to one write per HEARTBEAT_SECONDS.
+        _step('heartbeat', lambda: heartbeat(runtime))
     return done
 
 
@@ -154,7 +158,57 @@ def wait_for_schema(runtime, stop_event) -> bool:
     return False
 
 
+HEALTH_MIN_AGE = 90
+
+
+def health_max_age(cfg) -> int:
+    """Longest silence that still means 'alive': one document may take the whole OCR budget plus
+    the external reader's timeout before the next heartbeat, plus a margin."""
+    from .analysis.reading import OCR_TOTAL_SECONDS
+    return max(HEALTH_MIN_AGE, int(OCR_TOTAL_SECONDS + cfg.claude_timeout_seconds + 60))
+
+
+def health_check(settings=None, max_age=None, hostname=None) -> tuple[bool, str]:
+    """Is the worker loop in THIS container alive? For the container health check.
+
+    Healthy when the schema is at head and this host's heartbeat is younger than `max_age`
+    seconds (default: health_max_age, about 280 s with the default settings). A worker that runs but is stuck stops beating and turns unhealthy. Reads only; never
+    migrates; the message holds no secrets.
+    """
+    cfg = (settings if settings is not None else Settings()).prepare()
+    max_age = max_age or health_max_age(cfg)
+    engine = make_engine(cfg)
+    try:
+        with engine.connect() as connection:
+            current = current_revision(connection)
+        head = head_revision()
+        if current != head:
+            return False, f'schema at {current}, waiting for {head}'
+        _, factory = database(cfg, migrate=False)
+        with factory() as db:
+            row = db.get(ConnectorState, HEARTBEAT_KEY)
+            value = dict(row.value) if row else {}
+    except Exception as exc:
+        return False, f'database check failed ({type(exc).__name__})'
+    finally:
+        engine.dispose()
+    if not value:
+        return False, 'no heartbeat yet'
+    host = hostname or socket.gethostname()
+    if value.get('host') != host:
+        return False, 'the last heartbeat came from another host, not from this worker'
+    age = time.time() - float(value.get('last_beat_at', 0))
+    if age > max_age:
+        return False, f'last heartbeat {age:.0f}s ago (limit {max_age}s): stuck or stopped'
+    return True, f'heartbeat {age:.0f}s ago, {value.get("processed", 0)} documents processed'
+
+
 def main():
+    if sys.argv[1:] == ['check']:
+        logging.basicConfig(level=logging.WARNING)
+        ok, message = health_check()
+        print(('healthy: ' if ok else 'unhealthy: ') + message)
+        sys.exit(0 if ok else 1)
     logging.basicConfig(level=os.getenv('TIK_LOG_LEVEL', 'INFO').upper(),
                         format='%(asctime)s %(levelname)s %(name)s %(message)s')
     quiet_http_logging()
