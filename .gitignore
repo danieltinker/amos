@@ -8,3 +8,6 @@ __pycache__/
 test-results/
 *.sqlite*
 *.log
+dist-mock/
+.env.*
+!.env*.example

@@ -17,7 +17,7 @@ def prepare_packet(db,case_id,actor):
     if not reqs or any(r.status not in ['approved','not_required'] for r in reqs):
         raise HTTPException(409,'כל הדרישות חייבות להיבדק ולאושר לפני הכנת חבילה')
     unresolved = db.scalar(select(Document.id).where(Document.case_id==case_id,
-                          Document.status.not_in(['approved','superseded'])).limit(1))
+                          Document.status.not_in(['approved','superseded','dismissed'])).limit(1))
     if unresolved: raise HTTPException(409,'יש חומר נוסף בתיק שעדיין לא הוכרע')
     docs = [db.get(Document,r.document_id) for r in reqs if r.document_id and r.status=='approved']
     packet = LiramTaxPacket(case_id=case.id,year=case.year,case_version=case.version,

@@ -1,3 +1,5 @@
+# Isolated TEST stack: synthetic data only, test sign-in helpers enabled, app on loopback.
+# Not for real documents. For a protected deployment use compose.staging.yaml (docs/DEPLOYMENT.md).
 services:
   db:
     image: postgres:17
@@ -14,7 +16,13 @@ services:
       retries: 15
     networks: [private_test]
   app:
-    build: .
+    # The `test` stage contains the synthetic fixtures and sets TIK_ENV=test. The deployable
+    # staging stack is compose.staging.yaml.
+    build:
+      context: .
+      target: test
+    # deploy/entrypoint.sh: apply migrations, then serve (in-process worker thread, TIK_WORKERS=1).
+    command: ["web"]
     environment:
       TIK_ENV: test
       TIK_DATA_DIR: /data
@@ -26,10 +34,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    networks: [private_test]
+    # Docker does not publish ports of a container that is only on an internal network, so the
+    # app also joins `loopback`, a normal bridge network used for the 127.0.0.1 port. The database
+    # stays on the internal network only. (That bridge also gives the app outbound access; the
+    # test stack has no connector credentials, so nothing is fetched or sent.)
+    networks: [private_test, loopback]
 volumes:
   test_postgres:
   test_objects:
 networks:
   private_test:
     internal: true
+  loopback: {}

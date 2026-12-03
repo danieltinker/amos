@@ -1,0 +1,241 @@
+{
+  "106-maya-2025.pdf": {
+    "kind": "106",
+    "year": 2025,
+    "identifiers": [
+      "000000001",
+      "945000012"
+    ],
+    "issuer": "אור ים דוגמה בע\"מ",
+    "declared_pages": 2,
+    "ocr": false,
+    "storage": "logical"
+  },
+  "106-maya-2025-scan.jpg": {
+    "kind": "106",
+    "year": 2025,
+    "identifiers": [
+      "000000001",
+      "945000012"
+    ],
+    "issuer": "אור ים דוגמה בע\"מ",
+    "declared_pages": 2,
+    "ocr": true,
+    "complete": false
+  },
+  "106-maya-2025-employer-a.pdf": {
+    "kind": "106",
+    "year": 2025,
+    "identifiers": [
+      "000000001",
+      "945000046"
+    ],
+    "issuer": "EMPLOYER-A סניף ירושלים",
+    "declared_pages": 1,
+    "ocr": false,
+    "storage": "logical"
+  },
+  "106-noam-2025-visual.pdf": {
+    "kind": "106",
+    "year": 2025,
+    "identifiers": [
+      "000000002",
+      "945000020"
+    ],
+    "issuer": "מאפיית השכונה דוגמה",
+    "declared_pages": 1,
+    "ocr": false,
+    "storage": "visual"
+  },
+  "867-maya-2025.pdf": {
+    "kind": "867",
+    "year": 2025,
+    "identifiers": [
+      "000000001"
+    ],
+    "issuer": "בנק הדוגמה לישראל",
+    "ocr": false,
+    "storage": "logical"
+  },
+  "867-maya-2025-scan.png": {
+    "kind": "867",
+    "year": 2025,
+    "identifiers": [
+      "000000001"
+    ],
+    "issuer": "בנק הדוגמה לישראל",
+    "ocr": true
+  },
+  "867-joint-maya-noam-2025.pdf": {
+    "kind": "867",
+    "year": 2025,
+    "identifiers": [
+      "000000001",
+      "000000002"
+    ],
+    "issuer": "בנק הדוגמה לישראל",
+    "ocr": false,
+    "storage": "logical"
+  },
+  "provident-dana-2025.pdf": {
+    "kind": "provident",
+    "year": 2025,
+    "identifiers": [
+      "000000003"
+    ],
+    "issuer": "גמל דוגמה בע\"מ",
+    "ocr": false,
+    "storage": "logical"
+  },
+  "provident-dana-2025-scan.pdf": {
+    "kind": "provident",
+    "year": 2025,
+    "identifiers": [
+      "000000003"
+    ],
+    "issuer": "גמל דוגמה בע\"מ",
+    "ocr": true
+  },
+  "pension-noam-2025.pdf": {
+    "kind": "pension",
+    "year": 2025,
+    "identifiers": [
+      "000000002"
+    ],
+    "issuer": "פנסיה ותיקה דוגמה בע\"מ",
+    "ocr": false,
+    "storage": "logical"
+  },
+  "btl-maternity-maya-2025.pdf": {
+    "kind": "maternity",
+    "year": 2025,
+    "identifiers": [
+      "000000001"
+    ],
+    "ocr": false,
+    "storage": "logical"
+  },
+  "btl-maternity-maya-2025-photo.jpg": {
+    "kind": "maternity",
+    "year": 2025,
+    "identifiers": [
+      "000000001"
+    ],
+    "ocr": true
+  },
+  "btl-reserve-noam-2025.pdf": {
+    "kind": "reserve_duty",
+    "year": 2025,
+    "identifiers": [
+      "000000002"
+    ],
+    "ocr": false,
+    "storage": "logical"
+  },
+  "life-insurance-dana-2025.pdf": {
+    "kind": "life_insurance",
+    "year": 2025,
+    "identifiers": [
+      "000000003"
+    ],
+    "issuer": "ביטוח דוגמה בע\"מ",
+    "ocr": false,
+    "storage": "logical"
+  },
+  "857-noam-2025.pdf": {
+    "kind": "857",
+    "year": 2025,
+    "identifiers": [
+      "945000038",
+      "000000002"
+    ],
+    "issuer": "לקוח עסקי דוגמה בע\"מ",
+    "ocr": false,
+    "storage": "logical"
+  },
+  "receipt-noam-2025.pdf": {
+    "kind": "receipt",
+    "year": 2025,
+    "identifiers": [
+      "000000002"
+    ],
+    "issuer": "סטודיו דוגמה",
+    "ocr": false,
+    "storage": "logical"
+  },
+  "tax-invoice-maya-2025.pdf": {
+    "kind": "tax_invoice",
+    "year": 2025,
+    "identifiers": [
+      "510000011",
+      "000000001"
+    ],
+    "issuer": "ספק דוגמה בע\"מ",
+    "ocr": false,
+    "storage": "logical"
+  },
+  "arnona-noam-2025.pdf": {
+    "kind": "arnona",
+    "year": 2025,
+    "identifiers": [
+      "000000002"
+    ],
+    "ocr": false,
+    "storage": "logical"
+  },
+  "vehicle-license-dana.pdf": {
+    "kind": "vehicle_license",
+    "year": null,
+    "identifiers": [
+      "000000003"
+    ],
+    "ocr": false,
+    "storage": "logical"
+  },
+  "car-insurance-ambiguous-dana.pdf": {
+    "kind": null,
+    "year": 2025,
+    "identifiers": [
+      "000000003"
+    ],
+    "ocr": false,
+    "storage": "logical"
+  },
+  "106-unknown-person-2025.pdf": {
+    "kind": "106",
+    "year": 2025,
+    "identifiers": [
+      "000000018"
+    ],
+    "issuer": "אור ים דוגמה בע\"מ",
+    "declared_pages": 1,
+    "ocr": false,
+    "storage": "logical"
+  },
+  "irrelevant-flyer.pdf": {
+    "kind": null,
+    "year": null,
+    "identifiers": [],
+    "ocr": false,
+    "storage": "logical"
+  },
+  "106-maya-2025-reversed-layer.pdf": {
+    "kind": "106",
+    "year": 2025,
+    "identifiers": [
+      "000000001",
+      "945000012"
+    ],
+    "issuer": "אור ים דוגמה בע\"מ",
+    "declared_pages": 2,
+    "ocr": false,
+    "storage": "reversed-layer",
+    "complete": false
+  },
+  "email-signature.png": {
+    "kind": null,
+    "year": null,
+    "identifiers": [],
+    "ocr": true
+  }
+}

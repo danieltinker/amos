@@ -1,89 +1,103 @@
 # Prioritized implementation backlog
 
-This is the execution queue for a fresh agent. Continue the existing implementation; do not restart from screenshots or rebuild an unrelated demo. Scope and owner inputs are in [AGENT_HANDOFF.md](AGENT_HANDOFF.md).
+This is the execution queue for a fresh agent, updated for release 0.2.0 (29 November 2026) including five fix rounds after three independent verifications, the rebuilt Claude reader and the go-live kit (final commit `660588a`, CI run 46328935088 green). Continue the existing implementation; do not restart from screenshots or rebuild an unrelated demo. Scope and owner inputs are in [AGENT_HANDOFF.md](AGENT_HANDOFF.md); evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md).
 
-## Milestone A — trustworthy shared test foundation
+## 1. Done in 0.2.0 (from the 0.1.0 backlog)
 
-### A1. Reproduce and establish migrations
+| Old item | Done | Evidence |
+| --- | --- | --- |
+| A1 migrations | Alembic `0001`–`0006`; a populated 0.1.0 database upgrades | `test_migrations.py` on SQLite and PostgreSQL |
+| A1 PostgreSQL path | Full suite on PostgreSQL 16.2, including concurrency and idempotency | [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §2 |
+| A1 separate worker | `python -m app.worker` with heartbeat, `/api/ready`, SIGTERM handling, logging by exception type | `test_foundation_worker.py`; rehearsal step 4 |
+| A1 coordinated backup/restore | `scripts/backup.py` (PostgreSQL dump plus originals, hashes, refuses to overwrite) | `test_backup_postgres.py`; rehearsal steps 8–10 (on the build machine) |
+| A2 staff identity | Password sign-in, lockout, throttling, authenticator, forced steps, admin users screen, CLI; test routes not registered in staging | `test_auth_*`; staging walkthrough |
+| A2 contacts and grants | Contacts per client with viewing rights; new cases copy grants; client editing, new year; client requests answered by staff | `test_clients_*` |
+| A3 gate before external calls | `routing.decide_route` before any external call, for every channel | `test_e2e_gate.py` |
+| A3 file safety (part) | Malware scan hook before parsing; analyzer in an isolated child process; body limits including chunked uploads; safe file names | `test_intake_malware.py`, `test_integration_security.py`, `test_analysis_hostile.py` |
+| A3 provenance | Audit records provider, engine, version, route, owner basis, `external_called` | `test_intake_pipeline.py` |
+| B1 WhatsApp connector (code) | Handshake, signed events, media download with retries, host allow-list, token pause | `test_whatsapp_*` over a mock transport |
+| B3 UX (part) | Frontend split into modules with typed API; inbox-first screens; no `prompt()`; forced-step screens; history as sentences; undo for "not relevant" | Typecheck, build, headless-Chrome walkthrough |
+| New | Local analyzer (PDF text, Hebrew OCR, rules); email intake (`.eml` and IMAP); suggestions with one-click filing; deployment package and CI workflow | See the test report |
+| Verifier V1–V19 (fix rounds 1 and 2) | Identity check with recorded override; issuer choice and issuer-in-text rule; replace or new line for a taken line; reopen an approval; office-wide duplicates; reasons kept after filing; unclassified documents stay local; a model-only kind never files; isolated previews; staff-only dismissal reasons; true explanation sentences; problem codes and acknowledge; per-cause upload errors; one meaning for card counts; free-space readiness; streamed backups; lockout per account and address; one HSTS value; a seeded-case Hebrew 106 sample | `tests/test_integration_fixround.py`, `tests/test_integration_round2.py`; [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §8 |
+| Second verification (fix rounds 3 and 4) | One issuer rule for filing and approval; suggestions read against the line's current state; identity evidence includes unlabelled known numbers (scans); a reason for a new line in another person's name; clients open only their own uploads and approved filed documents; staff hints held out of the case until filed; a client's wrong upload no longer blocks the office's copy; moving a portal upload with a reason; removing a line created by a mistaken filing; reasons of at least 5 characters; candidates versus hints; uploads refused when storage is low; UI for all of these | `tests/test_integration_round3.py`, `tests/test_integration_round4.py`; UI final check |
+| Third verification (fix round 5) | A second line of one kind from one issuer (`occurrence`, migration `0006`); no bare 500 (`server_error` with a request id); no values or tracebacks in logs outside `test`; fixture readings count as identity evidence; Hebrew agreement in refusals | `tests/test_integration_round5.py`; not yet independently verified |
+| Go-live preparation | Claude reader on structured output with guards, retries, pause, usage and merge rules, `check-reader`; `make_env.py`, `bootstrap.sh`, `smoke_staging.py`, [GO_LIVE.md](GO_LIVE.md); worker health check; CI with the staging stack end to end | `tests/test_claude_reader.py`, `tests/test_make_env.py`, `tests/test_worker_health.py`; CI run 46328935088 ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §9) |
+| Fourth verification (R1–R4, K2) and readiness | Automatic filing decided from the local reading alone (`eb4a1b1`); paused reader shown as a warning (`eb4a1b1`); bootstrap checks app, proxy and certificate on loopback, exit 3 for a missing certificate (`3fb501f`); `/api/ready` uses the worker check's heartbeat limit (`54fcfa4`, closing the 120 s versus about 280 s item) | [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §10 |
+| Fifth verification and its re-check (S1–S3, S5, S6, S9) | A reply never leaves a document worse off than the local reading (a null kind on both sides stays `unrecognised`; a merge failure restores the local outcome); the reader's owner pre-fills only when nobody chose another client and the local reading names no one else; reader-only line values give low confidence (`cad654f`); walkthrough rehearsal and wording in GO_LIVE | [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §11 |
+| S8 and the self-test's error line (`b7236bf`) | The reply's own person ID is always part of its evidence, whatever the 20-number cap; `check-reader` prints the API's own error (`API said: …`, operator terminal only), a 404 sentence and a hint to retry a first-call timeout | `tests/test_claude_reader.py`; the verifier's check on `820e6f4` ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §11) |
 
-- Run the pinned baseline and retain exact results; reconcile any failure before changing architecture.
-- Introduce versioned database migrations with an initial schema and a tested upgrade from a populated synthetic v0.1.0 database. `create_all` must not silently stand in for migrations.
-- Execute the PostgreSQL/container path; repeat transactional, stale-version, duplicate-input and four-employee scenarios there.
-- Add a separate worker process with explicit lifecycle, healthy/failed queue visibility and bounded resource usage. Current daemon-thread polling and exception swallowing need operational replacement.
-- Prove coordinated database/object backup and restore. Define permitted recovery targets with the owner; restore must not replay unverified external operations.
+## 2. Gates before real client documents go in
 
-Acceptance: fresh install and upgrade both work; restart and recovery preserve receipts and evidence; concurrent workers/staff cannot lose approved changes; PostgreSQL results are recorded independently from SQLite.
+The third independent verification (`2c01d0c`) found the system fit for a protected staging trial with test documents, and not yet for real client documents; the fourth (`660588a`, reader and go-live kit) found the reader safe for a trial with test documents once R1–R3 were fixed (they were, in `eb4a1b1`); the fifth (`e8695bd`) confirmed in 1,808 differential runs that the reader never makes a document file, and found S1–S6. Its remaining gates split into software work and owner-only work.
 
-### A2. Identity, grants and customer administration
+### 2a. Software (what is left)
 
-- Add a real contact enrollment/verification flow, grant administration, revocation, controlled number changes and recovery.
-- Separate upload from view/download capability; make spouse, representative and company access explicit.
-- Replace test staff access with managed authentication and MFA; remove test OTP/staff bypass routes from any deployable internet-facing configuration rather than hiding their buttons.
-- Complete client editing, typed entity relationships, separate VAT category, capital-declaration flag and year/period management. Confirm the optional license meaning.
-- Expand row-level import preview beyond names, with provenance and conflict decisions; never automatically remove absent clients.
+1. **Independent check of what no verifier has confirmed.** Exactly: fix round 5 and the last UI touches (`4dd2e0f`, `2918aff`); the bootstrap's three checks and exit 3 (`3fb501f`) and the shared readiness limit (`54fcfa4`), which ran only in the builders' tests and CI (runs 46334697593 and 46334701523 on `e8695bd`). The fifth pass's fixes S1–S3 (`cad654f`, merged as `323a4f6`) were re-checked independently; that re-check could not reach a client named by an authorised email sender, a rendered browser check or a real API call. The reader merge rule of `eb4a1b1` was confirmed by the fifth pass ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §11). `b7236bf` (S8 and the self-test's `API said:` line) was checked by the verifier on `820e6f4`. A green CI run on the commit that is deployed is also required (`98cbc90` is green: run 46338659100).
+2. **F3, a completion request on a document filed under an identity override.** The request reaches the client named in the case, who is then asked to complete another person's document. Since `2918aff` the document panel warns staff and asks for a deliberate confirm before sending it. The server does not enforce this: a direct API call still sends the request without a warning. A server-side rule is the remaining work.
+3. **S4 (polish): the note after filing.** When staff file a pre-filled suggestion whose owner only the Claude reader found, the document afterwards shows `identity_note: no_id_found` ("no ID found") although the reader reported an ID. It should say the ID came only from the additional reading.
+4. **S7 (minor): the explanation when a pre-fill is refused.** When the reader's owner is refused as a pre-fill, the explanation still says `model_owner` ("the owner was proposed by the external reading") although the suggestion is the local one; it should be the local explanation (`owner_unknown`, `weak_hint`), with the reader's number only in the reason line. Suggested fix: use `_model_owner_code` only when `prefer_reader_owner` actually pre-filled.
+5. **S10 (minor) and S11 (polish): cleaning the self-test's `API said:` line.** `describe_api_error` in `app/claude_reader.py` masks keys before it removes invisible characters, so a key echoed by the API with an invisible character inside it would be printed partly unmasked (operator's terminal only), and a newline is removed instead of becoming a space. Fix: turn control whitespace into spaces, remove the other control and format characters, and only then mask; add a test with a zero-width space inside the key.
+6. **Move the API version pin to `2026-10-21`** after one successful real call. The reader pins `anthropic-version: 2023-06-01`; the changes listed for the newer version do not touch its request (checked against the documentation on 30 November 2026, [DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md), "Reading with Claude"), so this is a one-line change followed by another `check-reader`.
 
-Acceptance: new authorized clients can actually enter the portal; ungranted clients cannot; revoked sessions/grants stop access; unknown accounts do not leak existence; two staff changes produce controlled conflicts.
+### 2b. Owner-only (decisions, accounts and infrastructure; no code)
 
-### A3. File safety before any external provider
+Each needs a named person, a date and a written result. Until all are passed, staging holds synthetic documents only.
 
-- Add private managed storage, malware quarantine, safe preview derivatives and bounded parser isolation.
-- **Move channel/privacy/provider routing before `extractor.extract()`.** Current code checks sensitive WhatsApp classes only after a local fixture lookup. Do not wire Claude into that position unchanged.
-- Unknown/unapproved WhatsApp content stays local/restricted. Document text and model output cannot relax this rule.
-- Define original/object/SQL recovery and orphan reconciliation; originals must survive retries and partial failures.
-- Implement verified HEIC conversion and mixed-document/page lineage. Add unsupported/encrypted/corrupt/oversized/active-file cases and clear user recovery.
-- Add correct extractor/model/prompt/mapping provenance; current worker audit uses a fixture label.
+1. **A real mailbox test**: a dedicated test mailbox; synthetic PDFs, an unsupported attachment, a forwarded and an oversize message from real mail clients; inbox, problems list and "מייל" card checked, mail only marked read. If the office's provider refuses passwords, this waits for OAuth (§3).
+2. **A Meta WhatsApp test number** with a real handshake, signature behind Caddy, and a real media download ([WHATSAPP_INTAKE.md](WHATSAPP_INTAKE.md) §3); the media host and the 7-day window confirmed from Meta's pages.
+3. **SMTP code delivery**, if the portal is to be on, tested against the real server.
+4. **The real server.** CI run 46328935088 proved the image builds and the stack (PostgreSQL 17, app, worker, Caddy) starts healthy, migrates, files a document, reads a scan by OCR inside the container and restores a backup, on a GitHub runner with an internal certificate. What only the real server shows: the domain and a **public certificate** from Let's Encrypt, the provider's firewall, the Docker install and ufw steps of `deploy/bootstrap.sh`, backups copied off the host, and **a restore drill on that host** (§9.2); and the trial access decision (§3.7). [GO_LIVE.md](GO_LIVE.md) is the checklist.
+5. **The first real call to Claude**: the owner's `check-reader` with his key must print PASS; until then reading with Claude is unproven.
+6. **The accountant's review** of the catalog, the employer and issuer rules, the reading rules and the profit rule, on **authorised real samples** in a controlled setting, with results per document type and identity-check misses counted separately ([DOCUMENT_ANALYSIS.md](DOCUMENT_ANALYSIS.md)).
+7. **The portal visibility policy**: who may see what (today: own uploads, and approved filed documents with `can_view_documents`), and whether a staff identity override should change that.
+8. **A trial with the four staff on their own devices and phones**, including the authenticator app; record what confused them.
+9. Also before real documents: the privacy decision about the external reader for **real** documents (the trial's approval covers test documents only), `TIK_EXTERNAL_ALLOW_UNCLASSIFIED` set back to `no` unless the office decides otherwise in writing, virus scanning on or declined in writing, and the rest of [DEPLOYMENT.md](DEPLOYMENT.md) §13.
 
-Acceptance: blocked files never reach preview or a provider; unauthorized/unknown routes never transmit document bytes; failures retain originals and show a specific staff action. These are new tests, not claims made by the 49-test baseline.
+## 3. Software work, re-prioritised
 
-## Milestone B — real intake in independent test accounts
+### Priority 1 — helps the gates above
 
-### B1. WhatsApp connector
+- **Real-sample evaluation harness.** Run the analyzer and the identity evidence over an authorised folder outside the repository and produce a per-type table without storing page text or committing samples.
+- **Alerting on low disk.** `/api/ready` and `507 storage_full` exist; nothing alerts by itself.
+- **The "why" after a person files.** After a staff filing, `filed_reasons` says only who filed it; keep the analyzer's evidence beside it.
+- **One reason prompt per mismatch.** A clerk is asked for a reason at filing and again at approval for the same identity mismatch; correct but repetitive.
+- **A hostile file through the isolated preview** in staging.
 
-- Implement provider verification handshake, credential configuration and authorized test-number setup.
-- Fetch media through the official path; validate identity/type/size, handle expiring identifiers/URLs, and avoid arbitrary URL fetching.
-- Make event receipt, durable media storage and customer confirmation distinct states. Test duplicate/out-of-order events, batches, partial failures and rate limits.
-- Support unknown/shared senders without disclosing or choosing an arbitrary case. Ordinary text remains a communication item, not an instruction to execute accounting actions.
-- Recheck current provider content/messaging policies before enabling acknowledgments. Office-number coexistence and migration happen later after acceptance.
+### Priority 2 — before a wider trial
 
-Acceptance: real permitted attachments from a separate test number traverse the same stored-receipt/review workflow as portal files; no success is sent after media failure.
+- **OAuth for mailboxes that refuse passwords** (Microsoft 365, and Google Workspace tenants without app passwords). Until then such offices add mail by hand.
+- **One joint document for two clients** (a joint bank 867): filed for one client only today; linking the same original to a second case is a product decision.
+- **Asking a client for a missing document** beyond "העתקת הודעה ללקוח" (which only copies a ready text): sending it, or a portal link, is a product decision (no autonomous reminders).
+- **Portal for email-only contacts** (`request-code` looks contacts up by phone only); SMTP delivery tested against a real server.
+- **HEIC conversion, multi-page photo grouping, mixed-document PDFs** with page lineage.
+- **Private versioned object storage** and orphan reconciliation between files and SQL.
+- **Webhook rate limiting at the proxy**, and a decision whether `/api/ready` stays public.
+- **A stronger sign-in limit than the account-wide backstop** (about 4,800 guesses a day from many addresses) if the site stays open to the internet: for example the trial restriction permanently, or single sign-on.
+- **WhatsApp acknowledgments**, only if wanted: fixed wording after durable storage, under Meta's messaging rules.
+- Keyboard, screen-reader and phone layout tests; review of the UI copy by the office.
 
-### B2. Claude extraction and evaluation
+### Priority 3 — product completeness (old A2/B3/C items still open)
 
-- Select and configure the exact model/endpoint only after verifying permitted data handling, retention and access controls. No credentials in source or UI.
-- Keep tools disabled; inputs are untrusted documents, outputs are strict proposals. Add schema limits, timeout/retry/budget behavior and safe failure reporting.
-- Build an authorized synthetic/de-identified labeled corpus: owner/role, year, issuer, type, pages, amount, source code and evidence. Split evaluation examples from tuning examples.
-- Measure critical identity/year/amount errors and per-type precision separately from auto-match coverage. Do not use model confidence alone as a filing decision.
-- Test prompt-injection text, wrong owner/year, multiple issuers, conflicting revisions, null-versus-zero, mixed pages, locale/decimal formats and unavailable providers.
+- Typed entity relationships (spouse, representative, company), separate VAT category, capital-declaration flag, license meaning, periodic cases.
+- Office-specific import reconciliation beyond names, with provenance and conflict decisions; never automatically remove absent clients.
+- Business duplicates beyond file hashes (invoice versus payment, credit versus original).
+- Complete the requirement catalog for the office's full list with year rules (the 23 catalog kinds exist; their wording and rules are drafts).
 
-Acceptance: documented per-type evaluation and conservative routing criteria approved for the intended trial; no claim of universal accuracy; human review remains required before financial transfer.
-
-### B3. Nontechnical UX completion
-
-- Break the large frontend file into feature modules; generate API types rather than expanding `Any`.
-- Complete contact/edit screens and exception work queues. A client's not-applicable request currently produces an audit entry, not a complete actionable staff task workflow.
-- Add pre-upload preview/removal, camera flow, readable multipage navigation on target devices and explicit partial-success/retry states.
-- Replace `prompt()` dialogs, test keyboard/focus/screen-reader flows and confirm layout on actual phones. Keep technical details out of the client view.
-- Review hardcoded 2025 defaults and limited year options; choose the open tax year from case configuration rather than the current date.
-
-Acceptance: four employees and nontechnical test clients can complete the agreed flows; no missing material is closed by an ambiguous assignment; users understand received versus approved.
-
-## Milestone C — accounting preparation without Liram writes
+## 4. Milestone C — accounting preparation without Liram writes
 
 - Add periodic cases and ledger-document proposals: invoice, receipt/payment, combined document, credit and other evidence, with source/lineage.
 - Implement accountant-owned, dated account/VAT rules and correction/closed-period behavior. Do not create input VAT from receipt labels or assume every tax invoice is deductible.
-- Handle business duplicates beyond file hashes and existing feed overlaps; invoice/payment links must not duplicate expense/income.
-- Expand the requirement catalog to the office's complete requested list. Add issuer/occurrence and spouse ownership where needed.
 - Add books-readiness and P&L snapshot prerequisites to annual readiness. Distinguish internal finished work from actual submission evidence.
 - Define versioned BookkeepingBatch and real target-mapping contracts. Keep target codes unverified until professional/vendor validation.
 - Build final artifact storage/lineage surfaces using explicitly nonofficial test artifacts; never fabricate an official-looking tax return to demonstrate success.
 
 Acceptance: accountant-reviewed expected packets, period/correction tests and evidence traceability. The simulator proves orchestration only, not legal or accounting correctness.
 
-## Milestone D — client acceptance before vendor integration
+## 5. Milestone D — client acceptance before vendor integration
 
-Record a named release and dataset, complete/partial workflows, measured performance, recovery evidence, four-user behavior, security review and open limitations. UI approval alone is insufficient. Obtain client acceptance for the independent product before moving into office systems.
+Record a named release and dataset, complete/partial workflows, measured performance, recovery evidence, four-user behavior, security review and open limitations. UI approval alone is insufficient. Obtain client acceptance for the independent product before moving into office systems. Only after acceptance may the `production` refusal in `app/config.py` be lifted, by a deliberate code change.
 
-## Milestone E — Liram custom development and disconnected copy
+## 6. Milestone E — Liram custom development and disconnected copy
 
 Use [LIRAM_CUSTOM_INTERFACE_SOW_HE.md](LIRAM_CUSTOM_INTERFACE_SOW_HE.md). Ask for a fixed-scope price covering stable case resolution, P&L, validation, bulk tax/bookkeeping writes, calculation, operation status/read-back, artifact export and supported corrections. Separate licenses/support/version compatibility from the development fee.
 
@@ -91,10 +105,10 @@ After the appropriate authorization, establish a licensed disconnected copy with
 
 No direct DB writes, office access, supplier message, procurement or hidden RPA substitution is authorized by this backlog.
 
-## Milestone F — specifically approved live pilot
+## 7. Milestone F — specifically approved live pilot
 
 One real permitted case, one reviewed packet, the same proven vendor route, an explicit target/period, backup and a supported correction procedure. Observe, read back and retain evidence. No autonomous submission/payment. Expand case/document types only after their own acceptance.
 
 ## Completion report expected from each future agent
 
-State the concrete behavior changed, code revision, tests run and environment, UI evidence when applicable, remaining gaps and the next actionable milestone. Distinguish implemented source, simulated behavior, measured provider behavior and verified vendor behavior. Update the handoff when decisions change; do not silently promote an untested recipe to a ready deployment.
+State the concrete behavior changed, code revision, tests run (both databases) and environment, UI evidence when applicable, remaining gaps and the next actionable item. Distinguish implemented source, simulated behavior, measured provider behavior and verified vendor behavior. Update the handoff when decisions change; do not silently promote an untested recipe to a ready deployment.
