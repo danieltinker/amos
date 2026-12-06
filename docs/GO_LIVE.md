@@ -355,6 +355,14 @@ ANTHROPIC_API_KEY=<the key for this test>
   seen yet. So the wet test starts in `verify`, and every run row records whether `fallback` would
   have asked (`local.sufficient`). Switch to `fallback` only on that evidence (W5, "when can
   fallback be switched on").
+- **When Claude is not available** (a timeout, the service overloaded or down, a rejected or
+  exhausted key, the reader paused, an answer that could not be used): with `verify` and
+  enforcement on, a document that would have filed itself **does not**. It waits in **מחכים לך**
+  with the sentence "הקריאה הנוספת לא הייתה זמינה הפעם, ולכן המסמך לא שויך מעצמו; כדאי לבדוק את
+  ההצעה ולשייך." The server's own suggestion is still there, one click away; staff check the
+  document against the original and file it. Nothing is lost and nothing files without the
+  second reading. If many documents wait with this sentence, check `check-reader` and the
+  key's balance in the Anthropic console.
 - Updating a 0.2.0 server that had the reader on: 0.2.0 sent every allowed document; with
   `TIK_EXTERNAL_MODE` unset, 0.3 does the same (`verify`). Setting `fallback` is a deliberate
   choice, never a default.
@@ -432,6 +440,22 @@ the live one, checks every hash, and cleans up; the live system is not touched. 
 fails, the job fails, `backup-status.sh` says **NEEDS ATTENTION**, and every SSH login to the server
 shows "Tik backups need attention". Repeat the drill every week of the test.
 
+### W4a. What the office is told to watch (say it at the start, and once a week)
+
+1. **Automatically filed forms whose employee or person is not the client.** Open every document
+   in **לבדיקה ואישור** before approving it, and check that the person the form was issued *to*
+   (the employee on a 106, the account holder on an 867, the insured person) is the client whose
+   case it is in. The known gap: a form the client issued *as an employer* (for example a 106 for
+   a caregiver), where the client's number appears without a readable label (in a table, alone
+   on a later page, as a bare number), passes the server's own checks; only Claude's second
+   reading stops it. When that reading is missing, the document now waits
+   (`reader_unavailable`); when Claude does not report the number, it can still file. If you find
+   one, move it out and press **דיווח על בעיה**.
+2. **Stay in `verify`.** Do not switch `TIK_EXTERNAL_MODE` to `fallback` during the wet test,
+   even to save tokens. The report (W5) shows per form kind when that could become safe; the
+   decision is taken with the developers after the test, together with a code change that makes
+   an unlabelled owner number count as "not sufficient".
+
 ### W5. During the test: the learning page, the report and the CSV
 
 - The admin page **בקרה ולמידה** shows, in plain words:
@@ -440,6 +464,8 @@ shows "Tik backups need attention". Repeat the drill every week of the test.
   - why documents waited (the most frequent reason first), what failed and at which stage;
   - what staff corrected, by form kind;
   - the check before filing: how many documents it held, and which checks did not pass;
+  - the documents held because Claude was not available (`reader_unavailable`, under "why
+    documents waited");
   - Claude: how often it was asked, how its calls ended, the tokens, and **per form kind, when the
     server's own reading was already enough: how many times Claude only confirmed it, how many
     times it found a difference, how many of the confirmed ones staff corrected anyway, and the
@@ -468,8 +494,11 @@ shows "Tik backups need attention". Repeat the drill every week of the test.
   corrected anyway (both readings wrong). A kind is a **candidate** only with no caught difference,
   no such correction, and at least 30 checked calls; with 30 clean calls the miss rate is below
   10% (rule of three, about 95% confidence), with 100 below 3%. Today the mode is one setting for
-  the whole reader: switch to `fallback` only when every kind that matters is a candidate, and keep
-  watching the corrections afterwards. A per-kind setting is future work.
+  the whole reader. A candidate is evidence, not permission: switching also needs the code change
+  that makes an unlabelled owner number "not sufficient" (verification 6, W17), because in
+  `fallback` such a document is never read twice. Until then, stay in `verify` (W4a). A per-kind
+  setting is future work. Calls that ended without an answer (`no answer`) are the documents that
+  waited as `reader_unavailable`.
 
 ### W6. Ending the test and deleting the data (30 min)
 

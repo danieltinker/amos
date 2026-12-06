@@ -140,7 +140,8 @@ ambiguous: staff decide.
   8-digit token right after an ID label (zero-padded). Numbers inside amounts (`123456789.00`) or
   longer numbers are not tokens. The context comes from the nearest label before the token on the
   same line (or ending the previous line when the value starts its line, or just after it):
-  `person_id` (`ת.ז`, `תעודת זהות`, `מספר זהות`, `Owner test identifier`, `ID`), `deductions_file`
+  `person_id` (`ת.ז`, `תעודת זהות`, `מספר זהות`, `Owner test identifier`, `ID`), `employer`
+  (`ת.ז מעסיק`, `מספר זהות של המעסיק`; it wins over the person label it contains), `deductions_file`
   (`תיק ניכויים`), `company` (`ח.פ`, `עוסק מורשה`, `ע.מ`, `ע"ר`, `מספר עוסק`), else `unknown`. A
   number starting with 0 right after a phone label (`טלפון`, `טל'`, `נייד`, `פקס`) is dropped as a
   phone number. The Israeli check digit is computed into `checksum_valid`; a token is **never**
@@ -268,6 +269,17 @@ fax copies, multi-column layouts and wording these rules have never seen.
   and values in table cells; if a label and its value fall on different lines or columns, the
   identifier context becomes `unknown` and the issuer is not found. The owner match in the pipeline
   only needs the number, so this mostly affects suggestions.
+- **An employer-issued form with an unlabelled client number** (verification 6, W13 and W17). A
+  client who issues a 106 *as an employer* (for example to a caregiver) prints their own number as
+  the employer's. When that number carries an employer or deductions-file label, the judge's
+  `owner_context` check fails (`judge_owner_context`). When the label is unreadable (a table row
+  with the label in a header, the number alone on a later page, a bare number under the employer's
+  name, or OCR that loses the label) the context is `unknown`, the check passes, and only the
+  second reading stops it: a reply that lists the number under a non-person category is a
+  disagreement (`owner_role`, held `model_disagrees`), and in `verify` with enforcement on a
+  missing reply holds it (`reader_unavailable`). If Claude omits the number, it can still file.
+  The strict form (the owner number must be in `person_id` context) would hold 2 clean scans whose
+  OCR lost the label, so it was not taken; in `fallback` this gap would be unguarded.
 - **Pension payers' 106** without the words `פנסיונר` / `קצבה` near the title is classified as `106`.
   With `קצבה` phrases but no `טופס 106 לפנסיונר` title it can come out ambiguous.
 - **Bituach Leumi certificates** vary by benefit; titles other than the btl.gov.il names above, and
@@ -399,12 +411,16 @@ local reading and how often it caught a difference (learning report, "When can `
 switched on for a kind"; [MONITORING.md](MONITORING.md) §3a); `fallback` should be chosen only on that evidence, because a misread document that
 looks sufficient files with no second look.
 
-The judge's model check (`model_disagrees`) always holds. With `TIK_JUDGE_ENFORCE=yes` (the wet
+The judge's model check (`model_disagrees`) always holds. It compares kind, year and owner, and
+since W13 also the role: a reply that lists the local owner's number only under a category other
+than `person_id` (an employer's or a deductions-file number) disagrees on `owner_role`. With `TIK_JUDGE_ENFORCE=yes` (the wet
 test's setting; default `no`, because the seeded synthetic IDs fail the check digit on purpose)
 the first failed deterministic check also holds a filing the local rule would make, including a
 line chosen at upload (that line stays the one-click suggestion), with its own code and Hebrew
-text: `judge_check_digit`, `judge_owner`, `judge_year`, `judge_kind`, `judge_pages`,
-`judge_page_count`, `judge_second_person`, `judge_duplicate`, `judge_issuer`. The issuer check uses
+text: `judge_check_digit`, `judge_owner`, `judge_owner_context` (the client's number appears only
+as an employer, deductions-file or company number), `judge_year`, `judge_kind`, `judge_pages`,
+`judge_page_count`, `judge_second_person`, `judge_duplicate`, `judge_issuer`. A document that
+states several tax years waits as `several_years`, not `year_unknown`. The issuer check uses
 the filing rule (`filing.issuer_compatible`) against the line before filing, so on the automatic
 path it only fails for a line chosen at upload. The recorded verdict is never `pass` when a check
 failed: with enforcement off such a filing shows `judge_verdict: hold` and `filed: true`. In
