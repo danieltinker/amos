@@ -198,12 +198,21 @@ export const correctionText = from(CORRECTION, 'תיקון אחר');
 const IMPORT_REJECT: Table = {
   missing_id: 'חסר מספר זהות',
   invalid_id: 'מספר זהות לא תקין (גם אחרי השלמת אפסים)',
+  invalid_check_digit: 'מספר הזהות לא עובר את בדיקת ספרת הביקורת. כנראה יש בו טעות הקלדה',
   missing_name: 'חסר שם',
   formula: 'בתא יש נוסחה במקום ערך',
   name_too_long: 'השם ארוך מדי',
   duplicate_id: 'אותו מספר זהות מופיע ביותר משורה אחת בקובץ',
 };
 export const importRejectText = from(IMPORT_REJECT, 'השורה לא נקראה כמו שצריך');
+
+// ---------- importer: rows imported, but worth a look ----------
+// Backend: app/importer.py WARNING_CODES.
+
+const IMPORT_WARNING: Table = {
+  check_digit_unverified: 'מספר הזהות לא עובר את בדיקת ספרת הביקורת. בסביבת הבדיקה השורה תיובא בכל זאת',
+};
+export const importWarningText = from(IMPORT_WARNING, 'כדאי לבדוק את השורה הזו');
 
 // ---------- channels ----------
 

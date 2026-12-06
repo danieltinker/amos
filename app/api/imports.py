@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException, Request, UploadFile, File, Form
 from ..db import ImportBatch
 from ..security import staff
 from .. import importer
-from .deps import auth, factory_of
+from .deps import auth, factory_of, settings_of
 
 router = APIRouter()
 
@@ -17,8 +17,10 @@ async def import_preview(request:Request,file:UploadFile=File(...),year:int=Form
     with factory_of(request)() as db:
         a=auth(request,db);staff(a)
         if not 2020<=year<=2100: raise HTTPException(422,'שנה לא תקינה')
-        batch=importer.preview(db,await file.read(5*1024*1024+1),file.filename or '',year,sheet or None)
-        return {'id':batch.id,'diff':batch.diff,'status':batch.status,'rejected':batch.diff.get('rejected',[]),
+        # Staging rejects IDs that fail the check digit; test keeps the synthetic ones (with a warning).
+        batch=importer.preview(db,await file.read(5*1024*1024+1),file.filename or '',year,sheet or None,
+                               strict=not settings_of(request).is_test)
+        return {'id':batch.id,'diff':batch.diff,'status':batch.status,'rejected':batch.diff.get('rejected',[]),'warnings':batch.diff.get('warnings',[]),
                 'sheet':batch.diff.get('sheet'),'sheets':batch.diff.get('sheets',[])}
 
 

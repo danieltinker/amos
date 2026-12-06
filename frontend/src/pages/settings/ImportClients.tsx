@@ -1,12 +1,12 @@
 import { useState, type ChangeEvent } from 'react';
 import { operations } from '../../api';
-import { importer, type ImportPreview, type RejectedRow } from '../../apiV03';
+import { importer, type ImportPreview, type ImportWarning, type RejectedRow } from '../../apiV03';
 import { Button } from '../../components/Button';
 import { SelectField } from '../../components/Field';
 import { Icon } from '../../components/Icon';
 import { Notice } from '../../components/Notice';
 import { useToast } from '../../components/Toast';
-import { importRejectText } from '../../lib/codes';
+import { importRejectText, importWarningText } from '../../lib/codes';
 import { shortName } from '../../lib/copy';
 import { CURRENT_TAX_YEAR, yearChoices } from '../../lib/format';
 import { useAction } from '../../lib/hooks';
@@ -51,6 +51,27 @@ function RejectedList({ rows }: { rows: RejectedRow[] }) {
             {all ? 'להציג פחות' : `להציג את כל ${rows.length} השורות`}
           </button>
         )}
+      </div>
+    </section>
+  );
+}
+
+/** Rows that will be imported, but that someone should look at. */
+function WarningList({ rows }: { rows: ImportWarning[] }) {
+  return (
+    <section className="card">
+      <header className="card__header"><h3><Icon name="alert" />שורות שכדאי לבדוק</h3><span className="muted">{rows.length}</span></header>
+      <div className="card__body stack">
+        <p className="muted small">השורות האלה ייובאו, אבל משהו בהן נראה לא תקין.</p>
+        <ul className="import-rejected">
+          {rows.slice(0, 20).map(row => (
+            <li key={row.row}>
+              <b>שורה {row.row}</b>
+              <span>{importWarningText(row.code)}</span>
+            </li>
+          ))}
+          {rows.length > 20 && <li className="muted">ועוד {rows.length - 20}</li>}
+        </ul>
       </div>
     </section>
   );
@@ -119,6 +140,7 @@ export function ImportClients() {
       {batch && (
         <>
           {batch.rejected.length > 0 && <RejectedList rows={batch.rejected} />}
+          {batch.warnings.length > 0 && <WarningList rows={batch.warnings} />}
           <RowList title="לקוחות חדשים" rows={batch.diff.added} />
           <RowList title="שם השתנה" rows={batch.diff.changed} />
           <RowList title="לא מופיעים בקובץ" rows={batch.diff.absent} note="הם יישארו במערכת כמו שהם." />
