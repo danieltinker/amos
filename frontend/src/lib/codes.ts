@@ -45,6 +45,7 @@ const DECISION: Table = {
   judge_duplicate: 'קובץ זהה כבר התקבל',
   judge_issuer: 'המנפיק במסמך שונה מהמנפיק בשורה ברשימה',
   judge_owner_context: 'מספר הלקוח מופיע במסמך, אבל לא כמי שהמסמך הונפק לו',
+  reader_unavailable: 'הקריאה הנוספת לא הייתה זמינה, ולכן צריך לבדוק',
   // Whose, which year.
   owner_unknown: 'לא מצאנו ת״ז של לקוח מהרשימה',
   several_candidates: 'המסמך מתאים ליותר מלקוח אחד',
@@ -170,6 +171,7 @@ const JUDGE_CHECK: Table = {
   duplicate_hash: 'קובץ זהה כבר התקבל',
   issuer_line: 'המנפיק לא מתאים לשורה ברשימה',
   owner_context: 'מספר הלקוח מופיע רק כמעסיק או כתיק ניכויים',
+  reader_available: 'הקריאה הנוספת לא הגיעה (תקלה, השהיה או תשובה לא תקינה)',
   reader_agrees: 'הקריאה הנוספת לא הסכימה עם הקריאה בשרת',
 };
 export const judgeCheckText = from(JUDGE_CHECK, 'בדיקה אחרת');

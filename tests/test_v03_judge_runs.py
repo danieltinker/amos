@@ -18,7 +18,8 @@ from app.explanations import TEXT
 from app.routing import decide_route
 from e2e_support import detail, make_app, process, staff_client, upload
 from reader_support import FixedReader, reading_result
-from test_claude_reader import GATE, Api, adapter, ok, reply
+from test_claude_reader import GATE, Api, adapter, api_error, claude_message, ok, reply
+import httpx
 
 VALID_ID = '000000018'
 HE = ROOT / 'fixtures' / 'he'
@@ -612,3 +613,113 @@ def test_w15_two_printed_tax_years_say_so(tmp_path):
     doc = detail(client, doc_id)
     assert doc['explanation_code'] == 'several_years' and doc['explanation'] == TEXT['several_years']
     assert 'כמה שנות מס' in TEXT['several_years']
+
+
+# ---------------------------------------------------------------- verify + enforce: a second reading is required
+
+def verify_enforced(tmp_path, api=None, mode='verify', enforce=True, reader=True):
+    app = make_app(tmp_path, **(GATE | {'external_mode': mode, 'judge_enforce': enforce}))
+    api = api or Api(ok(reply(kind='106', tax_year=2025, person_id_number=VALID_ID)))
+    app.state.runtime.external = adapter(api) if reader else None
+    client = staff_client(app)
+    add_valid_client(client)
+    return app, client, api
+
+
+def clean_upload(client, channel='paper', **form):
+    return upload(client, '106-unknown-person-2025.pdf', channel, **form)
+
+
+def held_for_no_second_reading(app, client, doc_id, detail_code):
+    doc = detail(client, doc_id)
+    assert doc['status'] == 'needs_matching' and doc['requirement_id'] is None, doc['explanation_code']
+    assert doc['explanation_code'] == 'reader_unavailable' and doc['explanation'] == TEXT['reader_unavailable']
+    assert doc['suggestion'] and doc['suggestion']['action'] in ('assign', 'add_requirement')
+    run = last_run(app, doc_id)
+    assert (run.judge_verdict, run.decision_code, run.filed) == ('hold', 'reader_unavailable', False)
+    assert {'code': 'reader_available', 'ok': False, 'detail_code': detail_code} in run.judge_checks
+
+
+@pytest.mark.parametrize('answer,detail_code', [
+    (lambda: api_error(401, 'authentication_error'), 'auth'),
+    (lambda: api_error(402, 'billing_error'), 'billing'),
+    (lambda: api_error(429, 'rate_limit_error'), 'rate_limited'),
+    (lambda: api_error(529, 'overloaded_error'), 'overloaded'),
+    (lambda: api_error(500, 'api_error'), 'server'),
+    (lambda: api_error(400, 'invalid_request_error'), 'rejected'),
+    (lambda: httpx.ReadTimeout('slow'), 'timeout'),
+    (lambda: httpx.ConnectError('offline'), 'network'),
+    (lambda: ok(stop_reason='refusal'), 'refused'),
+    (lambda: ok(stop_reason='max_tokens'), 'truncated'),
+    (lambda: httpx.Response(200, json=claude_message(None, text='not json')), 'invalid_reply'),
+])
+def test_verify_enforced_holds_when_no_second_reading_arrives(tmp_path, answer, detail_code):
+    app, client, api = verify_enforced(tmp_path, Api(answer()))
+    doc_id = clean_upload(client)
+    process(client)
+    assert len(api.requests) >= 1
+    held_for_no_second_reading(app, client, doc_id, detail_code)
+
+
+def test_verify_enforced_holds_while_the_reader_is_paused(tmp_path):
+    app, client, api = verify_enforced(tmp_path, Api(api_error(401, 'authentication_error')))
+    upload(client, '106-maya-2025-employer-a.pdf', 'paper')          # rejected key: pause
+    process(client)
+    doc_id = clean_upload(client)
+    process(client)
+    assert len(api.requests) == 1
+    held_for_no_second_reading(app, client, doc_id, 'paused')
+
+
+def test_verify_enforced_holds_when_the_merge_fails(tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError('synthetic')
+    monkeypatch.setattr(pipeline, '_merge_external', broken)
+    app, client, _ = verify_enforced(tmp_path)
+    doc_id = clean_upload(client)
+    process(client)
+    held_for_no_second_reading(app, client, doc_id, 'merge_failed')
+
+
+def test_verify_enforced_holds_when_no_reader_is_running(tmp_path):
+    app, client, _ = verify_enforced(tmp_path, reader=False)
+    doc_id = clean_upload(client)
+    process(client)
+    held_for_no_second_reading(app, client, doc_id, 'not_called')
+
+
+def test_verify_enforced_holds_a_line_chosen_at_upload_too(tmp_path):
+    app, client, _ = verify_enforced(tmp_path, Api(api_error(529, 'overloaded_error')))
+    with app.state.factory() as db:
+        line = db.scalar(select(Requirement).join(Client, Client.identifier == VALID_ID)
+                         .where(Requirement.owner_identifier == VALID_ID, Requirement.kind == '106'))
+        line_id = line.id
+    doc_id = clean_upload(client, requirement_id=line_id)
+    process(client)
+    doc = detail(client, doc_id)
+    assert doc['explanation_code'] == 'reader_unavailable' and doc['suggestion']['requirement_id'] == line_id
+
+
+def test_verify_enforced_files_when_the_second_reading_agrees(tmp_path):
+    app, client, _ = verify_enforced(tmp_path)
+    doc_id = clean_upload(client)
+    process(client)
+    assert detail(client, doc_id)['status'] == 'review'
+    assert {'code': 'reader_available', 'ok': True, 'detail_code': 'ok'} in last_run(app, doc_id).judge_checks
+
+
+@pytest.mark.parametrize('mode,enforce', [('verify', False), ('fallback', True), ('fallback', False)])
+def test_without_verify_and_enforcement_a_failed_reader_changes_nothing(tmp_path, mode, enforce):
+    app, client, _ = verify_enforced(tmp_path, Api(api_error(529, 'overloaded_error')), mode=mode, enforce=enforce)
+    doc_id = clean_upload(client)
+    process(client)
+    assert detail(client, doc_id)['status'] == 'review'
+    assert not any(c['code'] == 'reader_available' for c in last_run(app, doc_id).judge_checks)
+
+
+def test_documents_the_gate_keeps_local_behave_as_today(tmp_path):
+    app, client, api = verify_enforced(tmp_path)
+    doc_id = clean_upload(client, channel='whatsapp')          # channel not allowed: never sent
+    process(client)
+    assert api.requests == [] and detail(client, doc_id)['analysis']['route']['reason'] == 'channel_not_allowed'
+    assert detail(client, doc_id)['status'] == 'review'

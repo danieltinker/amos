@@ -407,7 +407,10 @@ text: `judge_check_digit`, `judge_owner`, `judge_year`, `judge_kind`, `judge_pag
 `judge_page_count`, `judge_second_person`, `judge_duplicate`, `judge_issuer`. The issuer check uses
 the filing rule (`filing.issuer_compatible`) against the line before filing, so on the automatic
 path it only fails for a line chosen at upload. The recorded verdict is never `pass` when a check
-failed: with enforcement off such a filing shows `judge_verdict: hold` and `filed: true`. A hold
+failed: with enforcement off such a filing shows `judge_verdict: hold` and `filed: true`. In
+`verify` with enforcement on, a document the gate allowed to be sent files automatically only when
+a second reading arrived and agreed; when the reader failed, timed out, was rejected or paused, or
+the merge failed, the check `reader_available` holds it as `reader_unavailable`. A hold
 reads only the local reading and the database, so no reply can lift it.
 
 Every processing attempt, failed or not, writes one `pipeline_runs` row (migration 0007) with
