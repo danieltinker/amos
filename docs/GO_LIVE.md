@@ -324,6 +324,7 @@ and `tik exec app python -m app.manage check-reader` (it must end with PASS):
 TIK_EXTERNAL_EXTRACTOR=claude
 TIK_EXTERNAL_MODE=fallback
 TIK_EXTERNAL_ALLOW_UNCLASSIFIED=no
+TIK_JUDGE_ENFORCE=yes
 TIK_PROVIDER_PRIVACY_APPROVED=yes
 ANTHROPIC_API_KEY=<the key for this test>
 ```
@@ -337,6 +338,11 @@ ANTHROPIC_API_KEY=<the key for this test>
 - ID cards are never sent, and WhatsApp restrictions are unchanged. Automatic filing is still
   decided by the server's own reading only; Claude's answer can only fill in what staff see or stop
   a filing.
+- `TIK_JUDGE_ENFORCE=yes`: when one of the server's own checks fails (an ID number that fails the
+  check digit, an implausible year, a second client's ID on a one-person form, the same file twice,
+  another issuer than the line's), a document that would have filed itself waits for staff instead.
+  The judge can only hold; it never files.
+- These are exactly the `#trial` lines `scripts/make_env.py` writes.
 - Leave `TIK_EXTERNAL_CHANNELS` as `make_env.py` set it unless the office decided otherwise.
 
 ### W3. Staff users and the link (10 min)
@@ -389,7 +395,7 @@ shows "Tik backups need attention". Repeat the drill every week of the test.
   names or text) is made on the server and copied to your laptop:
 
   ```bash
-  tik exec app python -m app.manage learning-report --out /backups/learning-report
+  tik exec app python -m app.manage learning-report --out /backups/learning-report/
   tik cp app:/backups/learning-report ./learning-report
   sudo chown -R "$USER" learning-report
   # on your laptop:  scp -r YOUR-USER@tik.example.co.il:learning-report .

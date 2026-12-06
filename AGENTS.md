@@ -1,6 +1,6 @@
 # Start here
 
-This repository is Amos, branded **תיק / Tik** in the Hebrew UI. It is a CRM and document-intake system for an Israeli accounting and tax advisory office, at release **0.2.0**: an isolated `test` environment and a protected `staging` environment. It is not an approved production service. Read these files before changing code:
+This repository is Amos, branded **תיק / Tik** in the Hebrew UI. It is a CRM and document-intake system for an Israeli accounting and tax advisory office, at release **0.2.0** plus the v0.3 wet-test build (`docs/plan/V0_3_WET_TEST_SPEC.md`, `docs/MONITORING.md`): an isolated `test` environment and a protected `staging` environment. It is not an approved production service. Read these files before changing code:
 
 1. `docs/AGENT_HANDOFF.md` — context, decisions, current evidence, code map and behaviour to understand before editing.
 2. `docs/PRODUCT_REQUIREMENTS.md` — desired behavior, including features not implemented yet.
@@ -20,6 +20,10 @@ This repository is Amos, branded **תיק / Tik** in the Hebrew UI. It is a CRM 
 - Preserve originals, case/year/owner/issuer identity, source evidence, corrections, approvals and operation IDs. Receipt, approval, posting, report generation and filing are separate events. Automatic filing may set `received`, never `approved`.
 - A sender (phone, email address) is a hint about who is writing, not proof of whose document it is. Connectors never choose a case.
 - A document that names another person is never filed or approved under someone else without a recorded override reason (`identity_mismatch`, `identity_override`). Automatic filing is decided from the local reading alone: an external reader's reply can pre-fill what staff see or stop a filing (`model_disagrees` when it contradicts the local kind, year or owner; `model_kind` and `model_owner` when only it found the kind or the owner), never cause one.
+- **The judge can only hold.** `app/judge.py` decides whether a filing the local-only rule would make may go ahead; it can return `hold`, never cause a filing. Nothing may file a document that the local reading alone would not file, whatever `TIK_EXTERNAL_MODE`, `TIK_JUDGE_ENFORCE` or a reply says.
+- **Run rows, corrections, analytics, the CSV and the learning report carry no text**: codes, numbers and booleans only; no document text, names, issuers, file names or ID numbers (for the owner only whether it was equal). The learning report has no document ids either. Staff notes are free text, stay on the server, are listed only to admins and never enter the CSV or the report. Tests seed names and numbers and assert none leak; keep them.
+- **Codes live in lists.** A new decision, route, reader, stage, judge-check, correction or importer code goes into its backend list (`app/explanations.py`, `routing.ROUTE_REASONS`, `pipeline.RUN_STAGES`/`READER_OUTCOMES_OWN`, `claude_reader.ERROR_CODES`, `judge.CHECK_CODES`, `corrections.CATEGORIES`, `importer.REJECT_CODES`) and gets plain Hebrew in `frontend/src/lib/codes.ts`; `tests/test_v03_integration.py` fails otherwise.
+- Every processing attempt, failed or not (including an exhausted retry budget), leaves one `pipeline_runs` row; every staff action that files, moves, removes, dismisses or approves leaves one `corrections` row. The server never rewrites its own rules: learning happens in the repository from the anonymised report.
 - Never invent accounting codes or imply fixture tests establish tax correctness. Professional rules and target mappings need accountant/vendor validation.
 - Use supported Liram bulk interfaces later; no direct writes to undocumented vendor tables. RPA is not the default.
 

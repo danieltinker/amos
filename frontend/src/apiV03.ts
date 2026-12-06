@@ -28,6 +28,8 @@ export interface KindCorrections {
 
 export interface Summary {
   documents: number;
+  /** Documents with no processing record: from before v0.3, or still in the queue. */
+  notMeasured: number;
   autoFiled: number;
   held: number;
   failed: number;
@@ -102,6 +104,7 @@ type WireCounts = { code?: string; outcome?: string; category?: string; key?: st
 
 interface WireSummary {
   documents?: number;
+  not_measured?: number;
   auto_filed?: number;
   held?: number;
   failed?: number;
@@ -168,6 +171,7 @@ export function toSeconds(value: unknown): number | null {
 export function normaliseSummary(wire: WireSummary): Summary {
   return {
     documents: num(wire.documents),
+    notMeasured: num(wire.not_measured),
     autoFiled: num(wire.auto_filed),
     held: num(wire.held),
     failed: num(wire.failed),

@@ -194,6 +194,12 @@ def _claim(factory, now):
             item.status='failed';item.error='Retry budget exhausted; original retained.'
             original=db.get(Document,item.document_id)
             original.status='needs_matching';explain(original,'retries_exhausted')
+            # The attempts that ran out never reached their own run row (the worker stopped
+            # mid-way): record the outcome so the document is not missing from the measurements.
+            db.add(PipelineRun(document_id=original.id, attempt=item.attempts or MAX_ATTEMPTS, started_at=now,
+                               finished_at=now, stage_ms={}, channel=original.channel or '', local={},
+                               tokens_in=0, tokens_out=0, judge_checks=[], decision_code='retries_exhausted',
+                               filed=False, error_stage='retries', error_type='RetriesExhausted'))
         if exhausted: db.commit()
         job = db.scalar(select(Job).where(eligible,Job.attempts<MAX_ATTEMPTS).limit(1))
         if not job: return None
@@ -207,6 +213,15 @@ def _claim(factory, now):
 
 
 MODEL_ID = re.compile(r'[^A-Za-z0-9._:-]')
+
+
+# Stage names in `pipeline_runs.stage_ms` and `error_stage` ('start' before the first stage,
+# 'record' while the row itself is written; the retry sweep uses 'retries').
+RUN_STAGES = ('start', 'read_original', 'analyze', 'checks', 'route', 'reader', 'apply', 'record', 'retries')
+# `pipeline_runs.reader_outcome`: the reader's error codes plus what `_call_external` records.
+# NOT_SENT: outcomes where nothing left the server (no tokens, no call).
+READER_OUTCOMES_OWN = ('ok', 'error', 'merge_failed', 'paused')
+READER_NOT_SENT = ('paused', 'skipped_size', 'skipped_pages', 'skipped_type', 'skipped_encrypted')
 
 
 class RunRecorder:

@@ -55,6 +55,7 @@ def corrections_of(app, doc_id):
 
 
 def add_run(app, doc_id, **values):
+    values.setdefault('started_at', time.time())
     with app.state.factory() as db:
         run = PipelineRun(document_id=doc_id, **values)
         db.add(run)
@@ -371,18 +372,25 @@ def seed_measurements(app, c):
     held = connector_doc(app)
     failed = connector_doc(app)
     process(app, c)
+    # The pipeline wrote its own run rows; replace them with hand-made ones so that every number
+    # below is known. tests/test_v03_integration.py checks the same summary against real rows.
+    with app.state.factory() as db:
+        for run in db.scalars(select(PipelineRun).where(PipelineRun.document_id.in_([moved, held, failed]))):
+            db.delete(run)
+        db.commit()
     now = time.time()
     add_run(app, moved, attempt=1, started_at=now - 5, finished_at=now - 4, channel='paper',
             local={'kind': '106', 'year': 2025, 'owner_found': True}, route_allowed=False,
             route_reason='local_sufficient', judge_verdict='pass',
-            judge_checks=[{'code': 'id_check_digit', 'ok': True}], decision_code='auto_filed', filed=True)
+            judge_checks=[{'code': 'owner_check_digit', 'ok': True}], decision_code='filed', filed=True)
     add_run(app, held, attempt=1, started_at=now - 3, finished_at=now - 1, channel='email',
             local={'kind': '106', 'year': 2025, 'owner_found': True}, route_allowed=True, route_reason='allowed',
             reader_outcome='ok', reader_model='model-x', tokens_in=1200, tokens_out=80, judge_verdict='hold',
-            judge_checks=[{'code': 'client_in_scope', 'ok': False, 'detail_code': 'not_authorised'}],
+            judge_checks=[{'code': 'owner_in_scope', 'ok': False, 'detail_code': 'none'}],
             decision_code='sender_not_authorised')
     add_run(app, failed, attempt=1, started_at=now - 2, finished_at=None, channel='email',
-            local={}, route_reason='', error_stage='local', error_type='TimeoutError', decision_code='')
+            local={}, route_reason=None, error_stage='analyze', error_type='TimeoutError',
+            decision_code='processing_failed')
     r = assign(c, moved, client_id='demo-dana', override_reason='המסמך הגיע בטעות לתיק אחר')
     assert r.status_code == 200, r.text
     return moved, held, failed
@@ -393,12 +401,12 @@ def test_analytics_summary_documents_and_csv(env):
     moved, held, failed = seed_measurements(app, c)
     s = c.get('/api/analytics/summary').json()
     assert (s['documents'], s['auto_filed'], s['held'], s['failed']) == (3, 1, 1, 1)
-    assert {'code': 'auto_filed', 'count': 1} in s['by_decision']
-    assert s['by_error'] == [{'stage': 'local', 'type': 'TimeoutError', 'count': 1}]
+    assert {'code': 'filed', 'count': 1} in s['by_decision']
+    assert s['by_error'] == [{'stage': 'analyze', 'type': 'TimeoutError', 'count': 1}]
     assert s['reader'] == {'calls': 1, 'by_outcome': [{'outcome': 'ok', 'count': 1}], 'tokens_in': 1200,
                            'tokens_out': 80, 'avoided': 1}
-    assert s['judge'] == {'pass': 1, 'hold': 1, 'by_check': [{'code': 'client_in_scope', 'failed': 1},
-                                                             {'code': 'id_check_digit', 'failed': 0}]}
+    assert s['judge'] == {'pass': 1, 'hold': 1, 'by_check': [{'code': 'owner_in_scope', 'failed': 1},
+                                                             {'code': 'owner_check_digit', 'failed': 0}]}
     assert s['corrections']['total'] == 1
     assert s['corrections']['by_category'] == [{'category': 'should_not_file', 'count': 1}]
     assert s['corrections']['by_kind'] == [{'kind': '106', 'total': 1, 'wrong': 1}]
