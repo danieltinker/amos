@@ -992,3 +992,39 @@ def test_the_apis_message_never_reaches_the_log_the_database_or_the_document(tmp
         assert 'SENTINEL-MESSAGE' not in text
     assert 'rejected' in caplog.text and 'req_400' in caplog.text
     assert doc['analysis']['external']['outcome'] == 'rejected'
+
+
+def test_s10_s11_the_api_line_is_cleaned_before_it_is_masked():
+    error = ReaderError('rejected', api_error_type='invalid_request_error',
+                        api_error_message=f'split={KEY[:15]}​{KEY[15:]} split2=sk-ant-‍api03-ZZZsecretZZZ line1\nline2')
+    line = cr.describe_api_error(error, KEY)
+    assert line == 'invalid_request_error: split=[key] split2=[key] line1 line2'
+
+
+def test_s7_a_refused_pre_fill_keeps_the_local_explanation(tmp_path):
+    on = outcome_of(tmp_path, '106-unknown-person-2025.pdf', reply(person_id_number=MAYA))
+    assert on['suggestion']['action'] == 'new_client'
+    assert on['explanation_code'] == 'owner_unknown'
+
+
+def test_s7_a_refused_pre_fill_for_the_portal_client_keeps_weak_hint(tmp_path):
+    from test_e2e_gate import portal_upload
+    api = Api(ok(reply(kind='provident', tax_year=2025, person_id_number=NOAM)))
+    app = gated_app(tmp_path, api, **TRIAL)
+    app.state.runtime.analyzer = local_only(kind='provident', year=2025)
+    doc_id = portal_upload(app, 'demo-dana-2025', '050-0000003', 'provident-dana-2025.pdf')
+    client = staff_client(app)
+    process(client)
+    doc = detail(client, doc_id)
+    assert doc['explanation_code'] != 'model_owner'
+    assert any(OTHER_NUMBER in r for r in doc['suggestion']['reasons'])
+
+
+def test_s7_an_accepted_pre_fill_still_says_model_owner(tmp_path):
+    api = Api(ok(reply(kind='provident', tax_year=2025, person_id_number=MAYA)))
+    app = gated_app(tmp_path, api, **TRIAL)
+    app.state.runtime.analyzer = local_only(kind='provident', year=2025)
+    client = staff_client(app)
+    doc_id = upload(client, 'provident-dana-2025.pdf', 'paper')
+    process(client)
+    assert detail(client, doc_id)['explanation_code'] == 'model_owner'

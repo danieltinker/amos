@@ -520,6 +520,10 @@ def _suggest(db, doc, outcome, shown, sender_clients, code):
         code = code or _code_from_suggestion(suggestion, shown)
         if shown.reader_owner:
             suggestion = prefer_reader_owner(db, doc, suggestion, shown, sender_clients)
+            prefilled = bool(suggestion) and suggestion.get('owner_identifier') == shown.reader_owner
+            if code == 'model_owner' and not prefilled:
+                # S7: the pre-fill was refused, so the suggestion is the local one; so is the reason.
+                code = ('model_kind' if outcome.kind_blocked else None) or _code_from_suggestion(suggestion, shown)
         if outcome.disagreements and suggestion:
             suggestion['reasons'] = _disagreement_reasons(outcome) + list(suggestion.get('reasons') or [])
         return suggestion, code
