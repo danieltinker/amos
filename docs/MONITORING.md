@@ -5,8 +5,10 @@ teaches us where the reading, the routing or the filing goes wrong, and how to m
 external reader to deterministic code. The wet test runs in `TIK_EXTERNAL_MODE=verify` (Claude
 reads every document the gate allows, as a second opinion that can only hold a filing) because the
 sixth verification showed that in `fallback` a confidently misread document files with no second
-look. Every run row records `local.sufficient`, whether `fallback` would have asked; the report
-turns that into per-kind evidence for switching to `fallback` later (section 3a). Nothing on the server changes its own rules: the server
+look. With enforcement on, `verify` also means: a document the gate allowed is filed automatically
+only when the second reading arrived and agreed; otherwise it waits as `reader_unavailable`. Every
+run row records `local.sufficient`, whether `fallback` would have asked; the report turns that into
+per-kind evidence for switching to `fallback` later (section 3a). Nothing on the server changes its own rules: the server
 measures, a developer reads an anonymised report, writes a rule in the repository, tests it on
 synthetic samples and deploys it.
 
@@ -50,14 +52,18 @@ calls that were made.
 - **Four numbers**: documents that came in, filed by themselves, waited for a person, failed. A
   line under them counts documents with no run row (received before the upgrade, or still queued).
 - **Why documents waited**: the decision codes of documents that did not file themselves, in
-  plain Hebrew. The most frequent reason is the first place to improve.
+  plain Hebrew. `reader_unavailable` ("Claude was not available") here in numbers means a reader
+  problem (key, balance, outage), not a reading problem: run `check-reader`. The most frequent reason is the first place to improve.
 - **What failed**: the stage and, where known, the kind of error. The original is always kept.
 - **What staff corrected**: the categories, and per form kind how many of the corrected documents
   were wrong.
 - **The check before filing (the judge)**: how many documents the judge held, and how often each
   check did not pass. A failed check holds a document only when it was about to file itself, by
   the local rule or into a line chosen at upload (`TIK_JUDGE_ENFORCE=yes`); a document that waited
-  for another reason is counted under the check but was not held by it. The recorded verdict is
+  for another reason is counted under the check but was not held by it. The checks include
+  `owner_context` (the client's number appears only as an employer or deductions-file number) and,
+  in `verify` with enforcement on, `reader_available` (the second reading arrived; its failure
+  holds the document as `reader_unavailable`, with the reader's outcome as the detail). The recorded verdict is
   `hold` whenever a check failed, even when enforcement was off and the document filed. A check
   that does not apply (no owner, no printed page count) is not a failure.
 - **Claude**: how often it was asked, how often the server managed alone (`local_sufficient`, only
@@ -83,7 +89,7 @@ docker compose exec app python -m app.manage learning-report --out /backups/lear
 
 With a trailing `/` (or an existing directory) it writes `learning-report.json` and
 `learning-report.md` inside it; without one, `PATH.json` and `PATH.md` beside it. It is anonymised: catalog kind codes, check codes, decision codes and counts only; no
-document ids, names, ID numbers, issuers, file names, text or notes. Per-kind counts below 3 are written as "<3" and the rates of those rows are left out, because in a small office one document of a rare kind (a maternity or reserve-duty certificate) can point to one person (verification 6, W9); totals, per-check and per-category counts stay exact. The page on the server shows exact numbers. A test seeds names, numbers,
+document ids, names, ID numbers, issuers, file names, text or notes. Per-kind counts below 3 are written as "<3" and the rates of those rows are left out, because in a small office one document of a rare kind (a maternity or reserve-duty certificate) can point to one person (verification 6, W9); totals, per-check and per-category counts stay exact, and so do token totals per kind (one call of a rare kind shows its exact tokens; verification 6, W18, open polish). The page on the server shows exact numbers. A test seeds names, numbers,
 an issuer, a file name and a note and asserts none of them appears. Read it in this order:
 
 1. **Where to write the next rule**: kinds ranked by documents the local reading missed or got
@@ -108,11 +114,16 @@ while `local.sufficient` was true, the calls `fallback` would not make, and spli
 | calls while sufficient | Claude calls on documents the server alone found sufficient |
 | only confirmed | Claude agreed with the server's kind, year and owner: **tokens `fallback` would save** |
 | caught a difference | Claude disagreed and the filing was held: **a filing `fallback` would have let through** |
-| no answer | the call failed (timeout, refusal...): no evidence either way |
+| no answer | the call failed (timeout, refusal...): no evidence either way; in `verify` with enforcement on these documents waited as `reader_unavailable` |
 | staff corrected after confirm | documents Claude confirmed that staff later moved, removed or changed: both readings were wrong |
 | miss rate below | with no caught difference and no such correction in n calls, 3/n (rule of three, about 95% confidence) |
 | candidate | no caught difference, no correction after confirm, at least 30 checked calls (bound ≤ 10%) |
 | calls fallback also makes | calls on documents that were not sufficient; `fallback` would still make them |
+
+A candidate is evidence, not permission. Before any switch, `sufficient` must also treat an
+owner number with no readable label as not sufficient (verification 6, W17): an employer-issued
+form whose client number sits in a table or on a later page passes the server's checks, and in
+`fallback` it would never be read twice.
 
 A caught difference is not always the server's mistake (Claude can be wrong too): open the held
 documents in the drill-down ("נשאל Claude") and see who was right. Either way, the kind is not a
