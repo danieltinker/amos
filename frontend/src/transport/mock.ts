@@ -23,8 +23,11 @@ export const transport: Transport = {
   assetUrl(path) {
     return pagePicture(path);
   },
-  async blob() {
+  async blob(path) {
     await pause(150);
+    if (path === '/analytics/export.csv') {
+      return new Blob(['run_id,document_id,decision_code,judge_verdict,reader_outcome,category\nrun-1,doc-1,owner_unknown,hold,ok,wrong_owner\n'], { type: 'text/csv' });
+    }
     return new Blob(['%PDF-1.4 synthetic sample'], { type: 'application/pdf' });
   },
 };
