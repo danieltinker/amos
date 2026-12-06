@@ -55,6 +55,14 @@ def _claim_version(db, doc, version):
     db.refresh(doc)
 
 
+def _drop_upload_hints(doc):
+    """W8: a person moved or unfiled a document that went into the line or client chosen at upload.
+    That choice is withdrawn, so a later re-reading does not file it there again."""
+    meta = doc.meta or {}
+    if any(key.startswith('hint_') for key in meta):
+        doc.meta = {k: v for k, v in meta.items() if not k.startswith('hint_')}
+
+
 def _free_requirement(db, doc):
     """Release the requirement this document holds, if it still holds it."""
     if not doc.requirement_id:
@@ -290,6 +298,8 @@ def assign(db, document_id, payload, actor):
         touch_case(db, previous_case)
     doc.explanation_code = ''
     moved = before.prior_requirement_id is not None and before.prior_requirement_id != req.id
+    if moved:
+        _drop_upload_hints(doc)
     corrections.record(db, doc, before, 'move' if moved else 'assign', actor, kind=payload.kind,
                        year=payload.year, owner=owner, requirement_id=req.id)
     audit(db, actor, 'document_assigned', doc.id, case_id=case.id, requirement_id=req.id,
@@ -313,6 +323,7 @@ def unassign(db, document_id, version, actor, remove_created_line=False):
     doc.case_id = arrival_case_id(db, doc)
     doc.status = 'needs_matching'
     doc.assigned_by = ''
+    _drop_upload_hints(doc)
     explain(doc, 'unassigned')
     if old_case:
         touch_case(db, old_case)
