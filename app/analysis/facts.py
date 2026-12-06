@@ -74,6 +74,9 @@ _LABELS = [
     ('person_id', r'(?<![' + _HEB + r'])[ה]?ת\s?[."\']?\s?ז(?![' + _HEB + r'])|תעודת\s*זהות|מספר\s*זהות|'
                   r'מס[\'"]?\s*זהות|(?<![' + _HEB + r'])זהות|owner\s*test\s*identifier|identity|'
                   r'(?<![a-z])id(?:\s*(?:no|number))?(?![a-z])'),
+    # An ID number labelled as the employer's ("ת.ז מעסיק", "מספר זהות של המעסיק"): ends after the
+    # person label, so it wins over it (verification 6, W13: a household employer's 106).
+    ('employer', r'(?:ת\s?[."\']?\s?ז|זהות|מספר)\s*(?:של\s*)?ה?מעסיק(?![' + _HEB + r'])'),
     ('deductions_file', r'תיק\s*(?:ה)?ניכויים'),
     ('company', r'(?<![' + _HEB + r'])ח\s?[."\']?\s?פ(?![' + _HEB + r'])|עוסק\s*מורשה|'
                 r'(?<![' + _HEB + r'])ע\s?[."\']\s?מ(?![' + _HEB + r'])|מספר\s*עוסק|'

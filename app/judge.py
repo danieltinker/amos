@@ -67,6 +67,7 @@ def quality(doc, local) -> float:
 
 def local_checks(db, doc, local, owner, found) -> list[Check]:
     """The deterministic checks, from the local reading and the database only."""
+    context = owner_context(local, owner)
     if owner:
         digit = Check('owner_check_digit', id_check_digit_valid(owner), '' if id_check_digit_valid(owner) else 'invalid')
         scope = Check('owner_in_scope', True)
@@ -93,13 +94,13 @@ def local_checks(db, doc, local, owner, found) -> list[Check]:
         second = Check('second_person', None, 'multi_owner_kind' if local.kind else 'no_kind')
     others = db.scalar(select(Document.id).where(Document.sha256 == doc.sha256, Document.id != doc.id).limit(1))
     duplicate = Check('duplicate_hash', others is None, '' if others is None else 'duplicate')
-    return [digit, scope, year_check, kind_check, pages_check, count_check, second, duplicate]
+    return [digit, scope, context, year_check, kind_check, pages_check, count_check, second, duplicate]
 
 
 # The explanation code of a hold, per deterministic check (Hebrew text in app/explanations.py).
 HOLD_CODES = {
     'owner_check_digit': 'judge_check_digit', 'owner_in_scope': 'judge_owner', 'year_plausible': 'judge_year',
-    'kind_evidence': 'judge_kind', 'pages_readable': 'judge_pages', 'page_count': 'judge_page_count',
+    'kind_evidence': 'judge_kind', 'owner_context': 'judge_owner_context', 'pages_readable': 'judge_pages', 'page_count': 'judge_page_count',
     'second_person': 'judge_second_person', 'duplicate_hash': 'judge_duplicate', 'issuer_line': 'judge_issuer',
 }
 
@@ -135,6 +136,24 @@ def seal(judgement):
         judgement.verdict = HOLD
         judgement.hold_code = judgement.hold_code or HOLD_CODES[failed.code]
     return judgement
+
+
+# Contexts that say a number is not the person the document was issued to. `unknown` is not among
+# them: scans whose label OCR could not read give `unknown` for the person's own number.
+NON_PERSON_CONTEXTS = frozenset({'employer', 'deductions_file', 'company'})
+
+
+def owner_context(local, owner) -> Check:
+    """W13: the owner used for filing must not appear only as an employer, deductions file or
+    company number. Measured on fixtures/he and the valid-ID samples, requiring `person_id`
+    outright would hold two clean scans (labels lost to OCR), so only an exclusively non-person
+    context fails."""
+    if not owner:
+        return Check('owner_context', None, 'no_owner')
+    contexts = {hit.context for hit in local.identifiers if hit.value == owner}
+    if contexts and contexts <= NON_PERSON_CONTEXTS:
+        return Check('owner_context', False, 'not_person_context')
+    return Check('owner_context', True, 'person_id' if 'person_id' in contexts else 'unlabelled')
 
 
 NEGATION = r'(?:אינו|איננו|אינה|איננה|אינם|אין זה|אין זו|לא)'
@@ -180,6 +199,10 @@ def model_disagreements(local_kind, local_year, local_owner, reading) -> list[tu
                                ('owner', local_owner, reading.owner_identifier)):
         if mine and theirs and mine != theirs:
             out.append((what, mine, theirs))
+    # W13: the reply lists the local owner's number, but never as the person's own ID.
+    roles = [i.category for i in getattr(reading, 'identifiers', []) if local_owner and i.value == local_owner]
+    if roles and 'person_id' not in roles and not any(what == 'owner' for what, _, _ in out):
+        out.append(('owner_role', local_owner, roles[0]))
     return out
 
 

@@ -498,7 +498,10 @@ DISAGREEMENT_REASONS = {
     'kind': 'הקריאה הנוספת זיהתה סוג מסמך אחר ({reader}) מזה שזוהה בשרת ({local}); צריך לבדוק.',
     'year': 'הקריאה הנוספת מצאה שנת מס אחרת ({reader}) מזו שנמצאה בשרת ({local}); צריך לבדוק.',
     'owner': 'הקריאה הנוספת מצאה ת״ז אחרת ({reader}) מזו שנמצאה בשרת ({local}); צריך לבדוק.',
+    'owner_role': 'הקריאה הנוספת קראה את המספר {local} כ{reader}, ולא כמספר של מי שהמסמך הונפק לו; צריך לבדוק.',
 }
+ROLE_TEXT = {'deductions_file': 'תיק ניכויים', 'employer_or_business': 'מספר של מעסיק או עוסק',
+             'policy_or_account': 'מספר פוליסה או חשבון', 'other': 'מספר אחר'}
 
 
 def _merge_external(outcome, result, doc, local, owner, db, scope):
@@ -558,7 +561,11 @@ def _disagreement_reasons(outcome) -> list[str]:
 
 
 def _shown(what, value):
-    return KINDS.get(value, value) if what == 'kind' else value
+    if what == 'kind':
+        return KINDS.get(value, value)
+    if what == 'owner_role' and value in ROLE_TEXT:
+        return ROLE_TEXT[value]
+    return value
 
 
 def _apply(db, settings, doc, outcome: Outcome):
@@ -624,6 +631,9 @@ def _apply(db, settings, doc, outcome: Outcome):
             # The judge held a line chosen at upload: that line stays the one-click suggestion (W2).
             suggestion = _chosen_line_suggestion(db, hint, shown, suggestion)
         doc.suggestion = suggestion
+        if code == 'year_unknown' and any(str(w).startswith('several tax years')
+                                          for w in (outcome.analysis.get('warnings') or [])):
+            code = 'several_years'      # W15: the form prints more than one year
         explain(doc, code)
     doc.version += 1
     return filed
