@@ -327,9 +327,9 @@ def test_import_sheet_parameter_and_fallback_to_the_active_sheet(env):
 
 def test_case_number_column_is_the_id_only_when_it_holds_valid_ids():
     from app.importer import parse
-    rows, rejected = parse([['מספר תיק', 'שם תיק'], [PEOPLE[0], 'א · דוגמה'], [PEOPLE[1], 'ב · דוגמה']])
+    rows, rejected, _ = parse([['מספר תיק', 'שם תיק'], [PEOPLE[0], 'א · דוגמה'], [PEOPLE[1], 'ב · דוגמה']])
     assert [r['identifier'] for r in rows] == PEOPLE[:2] and rejected == []
-    rows, _ = parse([['תעודת זהות', 'מספר תיק', 'שם'], [PEOPLE[0], '17', 'א · דוגמה']])
+    rows, _, _ = parse([['תעודת זהות', 'מספר תיק', 'שם'], [PEOPLE[0], '17', 'א · דוגמה']])
     assert rows[0]['identifier'] == PEOPLE[0] and rows[0]['file_number'] == '17'
     with pytest.raises(Exception) as caught:
         parse([['מספר תיק', 'שם'], ['17', 'א · דוגמה'], ['18', 'ב · דוגמה']])
@@ -345,6 +345,69 @@ def test_import_never_pads_into_an_invalid_id():
     assert normalize_id('abc') == (None, 'invalid_id')
     assert normalize_id(None) == (None, 'missing_id')
     assert normalize_id('  ') == (None, 'missing_id')
+
+
+BAD_NINE = '123456789'          # nine digits, wrong check digit
+
+
+def check_digit_table():
+    """Header plus four rows: valid 9-digit, invalid 9-digit, short valid after padding, short invalid."""
+    assert not id_check_digit_valid(BAD_NINE)
+    return [['ת.ז', 'שם'], [PEOPLE[0], 'תקין · דוגמה'], [BAD_NINE, 'ספרת ביקורת שגויה · דוגמה'],
+            [int(short_valid()), 'קצר תקין · דוגמה'], [short_invalid(), 'קצר לא תקין · דוגמה']]
+
+
+def test_staging_parse_rejects_a_nine_digit_id_with_a_wrong_check_digit():
+    from app.importer import parse
+    rows, rejected, warnings = parse(check_digit_table(), strict=True)
+    assert [r['identifier'] for r in rows] == [PEOPLE[0], short_valid()]
+    assert rejected == [{'row': 3, 'reason_code': 'invalid_check_digit'}, {'row': 5, 'reason_code': 'invalid_id'}]
+    assert warnings == []
+
+
+def test_test_environment_parse_keeps_it_with_a_warning():
+    from app.importer import parse
+    rows, rejected, warnings = parse(check_digit_table(), strict=False)
+    assert [r['identifier'] for r in rows] == [PEOPLE[0], BAD_NINE, short_valid()]
+    assert rejected == [{'row': 5, 'reason_code': 'invalid_id'}]
+    assert warnings == [{'row': 3, 'code': 'check_digit_unverified'}]
+
+
+def test_test_environment_import_accepts_it_and_warns(env):
+    app, c = env
+    raw = f'ת.ז,שם\n{PEOPLE[0]},א · דוגמה\n{BAD_NINE},ב · דוגמה\n'.encode()
+    body = preview(c, raw, name='x.csv').json()
+    assert body['rejected'] == [] and body['warnings'] == [{'row': 3, 'code': 'check_digit_unverified'}]
+    assert {r['identifier'] for r in body['diff']['added']} == {PEOPLE[0], BAD_NINE}
+    assert c.post(f"/api/imports/{body['id']}/apply").status_code == 200
+    with app.state.factory() as db:
+        assert db.scalar(select(Client).where(Client.identifier == BAD_NINE)) is not None
+
+
+def test_staging_import_rejects_it_and_imports_the_rest(staging_app):  # noqa: F811
+    add_user(staging_app, 'staff.two')
+    worker = signed_in(staging_app, 'staff.two')
+    raw = f'ת.ז,שם\n{PEOPLE[0]},א · דוגמה\n{BAD_NINE},ב · דוגמה\n{int(short_valid())},ג · דוגמה\n'.encode()
+    r = worker.post('/api/imports/preview', data={'year': '2025'}, files={'file': ('x.csv', raw)})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body['rejected'] == [{'row': 3, 'reason_code': 'invalid_check_digit'}] and body['warnings'] == []
+    assert worker.post(f"/api/imports/{body['id']}/apply").status_code == 200
+    with staging_app.state.factory() as db:
+        imported = {x.identifier for x in db.scalars(select(Client))}
+    assert imported == {PEOPLE[0], short_valid()}
+    only_bad = f'ת.ז,שם\n{BAD_NINE},ב · דוגמה\n'.encode()
+    r = worker.post('/api/imports/preview', data={'year': '2025'}, files={'file': ('x.csv', only_bad)})
+    assert r.status_code == 422 and detail_code(r) == 'no_valid_rows'
+
+
+def test_import_warning_codes_have_hebrew_on_the_screen():
+    import re
+    from app import importer
+    from app.config import ROOT
+    source = (ROOT / 'frontend' / 'src' / 'lib' / 'codes.ts').read_text(encoding='utf-8')
+    table = re.search(r'const IMPORT_WARNING: Table = \{(.*?)\n\};', source, re.S).group(1)
+    assert set(re.findall(r"^\s*'?([A-Za-z0-9_]+)'?\s*:", table, re.M)) == set(importer.WARNING_CODES)
 
 
 def test_csv_with_a_title_row_and_a_bad_row(env):

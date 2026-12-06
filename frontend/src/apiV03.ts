@@ -84,8 +84,16 @@ export interface RejectedRow {
   reasonCode: string;
 }
 
+export interface ImportWarning {
+  /** The row number as the staff member sees it in the spreadsheet. */
+  row: number;
+  code: string;
+}
+
 export interface ImportPreview extends T.ImportBatch {
   rejected: RejectedRow[];
+  /** Rows that will be imported but are worth a look. */
+  warnings: ImportWarning[];
   /** Sheet names of a workbook; empty for CSV or when the server does not say. */
   sheets: string[];
   /** The sheet the server read. */
@@ -141,6 +149,7 @@ type WireNotes = WireNote[] | { items?: WireNote[]; notes?: WireNote[] };
 
 interface WireImportPreview extends T.ImportBatch {
   rejected?: { row?: number; reason_code?: string }[];
+  warnings?: { row?: number; code?: string }[];
   sheets?: string[];
   sheet?: string | null;
 }
@@ -248,6 +257,9 @@ function normaliseImport(wire: WireImportPreview): ImportPreview {
     ...wire,
     rejected: (wire.rejected ?? [])
       .map(item => ({ row: num(item.row), reasonCode: String(item.reason_code ?? '') }))
+      .sort((a, b) => a.row - b.row),
+    warnings: (wire.warnings ?? [])
+      .map(item => ({ row: num(item.row), code: String(item.code ?? '') }))
       .sort((a, b) => a.row - b.row),
     sheets: Array.isArray(wire.sheets) ? wire.sheets.map(String) : [],
     sheet: wire.sheet ?? null,

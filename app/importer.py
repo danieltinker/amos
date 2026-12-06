@@ -79,7 +79,13 @@ def _digits(value) -> str | None:
 
 
 # Why a row of a client list is not imported (`rejected: [{row, reason_code}]`).
-REJECT_CODES = ('missing_id', 'invalid_id', 'missing_name', 'formula', 'name_too_long', 'duplicate_id')
+REJECT_CODES = ('missing_id', 'invalid_id', 'invalid_check_digit', 'missing_name', 'formula', 'name_too_long',
+                'duplicate_id')
+# Rows that are imported but that staff should look at (`warnings: [{row, code}]`).
+# `check_digit_unverified`: a 9-digit ID that fails the check digit, accepted only in the test
+# environment, whose synthetic clients have such IDs on purpose. In staging that row is rejected
+# with `invalid_check_digit`: a client nobody's document could ever match (or the wrong one).
+WARNING_CODES = ('check_digit_unverified',)
 
 
 def normalize_id(value):
@@ -181,8 +187,10 @@ def _find_header(table):
     return None, None
 
 
-def parse(table):
-    """(good rows, rejected [{row, reason_code}]) from a table whose header is somewhere near the top."""
+def parse(table, strict=True):
+    """(good rows, rejected [{row, reason_code}], warnings [{row, code}]) from a table whose header is
+    somewhere near the top. `strict` (staging) rejects a 9-digit ID with a wrong check digit; otherwise
+    (test) it is imported with a warning."""
     position, columns = _find_header(table)
     if columns is None:
         _fail('missing_headers', 'לא מצאנו בקובץ עמודת ת״ז ועמודת שם. בדקו שיש שורת כותרות בראש הגיליון')
@@ -196,6 +204,9 @@ def parse(table):
         if not any(_text(x) for x in values):
             continue
         identifier, problem = normalize_id(cell(values, 'identifier'))
+        unverified = problem is None and not id_check_digit_valid(identifier)
+        if unverified and strict:
+            problem = 'invalid_check_digit'
         name = _text(cell(values, 'name'))
         file_number = _text(cell(values, 'file_number'))[:50] or None
         if problem is None and not name:
@@ -220,16 +231,19 @@ def parse(table):
         else:
             rows.append(row)
     rejected.sort(key=lambda r: r['row'])
-    return rows, rejected
+    kept = {id(row) for row in rows}
+    warnings = [{'row': offset, 'code': 'check_digit_unverified'} for offset, row in candidates
+                if id(row) in kept and not id_check_digit_valid(row['identifier'])]
+    return rows, rejected, warnings
 
 
-def preview(db, data, filename, year, sheet=None):
+def preview(db, data, filename, year, sheet=None, strict=True):
     if len(data) > MAX_BYTES:
         _fail('too_large', 'קובץ הייבוא גדול מדי (עד 5 MB)')
     table, chosen, names = _read_table(data, filename, year, sheet)
     if not table or len(table) > MAX_ROWS:
         _fail('row_count', 'הקובץ ריק או ארוך מדי (עד 10,000 שורות)')
-    rows, rejected = parse(table)
+    rows, rejected, warnings = parse(table, strict)
     if not rows:
         raise HTTPException(422, {'code': 'no_valid_rows', 'rejected': rejected[:500],
                                   'message': 'לא נמצאה בקובץ אף שורה תקינה לייבוא'})
@@ -244,7 +258,7 @@ def preview(db, data, filename, year, sheet=None):
             'changed': [x for x in rows if x['identifier'] in old and changed(x)],
             'absent': [{'identifier': x.identifier, 'name': x.name} for k, x in old.items() if k not in seen],
             'unchanged': sum(1 for x in rows if x['identifier'] in old and not changed(x)),
-            'rejected': rejected,
+            'rejected': rejected, 'warnings': warnings,
             'sheet': chosen, 'sheets': names,
             'baseline': baseline(db)}
     batch = ImportBatch(year=year, rows=rows, diff=diff)
