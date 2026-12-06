@@ -48,8 +48,8 @@ def runs(app, document_id=None):
 # ---------------------------------------------------------------- §2 reader mode
 
 def test_mode_setting_is_validated(tmp_path):
-    assert Settings(data_dir=tmp_path).prepare().external_mode == 'fallback'
-    assert Settings(data_dir=tmp_path, external_mode='verify').prepare().external_mode == 'verify'
+    assert Settings(data_dir=tmp_path).prepare().external_mode == 'verify'
+    assert Settings(data_dir=tmp_path, external_mode='fallback').prepare().external_mode == 'fallback'
     with pytest.raises(RuntimeError):
         Settings(data_dir=tmp_path, external_mode='always').prepare()
 
@@ -189,7 +189,7 @@ def test_every_processed_document_has_a_run_row_with_stage_timings(tmp_path):
         assert {'read_original', 'analyze', 'checks', 'route', 'apply'} <= set(run.stage_ms)
         assert run.route_reason == 'external_not_configured' and run.error_type is None
         assert set(run.local) == {'kind', 'year', 'owner_found', 'owner_candidates', 'basis', 'ocr_used',
-                                  'pages', 'text_chars', 'quality'}
+                                  'pages', 'text_chars', 'quality', 'sufficient'}
 
 
 def _strings(value):
@@ -330,8 +330,9 @@ CASES = {
     'judge_year': ('year_plausible', lambda app, client, mp: _setup_year(app, client, mp)),
     'judge_second_person': ('second_person', lambda app, client, mp: _setup_second_person(app, client)),
     'judge_duplicate': ('duplicate_hash', lambda app, client, mp: _setup_duplicate(app, client)),
-    'judge_issuer': ('issuer_line', lambda app, client, mp: _setup_issuer(app, client)),
 }
+# The issuer check now uses the filing rule (W3), so on the automatic path a line the local rule
+# chose is always compatible; `judge_issuer` is tested on a line chosen at upload (W2) instead.
 
 
 @pytest.mark.parametrize('code', sorted(CASES))
@@ -351,7 +352,8 @@ def test_each_check_holds_only_when_enforced(tmp_path, monkeypatch, code, enforc
         assert (run.judge_verdict, run.decision_code, run.filed) == ('hold', code, False)
     else:
         assert doc['status'] == 'review' and doc['requirement_id']
-        assert (run.judge_verdict, run.decision_code, run.filed) == ('pass', 'filed', True)
+        # Never `pass` when a check failed (W2): the judge objected, enforcement was off.
+        assert (run.judge_verdict, run.decision_code, run.filed) == ('hold', 'filed', True)
 
 
 def test_every_judge_hold_code_has_hebrew_text_saying_what_to_look_at():
@@ -384,3 +386,144 @@ def test_enforced_fallback_makes_no_call_for_a_clean_text_layer_document(tmp_pat
     assert doc['status'] == 'review'
     run = last_run(app, doc_id)
     assert (run.route_reason, run.judge_verdict, run.filed, run.tokens_in) == ('local_sufficient', 'pass', True, 0)
+
+
+
+# ---------------------------------------------------------------- verification 6 (W1, W2, W3, W12)
+
+SAMPLES = Path(__file__).resolve().parent / 'samples'
+W1_ID = '314159260'       # valid check digit; the client in the verifier's two files
+
+
+def upload_sample(client, name, channel='paper', **form):
+    data = {'upload_id': name + str(len(form)), 'channel': channel, **form}
+    r = client.post('/api/intake/uploads', data=data,
+                    files={'file': (name, (SAMPLES / name).read_bytes(), 'application/pdf')})
+    assert r.status_code == 200, r.text
+    return r.json()['receipt_id']
+
+
+def w1_app(tmp_path, mode='fallback', enforce=True, reader=True, answer=None):
+    overrides = dict(GATE, external_mode=mode) if reader else {}
+    app = make_app(tmp_path, judge_enforce=enforce, **overrides)
+    api = Api(ok(answer or reply(kind='pension', tax_year=2025, person_id_number=W1_ID)))
+    if reader:
+        app.state.runtime.external = adapter(api)
+    client = staff_client(app)
+    r = client.post('/api/clients', json={'name': 'לקוח בדיקה', 'identifier': W1_ID, 'year': 2025,
+                                          'requirements': ['106', 'pension']})
+    assert r.status_code == 200, r.text
+    return app, client, api
+
+
+@pytest.mark.parametrize('name,check,detail_code', [
+    ('w1-pension-says-not-106.pdf', 'kind_evidence', 'denied_in_text'),
+    ('w1-106-employee-not-client-spouse-is.pdf', 'second_person', 'second_person'),
+])
+def test_w1_a_competing_signal_is_never_sufficient_in_fallback(tmp_path, name, check, detail_code):
+    app, client, api = w1_app(tmp_path)
+    doc_id = upload_sample(client, name)
+    process(client)
+    run = last_run(app, doc_id)
+    assert run.local['sufficient'] is False and run.route_reason == 'allowed' and len(api.requests) == 1
+    assert {'code': check, 'ok': False, 'detail_code': detail_code} in run.judge_checks
+    assert detail(client, doc_id)['status'] == 'needs_matching'
+
+
+@pytest.mark.parametrize('name,code', [('w1-pension-says-not-106.pdf', 'judge_kind'),
+                                       ('w1-106-employee-not-client-spouse-is.pdf', 'judge_second_person')])
+def test_w1_enforcement_holds_them_without_any_reader(tmp_path, name, code):
+    app, client, _ = w1_app(tmp_path, reader=False)
+    doc_id = upload_sample(client, name)
+    process(client)
+    doc = detail(client, doc_id)
+    assert doc['status'] == 'needs_matching' and doc['explanation_code'] == code
+
+
+@pytest.mark.parametrize('name', ['w1-pension-says-not-106.pdf', 'w1-106-employee-not-client-spouse-is.pdf'])
+def test_w1_with_enforcement_off_and_no_reader_nothing_changes(tmp_path, name):
+    app, client, _ = w1_app(tmp_path, enforce=False, reader=False)
+    doc_id = upload_sample(client, name)
+    process(client)
+    doc = detail(client, doc_id)
+    assert doc['status'] == 'review' and doc['requirement_id']      # as in 0.2.0: the known risk
+    assert last_run(app, doc_id).judge_verdict == 'hold'            # but the record says the judge objects
+
+
+def test_w1_verify_records_what_fallback_would_have_done(tmp_path):
+    app, api = reader_app(tmp_path, 'verify')
+    client = staff_client(app)
+    add_valid_client(client)
+    doc_id = upload(client, '106-unknown-person-2025.pdf', 'paper')
+    process(client)
+    run = last_run(app, doc_id)
+    assert len(api.requests) == 1 and run.route_reason == 'allowed' and run.local['sufficient'] is True
+
+
+@pytest.mark.parametrize('enforce', [True, False])
+def test_w2_a_line_chosen_at_upload_does_not_skip_the_judge(tmp_path, enforce):
+    from test_claude_reader import local_only
+    app = enforced_app(tmp_path, enforce)
+    client = staff_client(app)
+    app.state.runtime.analyzer = local_only(kind='106', year=2025, ids=['000000001'], issuer='EMPLOYER-A',
+                                            text='טופס 106 EMPLOYER-A')
+    doc_id = upload(client, '106-maya-2025-employer-a.pdf', 'paper', requirement_id='demo-maya-2025-106')
+    process(client)
+    doc = detail(client, doc_id)
+    run = last_run(app, doc_id)
+    assert check_failed(run, 'owner_check_digit') and run.judge_verdict == 'hold'
+    if enforce:
+        assert doc['status'] == 'needs_matching' and doc['explanation_code'] == 'judge_check_digit'
+        assert doc['suggestion']['requirement_id'] == 'demo-maya-2025-106'
+        assert doc['suggestion']['action'] == 'assign'
+        assert run.filed is False and run.decision_code == 'judge_check_digit'
+    else:
+        assert doc['status'] == 'review' and doc['requirement_id'] == 'demo-maya-2025-106' and run.filed
+
+
+def test_w2_an_incompatible_issuer_on_a_chosen_line_is_held(tmp_path):
+    from e2e_support import add_requirement
+    from test_claude_reader import local_only
+    app = enforced_app(tmp_path, True)
+    client = staff_client(app)
+    case_a = new_client(client, ID_A, 'לקוח א')
+    line = add_requirement(client, case_a, '106', ID_A, issuer='EMPLOYER-B')
+    app.state.runtime.analyzer = local_only(kind='106', year=2025, ids=[ID_A], issuer='מעסיק אחר דוגמה',
+                                            text='טופס 106 מעסיק אחר דוגמה')
+    doc_id = upload(client, '106-maya-2025-employer-a.pdf', 'paper', requirement_id=line['id'])
+    process(client)
+    doc = detail(client, doc_id)
+    assert doc['explanation_code'] == 'judge_issuer' and doc['suggestion']['requirement_id'] == line['id']
+
+
+@pytest.mark.parametrize('line_issuer,printed', [('אור ים דוגמה', 'אור ים דוגמה בע"מ'), ('EMPLOYER-A', 'EMPLOYER-A סניף ירושלים')])
+def test_w3_the_issuer_check_uses_the_filing_rule(tmp_path, line_issuer, printed):
+    from e2e_support import add_requirement
+    from test_claude_reader import local_only
+    app = enforced_app(tmp_path, True)
+    client = staff_client(app)
+    case_a = new_client(client, ID_A, 'לקוח א')
+    with app.state.factory() as db:
+        for req in db.scalars(select(Requirement).where(Requirement.case_id == case_a)):
+            db.delete(req)
+        db.commit()
+    add_requirement(client, case_a, '106', ID_A, issuer=line_issuer)
+    app.state.runtime.analyzer = local_only(kind='106', year=2025, ids=[ID_A], issuer=printed,
+                                            text=f'טופס 106 שם המעסיק: {printed}')
+    doc_id = upload(client, '106-maya-2025-employer-a.pdf', 'paper')
+    process(client)
+    doc = detail(client, doc_id)
+    assert doc['status'] == 'review', doc['explanation_code']
+    run = last_run(app, doc_id)
+    assert not check_failed(run, 'issuer_line') and run.judge_verdict == 'pass'
+
+
+def test_w12_attempt_counts_per_document(tmp_path):
+    app = make_app(tmp_path)
+    client = staff_client(app)
+    doc_id = upload(client, '106-maya-2025.pdf', 'paper')
+    process(client)
+    version = detail(client, doc_id)['version']
+    assert client.post(f'/api/documents/{doc_id}/reanalyze', json={'version': version}).status_code == 200
+    process(client)
+    assert [r.attempt for r in runs(app, doc_id)] == [1, 2]
