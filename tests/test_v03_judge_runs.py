@@ -231,3 +231,156 @@ def test_run_rows_hold_no_names_ids_issuers_or_file_names(tmp_path):
         for text in _strings(values):
             for secret in secrets:
                 assert secret not in text, (row.document_id, secret)
+
+
+# ---------------------------------------------------------------- TIK_JUDGE_ENFORCE
+
+ID_A, ID_B = '000000026', '000000034'     # valid check digits, no seeded client has them
+
+
+def new_client(client, identifier, name):
+    r = client.post('/api/clients', json={'name': name, 'identifier': identifier, 'year': 2025, 'requirements': ['106']})
+    assert r.status_code == 200, r.text
+    return r.json()['id']        # the 2025 case
+
+
+def enforced_app(tmp_path, enforce, **overrides):
+    return make_app(tmp_path, judge_enforce=enforce, **overrides)
+
+
+def last_run(app, doc_id):
+    return runs(app, doc_id)[-1]
+
+
+def check_failed(run, code):
+    return any(c['code'] == code and c['ok'] is False for c in run.judge_checks)
+
+
+@pytest.mark.parametrize('enforce', [True, False])
+def test_a_clean_document_with_a_valid_id_files_either_way(tmp_path, enforce):
+    from test_claude_reader import local_only
+    app = enforced_app(tmp_path, enforce)
+    client = staff_client(app)
+    new_client(client, ID_A, 'לקוח א')
+    app.state.runtime.analyzer = local_only(kind='106', year=2025, ids=[ID_A])
+    doc_id = upload(client, '106-maya-2025-employer-a.pdf', 'paper')
+    process(client)
+    doc = detail(client, doc_id)
+    assert doc['status'] == 'review' and doc['requirement_id']
+    run = last_run(app, doc_id)
+    assert run.judge_verdict == 'pass' and run.filed and not any(c['ok'] is False for c in run.judge_checks)
+    assert {'code': 'issuer_line', 'ok': True, 'detail_code': 'line_without_issuer'} in run.judge_checks
+
+
+def _setup_check_digit(app, client):
+    from test_claude_reader import local_only
+    app.state.runtime.analyzer = local_only(kind='106', year=2025, ids=['000000001'], issuer='EMPLOYER-A')
+    return upload(client, '106-maya-2025-employer-a.pdf', 'paper')
+
+
+def _setup_year(app, client, monkeypatch):
+    from test_claude_reader import local_only
+    new_client(client, ID_A, 'לקוח א')
+    monkeypatch.setattr(judge, '_max_year', lambda: 2024)
+    app.state.runtime.analyzer = local_only(kind='106', year=2025, ids=[ID_A])
+    return upload(client, '106-maya-2025-employer-a.pdf', 'paper')
+
+
+def _setup_second_person(app, client):
+    from test_claude_reader import local_only
+    case_a = new_client(client, ID_A, 'לקוח א')
+    new_client(client, ID_B, 'לקוח ב')
+    app.state.runtime.analyzer = local_only(kind='106', year=2025, ids=[ID_A, ID_B])
+    r = client.post(f'/api/cases/{case_a}/uploads', data={'upload_id': 'second-person'},
+                    files={'file': ('doc.pdf', (HE / '106-maya-2025-employer-a.pdf').read_bytes(), 'application/pdf')})
+    assert r.status_code == 200, r.text
+    return r.json()['receipt_id']
+
+
+def _setup_duplicate(app, client):
+    from test_claude_reader import local_only
+    new_client(client, ID_A, 'לקוח א')
+    app.state.runtime.analyzer = local_only(kind='106', year=2025, ids=[ID_A])
+    doc_id = upload(client, '106-maya-2025-employer-a.pdf', 'paper')
+    with app.state.factory() as db:
+        original = db.get(Document, doc_id)
+        db.add(Document(id='synthetic-earlier-copy', filename='x.pdf', sha256=original.sha256, mime=original.mime,
+                        byte_count=original.byte_count, pages=original.pages, source='portal', channel='portal',
+                        status='dismissed'))
+        db.commit()
+    return doc_id
+
+
+def _setup_issuer(app, client):
+    from e2e_support import add_requirement
+    from test_claude_reader import local_only
+    case_a = new_client(client, ID_A, 'לקוח א')
+    with app.state.factory() as db:
+        for req in db.scalars(select(Requirement).where(Requirement.case_id == case_a)):
+            db.delete(req)
+        db.commit()
+    add_requirement(client, case_a, '106', ID_A, issuer='EMPLOYER-B')
+    app.state.runtime.analyzer = local_only(kind='106', year=2025, ids=[ID_A], issuer='מעסיק אחר דוגמה',
+                                            text='טופס 106 EMPLOYER-B מעסיק אחר דוגמה')
+    return upload(client, '106-maya-2025-employer-a.pdf', 'paper')
+
+
+CASES = {
+    'judge_check_digit': ('owner_check_digit', lambda app, client, mp: _setup_check_digit(app, client)),
+    'judge_year': ('year_plausible', lambda app, client, mp: _setup_year(app, client, mp)),
+    'judge_second_person': ('second_person', lambda app, client, mp: _setup_second_person(app, client)),
+    'judge_duplicate': ('duplicate_hash', lambda app, client, mp: _setup_duplicate(app, client)),
+    'judge_issuer': ('issuer_line', lambda app, client, mp: _setup_issuer(app, client)),
+}
+
+
+@pytest.mark.parametrize('code', sorted(CASES))
+@pytest.mark.parametrize('enforce', [True, False])
+def test_each_check_holds_only_when_enforced(tmp_path, monkeypatch, code, enforce):
+    check, setup = CASES[code]
+    app = enforced_app(tmp_path, enforce)
+    client = staff_client(app)
+    doc_id = setup(app, client, monkeypatch)
+    process(client)
+    doc = detail(client, doc_id)
+    run = last_run(app, doc_id)
+    assert check_failed(run, check)
+    if enforce:
+        assert doc['status'] == 'needs_matching' and doc['requirement_id'] is None
+        assert doc['explanation_code'] == code and doc['explanation'] == TEXT[code]
+        assert (run.judge_verdict, run.decision_code, run.filed) == ('hold', code, False)
+    else:
+        assert doc['status'] == 'review' and doc['requirement_id']
+        assert (run.judge_verdict, run.decision_code, run.filed) == ('pass', 'filed', True)
+
+
+def test_every_judge_hold_code_has_hebrew_text_saying_what_to_look_at():
+    for code in judge.HOLD_CODES.values():
+        assert any('֐' <= ch <= '׿' for ch in TEXT[code]) and 'כדאי לבדוק' in TEXT[code]
+
+
+def test_no_reply_turns_an_enforced_hold_into_a_filing(tmp_path, monkeypatch):
+    agreeing = reply(kind='106', tax_year=2025, person_id_number='000000001', issuer_name='EMPLOYER-A',
+                     id_numbers=[{'number': '000000001', 'label': 'מספר זהות', 'category': 'person_id'}])
+    app, api = reader_app(tmp_path, 'verify', Api(ok(agreeing)), judge_enforce=True)
+    client = staff_client(app)
+    doc_id = _setup_check_digit(app, client)
+    process(client)
+    doc = detail(client, doc_id)
+    assert len(api.requests) == 1
+    assert doc['status'] == 'needs_matching' and doc['explanation_code'] == 'judge_check_digit'
+    assert last_run(app, doc_id).judge_verdict == 'hold'
+
+
+def test_enforced_fallback_makes_no_call_for_a_clean_text_layer_document(tmp_path):
+    """The saving the owner wants to measure: valid-ID client, clean text PDF, no external call."""
+    app, api = reader_app(tmp_path, 'fallback', judge_enforce=True)
+    client = staff_client(app)
+    add_valid_client(client)
+    doc_id = upload(client, '106-unknown-person-2025.pdf', 'paper')
+    process(client)
+    doc = detail(client, doc_id)
+    assert api.requests == [] and doc['analysis']['route']['reason'] == 'local_sufficient'
+    assert doc['status'] == 'review'
+    run = last_run(app, doc_id)
+    assert (run.route_reason, run.judge_verdict, run.filed, run.tokens_in) == ('local_sufficient', 'pass', True, 0)

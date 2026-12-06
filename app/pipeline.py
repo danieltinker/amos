@@ -583,10 +583,9 @@ def _apply(db, settings, doc, outcome: Outcome):
     elif _identity_conflict(db, doc, filing):
         code = 'identity_conflict'
     else:
-        filed, code = _file_automatically(db, doc, filing, scope, facts)
-    if filed:
-        match = (doc.analysis.get('issuer_match') or {}).get('basis')
-        outcome.judgement.checks.append(judge.Check('issuer_line', True, match or ''))
+        code = _judge_before_filing(db, settings, doc, outcome, filing, scope, facts)
+        if code is None:
+            filed, code = _file_automatically(db, doc, filing, scope, facts)
     doc.analysis = {**doc.analysis, 'judge': {'verdict': outcome.judgement.verdict,
                                               'checks': outcome.judgement.as_list()}}
     if filed:
@@ -728,6 +727,23 @@ def _take_line(db, doc, req) -> bool:
     doc.case_id, doc.requirement_id = req.case_id, req.id
     touch_case(db, req.case_id)
     return True
+
+
+def _judge_before_filing(db, settings, doc, outcome, filing, scope, facts):
+    """Where the local rule is about to file: the issuer check against the line it would take,
+    then, with TIK_JUDGE_ENFORCE=yes, a hold on the first failed deterministic check. Returns the
+    hold's explanation code, or None to go ahead. Reads only the local reading and the database."""
+    req, _ = find_slot(db, doc, filing, scope.case_ids, facts.text)
+    if req is not None:
+        outcome.judgement.checks.append(judge.issuer_check(req, facts.issuer, facts.text))
+    if req is None or not getattr(settings, 'judge_enforce', False):
+        return None
+    failed = judge.first_failure(outcome.judgement.checks)
+    if failed is None:
+        return None
+    outcome.judgement.verdict = judge.HOLD
+    outcome.judgement.hold_code = judge.HOLD_CODES[failed.code]
+    return outcome.judgement.hold_code
 
 
 def _identity_conflict(db, doc, proposal) -> bool:

@@ -6,11 +6,12 @@ file: `pipeline._apply` files only when the local-only rule files **and** the ve
 Checks are `{code, ok, detail_code}` with codes only (no document text, no model text, no
 numbers). Two kinds:
 
-- Deterministic checks, computed from the local reading and the database before the gate. They
-  are recorded on every run and decide, in `fallback` mode, whether the local reading is
-  sufficient (`sufficient`). In this release they do not hold a filing by themselves: holding on
-  them would change filings that happen today (the seeded synthetic IDs fail the check digit on
-  purpose), and the contract is that nothing that files today files differently.
+- Deterministic checks, computed from the local reading and the database before the gate (and the
+  issuer check against the line the local rule chose, before filing). They are recorded on every
+  run and decide, in `fallback` mode, whether the local reading is sufficient (`sufficient`).
+  With `TIK_JUDGE_ENFORCE=yes` a failed one holds a filing the local rule would make, with its own
+  explanation code (`HOLD_CODES`). Off by default: the seeded synthetic IDs fail the check digit
+  on purpose, and nothing that files today may file differently.
 - The model check, only when an external reading was merged: kind, year and owner equal to the
   local ones where both exist. A disagreement holds (`model_disagrees`), as before v0.3.
 """
@@ -87,6 +88,33 @@ def local_checks(db, doc, local, owner, found) -> list[Check]:
     others = db.scalar(select(Document.id).where(Document.sha256 == doc.sha256, Document.id != doc.id).limit(1))
     duplicate = Check('duplicate_hash', others is None, '' if others is None else 'duplicate')
     return [digit, scope, year_check, kind_check, pages_check, count_check, second, duplicate]
+
+
+# The explanation code of a hold, per deterministic check (Hebrew text in app/explanations.py).
+HOLD_CODES = {
+    'owner_check_digit': 'judge_check_digit', 'owner_in_scope': 'judge_owner', 'year_plausible': 'judge_year',
+    'kind_evidence': 'judge_kind', 'pages_readable': 'judge_pages', 'page_count': 'judge_page_count',
+    'second_person': 'judge_second_person', 'duplicate_hash': 'judge_duplicate', 'issuer_line': 'judge_issuer',
+}
+
+
+def issuer_check(req, local_issuer, text='') -> Check:
+    """The issuer printed on the document against the issuer of the line the local rule chose.
+    The local rule already accepts a line whose issuer appears anywhere in the text; this check
+    fails when the document's own issuer field names someone else."""
+    from .analysis.types import normalize
+    if not req.issuer:
+        return Check('issuer_line', True, 'line_without_issuer')
+    if local_issuer and normalize(local_issuer) == normalize(req.issuer):
+        return Check('issuer_line', True, 'exact')
+    if local_issuer:
+        return Check('issuer_line', False, 'document_names_another_issuer')
+    return Check('issuer_line', True, 'in_text')
+
+
+def first_failure(checks):
+    """The first failed deterministic check that can hold, or None."""
+    return next((c for c in checks if c.ok is False and c.code in HOLD_CODES), None)
 
 
 def sufficient(local, owner, checks) -> bool:

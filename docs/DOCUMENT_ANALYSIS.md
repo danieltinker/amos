@@ -391,9 +391,13 @@ enough: no kind, no tax year, no single owner, or a deterministic check of `app/
 no second known person on a single-owner form, no duplicate); otherwise the route is
 `local_sufficient`. These checks come from the local result and the database only, so they may
 feed the gate. `verify` sends every document the gate allows. The judge then gives `pass` or
-`hold`; in this release only the model check (`model_disagrees`) holds, because holding on the
-deterministic checks would change filings that happen today (the seeded IDs fail the check digit
-on purpose). Every processing attempt, failed or not, writes one `pipeline_runs` row (migration
+`hold`. The model check (`model_disagrees`) always holds. With `TIK_JUDGE_ENFORCE=yes` (the wet
+test's setting; default `no`, because the seeded synthetic IDs fail the check digit on purpose)
+the first failed deterministic check also holds a filing the local rule would make, with its own
+code and Hebrew text: `judge_check_digit`, `judge_owner`, `judge_year`, `judge_kind`, `judge_pages`,
+`judge_page_count`, `judge_second_person`, `judge_duplicate`, `judge_issuer`. The issuer check
+compares the document's own issuer field with the line the local rule chose, before filing. A
+hold reads only the local reading and the database, so no reply can lift it. Every processing attempt, failed or not, writes one `pipeline_runs` row (migration
 0007) with codes, numbers and booleans only. The self-test is not subject to the fallback rule:
 its purpose is one call.
 
