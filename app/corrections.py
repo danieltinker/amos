@@ -20,7 +20,7 @@ from .db import Case, Client, Correction, PipelineRun
 
 CATEGORIES = ('none', 'wrong_kind', 'wrong_year', 'wrong_owner', 'wrong_line', 'missed',
               'should_not_file', 'other')
-ACTIONS = ('assign', 'move', 'unassign', 'dismiss', 'approve')
+ACTIONS = ('assign', 'move', 'unassign', 'dismiss', 'approve', 'request_completion')
 # Most significant first: used when one document has several corrections.
 SEVERITY = ('should_not_file', 'wrong_owner', 'wrong_kind', 'wrong_year', 'wrong_line', 'other', 'missed', 'none')
 FILED_STATUSES = ('review', 'needs_completion', 'approved')
@@ -128,7 +128,7 @@ def record(db, doc, snap: Snapshot, action, actor, *, kind=None, year=None, owne
     """Add one correction row (the caller commits). `kind`, `year`, `owner` and `requirement_id`
     are what the person chose; all None for an action that chooses nothing (unassign, dismiss)."""
     proposed = snap.proposed
-    chooses = action in ('assign', 'move', 'approve')
+    chooses = action in ('assign', 'move', 'approve', 'request_completion')
     equal = {'kind': _equal(proposed.get('kind'), kind) if chooses else None,
              'year': _equal(proposed.get('year'), year) if chooses else None,
              'owner': _equal(proposed.get('owner'), owner) if chooses else None,

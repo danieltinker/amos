@@ -285,6 +285,10 @@ export interface ImportRow {
   name: string;
   phone?: string;
   email?: string;
+  /** In `changed`: the name the client has now. */
+  current_name?: string;
+  /** In `changed`: a staff member edited this name by hand, and applying replaces it. */
+  staff_renamed?: boolean;
 }
 
 export interface ImportBatch {
@@ -295,6 +299,8 @@ export interface ImportBatch {
     changed: ImportRow[];
     absent: ImportRow[];
     unchanged: number;
+    /** How many of `changed` replace a name staff edited by hand. */
+    staff_renamed?: number;
     baseline: string;
   };
 }

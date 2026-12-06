@@ -667,7 +667,9 @@ function FiledView({ detail, onDone, onMove }: { detail: DocumentDetail; onDone:
   const notify = useToast();
   const [fields, setFields] = useState<ExtractedField[]>(() => fieldsOf(detail));
   const [checked, setChecked] = useState(false);
-  const [mode, setMode] = useState<'idle' | 'completion' | 'completion-confirm' | 'override' | 'unassign'>('idle');
+  const [mode, setMode] = useState<'idle' | 'completion' | 'completion-confirm' | 'completion-reason' | 'override' | 'unassign'>('idle');
+  // W4: what the person asked the client for, kept while the server asks why (the reading failed).
+  const [pendingCompletion, setPendingCompletion] = useState('');
   const [identityConflict, setIdentityConflict] = useState(false);
   const { busy, error, setError, run } = useAction();
   const clientName = detail.client ? shortName(detail.client.name) : 'הלקוח';
@@ -700,18 +702,29 @@ function FiledView({ detail, onDone, onMove }: { detail: DocumentDetail; onDone:
     .filter((name, index, all) => all.indexOf(name) === index)
     .join(', ');
 
-  async function requestCompletion(reason: string) {
-    const done = await run(() =>
-      documents.review(detail.id, {
-        version: detail.version,
-        requirement_id: detail.requirement_id!,
-        decision: 'request_completion',
-        reason,
-        // F3: the server refuses this request on a document that names another person unless it
-        // carries its own reason; the person confirmed it in the warning above.
-        ...(detail.identity_warning ? { override_reason: `בקשת השלמה למרות ת״ז של אדם אחר: ${reason}`.slice(0, 500) } : {}),
-      }),
-    );
+  async function requestCompletion(reason: string, typedOverride?: string) {
+    const override = typedOverride
+      ?? (detail.identity_warning ? `בקשת השלמה למרות ת״ז של אדם אחר: ${reason}`.slice(0, 500) : undefined);
+    const done = await run(async () => {
+      try {
+        return await documents.review(detail.id, {
+          version: detail.version,
+          requirement_id: detail.requirement_id!,
+          decision: 'request_completion',
+          reason,
+          // F3: the server refuses this request on a document that names another person unless it
+          // carries its own reason; the person confirmed it in the warning above.
+          ...(override ? { override_reason: override } : {}),
+        });
+      } catch (problem) {
+        // W4: the document could not be read, so the server asks for a reason in its own words.
+        if (problem instanceof ApiError && problem.code === 'identity_override_blocks_request' && !override) {
+          setPendingCompletion(reason);
+          setMode('completion-reason');
+        }
+        throw problem;
+      }
+    });
     if (done) {
       notify('נרשמה בקשת השלמה. המסמך מסומן בתיק כ"נדרשת השלמה".');
       await onDone();
@@ -765,6 +778,15 @@ function FiledView({ detail, onDone, onMove }: { detail: DocumentDetail; onDone:
           confirmLabel="שליחת בקשת השלמה"
           quickReasons={['חסר עמוד', 'התמונה לא ברורה', 'זו לא השנה הנכונה']}
           onConfirm={requestCompletion}
+          onCancel={() => setMode('idle')}
+          busy={busy}
+        />
+      )}
+      {mode === 'completion-reason' && (
+        <InlineReason
+          label="למה לבקש בכל זאת? (נשמר אצלנו, הלקוח לא יראה את זה)"
+          confirmLabel="שליחת בקשת השלמה עם הסבר"
+          onConfirm={why => requestCompletion(pendingCompletion, why)}
           onCancel={() => setMode('idle')}
           busy={busy}
         />

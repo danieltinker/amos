@@ -1,5 +1,5 @@
 import { useState, type ChangeEvent } from 'react';
-import { operations } from '../../api';
+import { ApiError, operations } from '../../api';
 import { importer, type ImportPreview, type ImportWarning, type RejectedRow } from '../../apiV03';
 import { Button } from '../../components/Button';
 import { SelectField } from '../../components/Field';
@@ -20,7 +20,7 @@ function RowList({ title, rows, note }: { title: string; rows: ImportRow[]; note
         {note && <p className="muted small">{note}</p>}
         {rows.length ? (
           <ul className="import-rows">
-            {rows.slice(0, 50).map(row => <li key={row.identifier}><b>{shortName(row.name)}</b> <span className="muted ltr">{row.identifier}</span></li>)}
+            {rows.slice(0, 50).map(row => <li key={row.identifier}><b>{shortName(row.name)}</b> <span className="muted ltr">{row.identifier}</span>{row.staff_renamed && <span className="muted small"> · יחליף שם שהצוות שינה ידנית ({row.current_name})</span>}</li>)}
             {rows.length > 50 && <li className="muted">ועוד {rows.length - 50}</li>}
           </ul>
         ) : <p className="muted">אין.</p>}
@@ -81,11 +81,23 @@ export function ImportClients() {
   const [year, setYear] = useState(CURRENT_TAX_YEAR);
   const [batch, setBatch] = useState<ImportPreview | null>(null);
   const [file, setFile] = useState<File | null>(null);
+  // W7: two columns headed as an ID; the person says which one is the client's.
+  const [idColumns, setIdColumns] = useState<{ column: string; header: string }[] | null>(null);
+  const [idColumn, setIdColumn] = useState<string | null>(null);
   const { busy, error, run } = useAction();
   const notify = useToast();
 
-  async function preview(chosen: File, sheet?: string | null) {
-    setBatch(await run(() => importer.preview(chosen, year, sheet)));
+  async function preview(chosen: File, sheet?: string | null, column: string | null = idColumn) {
+    setBatch(await run(async () => {
+      try {
+        return await importer.preview(chosen, year, sheet, column);
+      } catch (problem) {
+        if (problem instanceof ApiError && problem.code === 'two_id_columns' && Array.isArray(problem.extra.columns)) {
+          setIdColumns(problem.extra.columns as { column: string; header: string }[]);
+        }
+        throw problem;
+      }
+    }));
   }
 
   async function choose(event: ChangeEvent<HTMLInputElement>) {
@@ -93,7 +105,9 @@ export function ImportClients() {
     event.target.value = '';
     if (!chosen) return;
     setFile(chosen);
-    await preview(chosen);
+    setIdColumns(null);
+    setIdColumn(null);
+    await preview(chosen, null, null);
   }
 
   async function apply() {
@@ -123,6 +137,19 @@ export function ImportClients() {
         </label>
       </div>
       {error && <Notice kind="error">{error}</Notice>}
+      {file && idColumns && (
+        <div className="card card--padded stack">
+          <SelectField
+            label="באיזו עמודה נמצאת תעודת הזהות של הלקוח?"
+            value={idColumn ?? ''}
+            disabled={busy}
+            onChange={e => { setIdColumn(e.target.value); void preview(file, batch?.sheet, e.target.value); }}
+          >
+            {!idColumn && <option value="">בחרו עמודה</option>}
+            {idColumns.map(c => <option key={c.column} value={c.column}>{`עמודה ${c.column} (${c.header})`}</option>)}
+          </SelectField>
+        </div>
+      )}
       {batch && file && batch.sheets.length > 1 && (
         <div className="card card--padded stack">
           <SelectField
@@ -141,6 +168,14 @@ export function ImportClients() {
         <>
           {batch.rejected.length > 0 && <RejectedList rows={batch.rejected} />}
           {batch.warnings.length > 0 && <WarningList rows={batch.warnings} />}
+          {!!batch.diff.staff_renamed && (
+            <Notice kind="warn">
+              {batch.diff.staff_renamed === 1
+                ? 'שם אחד שהצוות שינה ידנית יוחלף בשם מהקובץ.'
+                : `${batch.diff.staff_renamed} שמות שהצוות שינה ידנית יוחלפו בשמות מהקובץ.`}{' '}
+              אם השם במערכת הוא הנכון, תקנו אותו בקובץ לפני האישור.
+            </Notice>
+          )}
           <RowList title="לקוחות חדשים" rows={batch.diff.added} />
           <RowList title="שם השתנה" rows={batch.diff.changed} />
           <RowList title="לא מופיעים בקובץ" rows={batch.diff.absent} note="הם יישארו במערכת כמו שהם." />
