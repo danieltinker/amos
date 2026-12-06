@@ -63,8 +63,8 @@ def gated_app(tmp_path, monkeypatch, channels=ALL_CHANNELS, **overrides):
     log = []
     real_route = pipeline.decide_route
 
-    def recording_route(document, local, settings):
-        route = real_route(document, local, settings)
+    def recording_route(document, local, settings, **kwargs):
+        route = real_route(document, local, settings, **kwargs)
         log.append(('route', document.sha256, route.external))
         return route
 

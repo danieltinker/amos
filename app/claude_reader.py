@@ -588,10 +588,14 @@ def describe_api_error(error, key='') -> str | None:
     if not kind and not message:
         return None
     text = ': '.join(part for part in (kind, message) if part)
+    # Clean first, then mask (S10): removing invisible characters after masking could reassemble a
+    # key the masking did not match. Control whitespace becomes a space (S11).
+    text = unicodedata.normalize('NFKC', text)
+    text = ''.join(' ' if unicodedata.category(ch) == 'Cc' and ch.isspace() else ch for ch in text)
+    text = ''.join(ch for ch in text if unicodedata.category(ch) not in ('Cc', 'Cf'))
     if key:
         text = text.replace(key, '[key]')
     text = KEY_PATTERN.sub('[key]', text)
-    text = ''.join(ch for ch in text if unicodedata.category(ch) not in ('Cc', 'Cf'))
     return re.sub(r'\s+', ' ', text).strip()[:API_DETAIL_LIMIT]
 
 
