@@ -1,4 +1,6 @@
 import copy
+from contextlib import contextmanager
+import re
 from dataclasses import dataclass, field, replace
 import hashlib
 import logging
@@ -12,9 +14,10 @@ from .config import debug_tracebacks
 from . import malware
 from .analysis.types import LocalAnalysis, normalize
 from .contracts import KINDS, ExtractedField, Proposal
-from .db import Document, Intake, Job, Requirement, Case, Grant, Packet, audit, uid
+from .db import Document, Intake, Job, PipelineRun, Requirement, Case, Grant, Packet, audit, uid
 from .filing import AUTO_OWNER_BASES, Facts, build_suggestion, prefer_reader_owner, find_slot, is_restricted, issuer_compatible, known_identifiers, resolve_owner, scope_for
 from .routing import Route, decide_route
+from . import judge
 from .senders import resolve_sender
 from .explanations import explain
 from .identity import identity_against
@@ -162,6 +165,14 @@ class Outcome:
     filing_basis: str = 'none'
     shown_facts: Facts | None = None
     disagreements: list = field(default_factory=list)   # [(what, local value, reader value)]
+    # v0.3: the judge's deterministic checks, the fallback decision, the verdict, usage for the run row.
+    local_checks: list = field(default_factory=list)
+    sufficient: bool = False
+    judgement: object = None
+    run_local: dict = field(default_factory=dict)
+    reader_model: str | None = None
+    tokens_in: int = 0
+    tokens_out: int = 0
     analysis: dict = field(default_factory=dict)
     route: Route = field(default_factory=lambda: Route(False, 'not_evaluated'))
     external_called: bool = False
@@ -195,21 +206,77 @@ def _claim(factory, now):
         return job.id, job.document_id
 
 
+MODEL_ID = re.compile(r'[^A-Za-z0-9._:-]')
+
+
+class RunRecorder:
+    """Collects one `pipeline_runs` row (v0.3 §4) while a document is processed: the stage in
+    progress, each stage's milliseconds and, at the end, codes, numbers and booleans only."""
+
+    def __init__(self, document_id, attempt=1):
+        self.document_id = document_id
+        self.attempt = attempt
+        self.started_at = time.time()
+        self.stage_ms = {}
+        self.current = 'start'
+
+    @contextmanager
+    def stage(self, name):
+        self.current = name
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            self.stage_ms[name] = round((time.monotonic() - started) * 1000, 1)
+
+    def row(self, doc=None, outcome=None, *, filed=False, decision_code=None, error=None) -> PipelineRun:
+        external = ((outcome.analysis if outcome else {}) or {}).get('external') or {}
+        judgement = outcome.judgement if outcome is not None else None
+        model = outcome.reader_model if outcome is not None and external else None
+        return PipelineRun(
+            document_id=self.document_id, attempt=self.attempt, started_at=self.started_at,
+            finished_at=time.time(), stage_ms=dict(self.stage_ms),
+            channel=(doc.channel or '') if doc is not None else '',
+            local=dict(outcome.run_local) if outcome is not None else {},
+            route_allowed=outcome.route.external if outcome is not None and outcome.route.reason != 'not_evaluated' else None,
+            route_reason=outcome.route.reason if outcome is not None and outcome.route.reason != 'not_evaluated' else None,
+            reader_outcome=external.get('outcome'),
+            reader_model=MODEL_ID.sub('', model)[:80] if model else None,
+            tokens_in=int(outcome.tokens_in) if outcome is not None else 0,
+            tokens_out=int(outcome.tokens_out) if outcome is not None else 0,
+            judge_verdict=judgement.verdict if judgement is not None else None,
+            judge_checks=judgement.as_list() if judgement is not None else [],
+            decision_code=decision_code, filed=bool(filed),
+            requirement_id=(doc.requirement_id if filed and doc is not None else None),
+            error_stage=self.current if error is not None else None,
+            error_type=type(error).__name__ if error is not None else None)
+
+
 def process_job(factory, settings, extractor, analyzer=None, external=None):
     """Process one queued document. Returns False when there was nothing to do.
 
-    Any exception leaves the original stored and the document in `needs_matching`.
+    Any exception leaves the original stored and the document in `needs_matching`. Every attempt,
+    failed or not, leaves one `pipeline_runs` row.
     """
     claimed = _claim(factory, time.time())
     if not claimed:
         return False
     job_id, doc_id = claimed
+    run = RunRecorder(doc_id)
+    outcome = None
+    channel_doc = None
     try:
         with factory() as db:
+            run.attempt = db.get(Job, job_id).attempts or 1
             doc = db.get(Document, doc_id)
-            data = read_original(doc, settings)
-            outcome = _evaluate(db, settings, doc, data, extractor, analyzer, external)
-            _apply(db, settings, doc, outcome)
+            channel_doc = doc
+            with run.stage('read_original'):
+                data = read_original(doc, settings)
+            outcome = _evaluate(db, settings, doc, data, extractor, analyzer, external, run)
+            with run.stage('apply'):
+                filed = _apply(db, settings, doc, outcome)
+            run.current = 'record'
+            db.add(run.row(doc, outcome, filed=filed, decision_code='filed' if filed else doc.explanation_code))
             db.get(Job, job_id).status = 'done'
             audit(db, 'worker', 'document_processed', doc.id, status=doc.status,
                   provider=outcome.provider,
@@ -231,12 +298,16 @@ def process_job(factory, settings, extractor, analyzer=None, external=None):
             doc.status='needs_matching'
             explain(doc, 'processing_failed')
             doc.version += 1
+            db.add(run.row(doc if channel_doc is not None else None, outcome,
+                           decision_code='processing_failed', error=exc))
             db.commit()
         return True
 
 
-def _evaluate(db, settings, doc, data, extractor, analyzer, external) -> Outcome:
-    """Steps 2–4 of §6.3: fixture lookup, local analysis, owner, gate, external call."""
+def _evaluate(db, settings, doc, data, extractor, analyzer, external, run=None) -> Outcome:
+    """Steps 2–4 of §6.3: fixture lookup, local analysis, owner, judge's local checks, gate,
+    external call."""
+    run = run or RunRecorder(doc.id)
     outcome = Outcome()
     scope = scope_for(db, doc)
     fixture = extractor.extract(doc.sha256, data, doc.mime) if extractor else None
@@ -249,9 +320,13 @@ def _evaluate(db, settings, doc, data, extractor, analyzer, external) -> Outcome
         outcome.route = Route(False, 'fixture')
         outcome.analysis = {'engine': 'fixture', 'engine_version': None}
         outcome.filing, outcome.filing_basis = fixture, outcome.owner_basis
+        outcome.run_local = {'kind': fixture.kind, 'year': fixture.year, 'owner_found': bool(fixture.owner_identifier),
+                             'owner_candidates': 1 if fixture.owner_identifier else 0, 'basis': outcome.owner_basis,
+                             'ocr_used': False, 'pages': doc.pages, 'text_chars': 0, 'quality': None}
         return outcome
 
-    local = _run_analyzer(analyzer or default_analyzer(settings), data, doc, settings)
+    with run.stage('analyze'):
+        local = _run_analyzer(analyzer or default_analyzer(settings), data, doc, settings)
     outcome.facts = _facts_from_local(local)
     owner, found = resolve_owner(db, scope, outcome.facts.identifiers)
     if owner:
@@ -261,10 +336,24 @@ def _evaluate(db, settings, doc, data, extractor, analyzer, external) -> Outcome
         outcome.provider = 'local'
     outcome.analysis = local.summary()
     outcome.filing, outcome.filing_basis = outcome.proposal, outcome.owner_basis
-    outcome.route = decide_route(doc, local, settings)
+    with run.stage('checks'):
+        # From the local result and the database only: they may feed the gate (spec §2).
+        outcome.local_checks = judge.local_checks(db, doc, local, owner, found)
+        outcome.sufficient = judge.sufficient(local, owner, outcome.local_checks)
+    outcome.run_local = _run_local(doc, local, owner, found, outcome.owner_basis)
+    with run.stage('route'):
+        outcome.route = decide_route(doc, local, settings, sufficient=outcome.sufficient)
     if outcome.route.external and external is not None:
-        _call_external(outcome, external, doc, data, local, owner, db, scope, settings)
+        with run.stage('reader'):
+            _call_external(outcome, external, doc, data, local, owner, db, scope, settings)
     return outcome
+
+
+def _run_local(doc, local, owner, found, basis) -> dict:
+    """The local reading for the run row: codes, numbers and booleans only."""
+    return {'kind': local.kind, 'year': local.year, 'owner_found': bool(owner), 'owner_candidates': len(found),
+            'basis': basis, 'ocr_used': bool(local.ocr_used), 'pages': doc.pages,
+            'text_chars': sum(len(p.text or '') for p in local.pages), 'quality': judge.quality(doc, local)}
 
 
 def _run_analyzer(analyzer, data, doc, settings) -> LocalAnalysis:
@@ -337,6 +426,7 @@ def _call_external(outcome, external, doc, data, local, owner, db, scope, settin
     from . import reader_state
     from .claude_reader import ReaderError
     model = getattr(external, 'model', None)
+    outcome.reader_model = model
     pause = reader_state.paused(db, settings)
     if pause:
         # A rejected key or an exhausted balance: nothing is sent until the pause ends.
@@ -353,6 +443,7 @@ def _call_external(outcome, external, doc, data, local, owner, db, scope, settin
         outcome.analysis['external'] = {'called': error.sent, 'ok': False, 'outcome': error.code,
                                         'provider': 'claude', 'model': model, 'request_id': error.request_id}
         _external_note(outcome, EXTERNAL_SKIPPED.format(code=error.code) if not error.sent else EXTERNAL_FAILED)
+        outcome.tokens_in, outcome.tokens_out = error.usage.input_tokens, error.usage.output_tokens
         if error.sent or error.usage.input_tokens:
             _record_external(db, settings, doc, external, outcome_code=error.code, error=error)
         return
@@ -365,6 +456,7 @@ def _call_external(outcome, external, doc, data, local, owner, db, scope, settin
         _record_external(db, settings, doc, external, outcome_code='error')
         return
     outcome.external_called = True
+    outcome.tokens_in, outcome.tokens_out = result.usage.input_tokens, result.usage.output_tokens
     _record_external(db, settings, doc, external, outcome_code='ok', result=result)
     # Never worse off than the local reading: if anything goes wrong while the reply is merged,
     # the local outcome is put back untouched and the document carries the failure note.
@@ -407,14 +499,11 @@ def _merge_external(outcome, result, doc, local, owner, db, scope):
         'identifiers': [i.model_dump() for i in reading.identifiers],
         'pages_read': reading.pages_read, 'complete': reading.complete,
         'image_downscaled': result.image_downscaled}
-    warnings, from_reader = [], set()
-    for what, mine, theirs in (('kind', local.kind, reading.kind), ('year', local.year, reading.year),
-                               ('owner', owner, reading.owner_identifier)):
-        if mine and theirs and mine != theirs:
-            outcome.disagreements.append((what, mine, theirs))
-            warnings.append(f'external {what} disagrees with local analysis; local kept')
-        elif theirs and not mine:
-            from_reader.add(what)
+    # The model check is the judge's (app/judge.py); the merge only records what it found.
+    outcome.disagreements = judge.model_disagreements(local.kind, local.year, owner, reading)
+    warnings = [f'external {what} disagrees with local analysis; local kept' for what, _, _ in outcome.disagreements]
+    from_reader = {what for what, mine, theirs in (('kind', local.kind, reading.kind), ('year', local.year, reading.year),
+                                                    ('owner', owner, reading.owner_identifier)) if theirs and not mine}
     if 'kind' in from_reader:
         outcome.kind_blocked = True
     shown_owner = owner
@@ -471,14 +560,16 @@ def _apply(db, settings, doc, outcome: Outcome):
     restricted = is_restricted(doc, kind, settings) or (
         filing is not proposal and is_restricted(doc, filing.kind if filing else None, settings))
     hint = hinted_requirement(db, doc)
+    merged = (outcome.analysis.get('external') or {}).get('outcome') == 'ok'
+    outcome.judgement = judge.judge(outcome.local_checks, outcome.disagreements, external_merged=merged)
     code = None
     filed = False
     if proposal is None and hint is None:
         code = 'unrecognised'
     elif restricted:
         code = 'whatsapp_restricted'
-    elif outcome.disagreements:
-        code = 'model_disagrees'      # a person should look when the two readings disagree
+    elif outcome.judgement.verdict == judge.HOLD:
+        code = outcome.judgement.hold_code   # e.g. model_disagrees: a person should look
     elif hint is not None:
         filed, code = _file_into_hint(db, doc, filing, facts, hint)
     elif not scope.automatic:
@@ -494,6 +585,11 @@ def _apply(db, settings, doc, outcome: Outcome):
     else:
         filed, code = _file_automatically(db, doc, filing, scope, facts)
     if filed:
+        match = (doc.analysis.get('issuer_match') or {}).get('basis')
+        outcome.judgement.checks.append(judge.Check('issuer_line', True, match or ''))
+    doc.analysis = {**doc.analysis, 'judge': {'verdict': outcome.judgement.verdict,
+                                              'checks': outcome.judgement.as_list()}}
+    if filed:
         doc.status = 'review'
         doc.assigned_by = doc.assigned_by or 'auto'
         doc.explanation = ''
@@ -507,6 +603,7 @@ def _apply(db, settings, doc, outcome: Outcome):
         doc.suggestion = suggestion
         explain(doc, code)
     doc.version += 1
+    return filed
 
 
 def _suggest(db, doc, outcome, shown, sender_clients, code):

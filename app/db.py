@@ -298,3 +298,30 @@ def database(settings, migrate=True):
 
 def audit(db, actor, action, object_id, **details):
     db.add(Audit(actor=actor, action=action, object_id=object_id, details=details))
+
+
+class PipelineRun(Base):
+    """One row per processing attempt (v0.3, migration 0007). Codes, numbers and booleans only:
+    never document text, names, issuers or ID numbers."""
+    __tablename__ = 'pipeline_runs'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    document_id: Mapped[str] = mapped_column(String, index=True)
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    started_at: Mapped[float] = mapped_column(Float, index=True)
+    finished_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    stage_ms: Mapped[dict] = mapped_column(JSON, default=dict)
+    channel: Mapped[str] = mapped_column(String, default='')
+    local: Mapped[dict] = mapped_column(JSON, default=dict)
+    route_allowed: Mapped[bool | None] = mapped_column(nullable=True)
+    route_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    reader_outcome: Mapped[str | None] = mapped_column(String, nullable=True)
+    reader_model: Mapped[str | None] = mapped_column(String, nullable=True)
+    tokens_in: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, default=0)
+    judge_verdict: Mapped[str | None] = mapped_column(String, nullable=True)
+    judge_checks: Mapped[list] = mapped_column(JSON, default=list)
+    decision_code: Mapped[str | None] = mapped_column(String, nullable=True)
+    filed: Mapped[bool] = mapped_column(default=False)
+    requirement_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    error_stage: Mapped[str | None] = mapped_column(String, nullable=True)
+    error_type: Mapped[str | None] = mapped_column(String, nullable=True)

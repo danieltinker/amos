@@ -383,6 +383,20 @@ upload, the portal client's case, an authorised sender's client) and the local r
 person's number or this one among several. Otherwise the suggestion stays as it would be without
 Claude, plus one reason line saying the additional reading found another number.
 
+### Reader mode, the judge and run records (v0.3)
+
+`TIK_EXTERNAL_MODE=fallback` (default) sends a document only when the local reading is not
+enough: no kind, no tax year, no single owner, or a deterministic check of `app/judge.py` failed
+(owner check digit, owner in scope, plausible year, kind evidence, all pages readable, page count,
+no second known person on a single-owner form, no duplicate); otherwise the route is
+`local_sufficient`. These checks come from the local result and the database only, so they may
+feed the gate. `verify` sends every document the gate allows. The judge then gives `pass` or
+`hold`; in this release only the model check (`model_disagrees`) holds, because holding on the
+deterministic checks would change filings that happen today (the seeded IDs fail the check digit
+on purpose). Every processing attempt, failed or not, writes one `pipeline_runs` row (migration
+0007) with codes, numbers and booleans only. The self-test is not subject to the fallback rule:
+its purpose is one call.
+
 ### Failures
 
 On any failure the local result stands. The document gets a short Hebrew note for staff

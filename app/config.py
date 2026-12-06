@@ -93,6 +93,9 @@ class Settings:
         default_factory=lambda: _env('TIK_EXTERNAL_ALLOW_UNCLASSIFIED', 'no').strip().lower() == 'yes')
     whatsapp_restricted_kinds: frozenset = field(
         default_factory=lambda: _env_set('TIK_WHATSAPP_RESTRICTED_KINDS', '106,867,id'))
+    # `fallback`: the external reader is asked only when the local reading is not enough;
+    # `verify`: every document the gate allows is sent, as a second opinion for the judge.
+    external_mode: str = field(default_factory=lambda: _env('TIK_EXTERNAL_MODE', 'fallback').strip().lower() or 'fallback')
     # How long one request to the external reader may take, and the most PDF pages it is sent.
     claude_timeout_seconds: int = field(default_factory=lambda: _env_int('TIK_CLAUDE_TIMEOUT_SECONDS', 120))
     claude_max_pages: int = field(default_factory=lambda: _env_int('TIK_CLAUDE_MAX_PAGES', 20))
@@ -193,6 +196,8 @@ class Settings:
             raise RuntimeError('TIK_EXTERNAL_ALLOW_UNCLASSIFIED must be yes or no')
         if self.external_extractor not in ('none', 'claude'):
             raise RuntimeError('TIK_EXTERNAL_EXTRACTOR must be none or claude')
+        if self.external_mode not in ('fallback', 'verify'):
+            raise RuntimeError('TIK_EXTERNAL_MODE must be fallback or verify')
         if self.ocr not in ('auto', 'off'):
             raise RuntimeError('TIK_OCR must be auto or off')
         if self.analysis_isolation not in (None, 'inline', 'process'):
