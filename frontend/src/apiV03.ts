@@ -290,11 +290,12 @@ export const notes = {
 };
 
 export const importer = {
-  preview: async (file: File, year: number, sheet?: string | null) => {
+  preview: async (file: File, year: number, sheet?: string | null, idColumn?: string | null) => {
     const form = new FormData();
     form.append('file', file, file.name);
     form.append('year', String(year));
     if (sheet) form.append('sheet', sheet);
+    if (idColumn) form.append('id_column', idColumn);
     return normaliseImport(await raw.call<WireImportPreview>({ method: 'POST', path: '/imports/preview', form }));
   },
 };
