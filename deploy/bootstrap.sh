@@ -3,11 +3,12 @@
 # updates the code to the requested branch or tag, takes a backup first, rebuilds and restarts.
 #
 #   sudo apt-get update && sudo apt-get install -y git
-#   sudo git clone --branch deploy-readiness https://github.com/danieltinker/amos.git /srv/tik
-#   sudo bash /srv/tik/deploy/bootstrap.sh --ref deploy-readiness
+#   sudo git clone --branch main https://github.com/danieltinker/amos.git /srv/tik
+#   sudo bash /srv/tik/deploy/bootstrap.sh --ref main --commit <exact commit from docs/GO_LIVE.md>
 #
 # Options:
-#   --ref NAME        branch or tag to run (default: deploy-readiness)
+#   --ref NAME        branch or tag to run (default: main)
+#   --commit SHA      pin an exact commit (must be on --ref); the checkout is then detached at it
 #   --dir PATH        where the repository lives (default: /srv/tik)
 #   --repo URL        repository to clone when --dir does not exist yet
 #   --backups PATH    where the pre-update backup goes (default: /srv/tik-backups)
@@ -24,15 +25,19 @@
 #   6. backs up the running stack (only when one is running), then builds and starts it;
 #   7. checks, on the loopback address, the app, the proxy and the certificate separately, and
 #      prints the next steps. Exit 3: everything runs but the public certificate is not there yet.
-#   It also creates /etc/tik/caddy (for the optional trial restriction) and /etc/profile.d/tik.sh
-#   (the `tik` shortcut).
+#   It also creates /etc/tik/caddy (for the optional trial restriction), /etc/profile.d/tik.sh
+#   (the `tik` shortcut), /etc/tik/backup.env (off-server copy settings, from
+#   deploy/backup.env.example, never overwritten), the tik-backup.service/.timer systemd units
+#   (the timer is enabled only once a destination is configured) and a login message that warns
+#   when backups or their off-server copies are missing (deploy/backup-status.sh).
 #
 # It never deletes data, volumes, files or users, never prints a secret, and never overwrites
 # .env.staging.
 set -euo pipefail
 
 invocation="$0 $*"
-ref="deploy-readiness"
+ref="main"
+commit=""
 dir="/srv/tik"
 repo="https://github.com/danieltinker/amos.git"
 backups="/srv/tik-backups"
@@ -42,12 +47,13 @@ update=1
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --ref) ref="${2:?--ref needs a value}"; shift 2 ;;
+        --commit) commit="${2:?--commit needs a value}"; shift 2 ;;
         --dir) dir="${2:?--dir needs a value}"; shift 2 ;;
         --repo) repo="${2:?--repo needs a value}"; shift 2 ;;
         --backups) backups="${2:?--backups needs a value}"; shift 2 ;;
         --skip-firewall) firewall=0; shift ;;
         --no-update) update=0; shift ;;
-        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
         *) echo "unknown option: $1 (see --help)" >&2; exit 64 ;;
     esac
 done
@@ -73,7 +79,7 @@ echo "memory: ${memory_mb} MB, free disk: ${disk_free_gb} GB"
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q ca-certificates curl git openssl python3 ufw
+apt-get install -y -q ca-certificates curl git openssl openssh-client python3 rclone ufw
 
 # ------------------------------------------------------------------------------ 2. Docker
 if docker compose version >/dev/null 2>&1; then
@@ -145,6 +151,12 @@ else
     git clone -q --branch "$ref" "$repo" "$dir"
     cd "$dir"
 fi
+if [ -n "$commit" ] && [ "$update" -eq 1 ]; then
+    [[ "$commit" =~ ^[0-9a-f]{7,40}$ ]] || die "--commit must be a commit hash (7 to 40 hex characters)"
+    git cat-file -e "${commit}^{commit}" 2>/dev/null || die "commit $commit is not in $repo (check the hash)"
+    git merge-base --is-ancestor "$commit" HEAD || die "commit $commit is not on $ref; not checking it out"
+    git checkout -q --detach "$commit"
+fi
 echo "code at $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
 compose=(docker compose --env-file "$dir/.env.staging" -f "$dir/compose.staging.yaml")
@@ -180,6 +192,31 @@ cat > /etc/profile.d/tik.sh <<ALIAS
 alias tik='sudo docker compose --env-file $dir/.env.staging -f $dir/compose.staging.yaml'
 ALIAS
 
+# Off-server backup copies: settings file, systemd units, login warning (docs/DEPLOYMENT.md 9.4).
+if [ ! -f /etc/tik/backup.env ]; then
+    install -m 0600 -o root -g root deploy/backup.env.example /etc/tik/backup.env
+fi
+chmod 600 /etc/tik/backup.env
+install -d -m 0700 "$backups"
+for unit in tik-backup.service tik-backup.timer; do
+    sed -e "s|@DIR@|$dir|g" -e "s|@BACKUPS@|$backups|g" "deploy/systemd/$unit" > "/etc/systemd/system/$unit"
+done
+systemctl daemon-reload
+if [ -d /etc/update-motd.d ]; then
+    cat > /etc/update-motd.d/90-tik-backup <<MOTD
+#!/bin/sh
+# Written by $dir/deploy/bootstrap.sh: warn at login when Tik backups need attention.
+$dir/deploy/backup-status.sh --motd || true
+MOTD
+    chmod 755 /etc/update-motd.d/90-tik-backup
+fi
+if grep -qE '^TIK_BACKUP_COPY_TO=.+' /etc/tik/backup.env; then
+    systemctl enable --now tik-backup.timer
+    echo "nightly backup with off-server copy: on (systemctl list-timers tik-backup.timer)"
+else
+    echo "nightly backup with off-server copy: OFF until TIK_BACKUP_COPY_TO is set in /etc/tik/backup.env"
+fi
+
 # ------------------------------------------------------------------------------ 5. settings
 if [ -f .env.staging ]; then
     say "Using the existing .env.staging (not changed)"
@@ -203,7 +240,13 @@ fi
 # ------------------------------------------------------------------------------ 6. backup, build, start
 if [ -n "$("${compose[@]}" ps -q app 2>/dev/null)" ]; then
     say "A stack is running: backing it up before the update"
-    deploy/backup-staging.sh "$backups"
+    backup_status=0
+    deploy/backup-staging.sh "$backups" || backup_status=$?
+    if [ "$backup_status" -eq 2 ]; then
+        warn "the local backup is done but its OFF-SERVER COPY FAILED; fix it after the update (deploy/backup-staging.sh --check-destination)."
+    elif [ "$backup_status" -ne 0 ]; then
+        die "the pre-update backup failed; nothing was changed. See the lines above."
+    fi
 fi
 say "Building and starting the stack (the first build takes several minutes)"
 if ! "${compose[@]}" up -d --build --wait --wait-timeout 600; then
