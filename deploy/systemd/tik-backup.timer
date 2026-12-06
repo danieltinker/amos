@@ -1,0 +1,11 @@
+# Installed by deploy/bootstrap.sh; enabled only once /etc/tik/backup.env names a destination.
+[Unit]
+Description=Nightly Tik backup and off-server copy
+
+[Timer]
+OnCalendar=*-*-* 02:17:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

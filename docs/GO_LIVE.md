@@ -24,9 +24,9 @@ Total time: about 45 minutes before the client arrives, then the session itself.
       on the server himself (step 3 or 5); nobody else needs to see it.
 - [ ] **An e-mail address** for certificate notices.
 - [ ] On your laptop: the samples from `fixtures/he/` (download the repository from GitHub as a ZIP,
-      branch `deploy-readiness`, or `git clone`).
-- [ ] The CI run for the commit you are about to deploy (the latest commit of branch
-      `deploy-readiness`, under the repository's "Actions" tab) is green in all five jobs, including
+      branch `main`, or `git clone`).
+- [ ] **The exact commit to deploy** (a hash such as `0cfd251`, from the latest commit of `main`
+      on GitHub), written down. The CI run for that commit (under the repository's "Actions" tab) is green in all five jobs, including
       **"Staging stack end to end"**. The workflow runs on every push. If it is red, or there is no
       run for that commit yet, stop: the image may not build. (For reference: the first green run
       with the container stack was 46328935088; run 46334697593 is green on `e8695bd` and run
@@ -44,13 +44,13 @@ Total time: about 45 minutes before the client arrives, then the session itself.
 
    ```bash
    sudo apt-get update && sudo apt-get install -y git
-   sudo git clone --branch deploy-readiness https://github.com/danieltinker/amos.git /srv/tik
+   sudo git clone --branch main https://github.com/danieltinker/amos.git /srv/tik
    ```
 
 3. **Run the bootstrap** (10–20 min, most of it the first image build)
 
    ```bash
-   sudo bash /srv/tik/deploy/bootstrap.sh --ref deploy-readiness
+   sudo bash /srv/tik/deploy/bootstrap.sh --ref main --commit COMMIT-HASH-YOU-WROTE-DOWN
    ```
 
    It installs Docker from Docker's repository (only if it is missing), opens only SSH, 80 and 443
@@ -292,6 +292,131 @@ What still stands in the way of real documents ([NEXT_STEPS.md](NEXT_STEPS.md) �
   to `no`, and the rest of the checklist in [DEPLOYMENT.md](DEPLOYMENT.md) §13.
 
 Until all of that is done and written down, staging holds test documents only.
+
+## Wet test with real documents
+
+This part is for the owner at the keyboard, for the first test with **real documents and the
+Claude reader on**, on a server he runs himself. Everything above (the first trial with test
+documents) still applies and comes first. The previous section lists the gates the independent
+verifier set before real documents; running this wet test before all of them are closed is the
+owner's decision, and the steps below are what must be true before the first real document.
+
+### W1. Before the first real document
+
+- [ ] **A written approval from the office** (an e-mail or a signed note is enough), kept by you,
+      that says: which documents and which clients may go into the test; that documents may be sent
+      to Anthropic's API under its data-handling terms when the local reader is not sure (the
+      "fallback" mode below); who on the office side may use the system; for how long; and that you
+      will delete everything at the end (W6). Without it, do not put a real document in.
+- [ ] The office keeps its own copy of every document it puts in. This system is a test, not where
+      the originals live.
+- [ ] **Access is restricted** to the office: the address list or the shared trial password of
+      [DEPLOYMENT.md](DEPLOYMENT.md) §3.7. Recommended for the whole wet test.
+- [ ] **Off-server backups are working**, including one restore drill from the copy (W4).
+- [ ] The API key is the one created for this test only (it can be revoked at the end).
+
+### W2. Reader settings for the wet test (2 min)
+
+In `/srv/tik/.env.staging` (`sudo nano /srv/tik/.env.staging`), check these lines, then `tik up -d`
+and `tik exec app python -m app.manage check-reader` (it must end with PASS):
+
+```
+TIK_EXTERNAL_EXTRACTOR=claude
+TIK_EXTERNAL_MODE=fallback
+TIK_EXTERNAL_ALLOW_UNCLASSIFIED=no
+TIK_PROVIDER_PRIVACY_APPROVED=yes
+ANTHROPIC_API_KEY=<the key for this test>
+```
+
+- `fallback`: every document is read on the server first; Claude is asked only when that reading
+  is not enough (no type, no year, no clear owner, or a poor scan). Documents the server reads well
+  never leave it. The other mode, `verify`, sends every document; do not use it for this test unless
+  the office approved exactly that.
+- `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=no`: a document the server could not recognise at all (it could be
+  an ID card photo) is **not** sent; staff handle it by hand.
+- ID cards are never sent, and WhatsApp restrictions are unchanged. Automatic filing is still
+  decided by the server's own reading only; Claude's answer can only fill in what staff see or stop
+  a filing.
+- Leave `TIK_EXTERNAL_CHANNELS` as `make_env.py` set it unless the office decided otherwise.
+
+### W3. Staff users and the link (10 min)
+
+1. Sign in as the administrator, open הגדרות וכלים → משתמשי המשרד, and create **one account per
+   person** (no shared accounts). Each person must change the first password at the first sign-in.
+2. Send each person **the link** (`https://tik.example.co.il`) and **their user name** in one
+   message, and the first password **in a different channel** (for example by phone or in person).
+   If you use the trial password (§3.7), give that the same way.
+3. Recommended for real documents: once everyone has an authenticator app, set `TIK_REQUIRE_MFA=1`
+   in `.env.staging` and `tik up -d`.
+4. Tell them how to report a problem: the "דיווח על בעיה" button on every document and in the header.
+
+### W4. Off-server backups and the restore drill from the copy (20 min, once)
+
+Every night the server backs up the database and every document, and copies the file to a second
+place you control. Settings live in `/etc/tik/backup.env` (on the server only; the application
+never sees them). The simplest destination is another machine you own with SSH:
+
+```bash
+sudo ssh-keygen -t ed25519 -N "" -f /etc/tik/backup_ssh_key        # a key for backups only
+sudo cat /etc/tik/backup_ssh_key.pub     # add this line to ~/.ssh/authorized_keys of USER on HOST
+ssh-keyscan HOST | sudo tee /etc/tik/backup_known_hosts            # then compare the fingerprint
+sudo nano /etc/tik/backup.env            # TIK_BACKUP_COPY_TO=ssh:USER@HOST:/srv/tik-copies
+```
+
+(A cloud bucket through rclone, or a separately mounted disk, work too: see the comments in
+`/etc/tik/backup.env` and [DEPLOYMENT.md](DEPLOYMENT.md) §9.4.) Then:
+
+```bash
+sudo /srv/tik/deploy/backup-staging.sh --check-destination   # "destination OK"
+sudo /srv/tik/deploy/backup-staging.sh /srv/tik-backups      # "off-server copy verified"
+sudo /srv/tik/deploy/restore-drill.sh                        # "RESTORE DRILL PASSED"
+sudo systemctl enable --now tik-backup.timer                 # every night from now on
+sudo /srv/tik/deploy/backup-status.sh                        # "OK"
+```
+
+The drill fetches the newest backup **from the copy**, restores it into a scratch database next to
+the live one, checks every hash, and cleans up; the live system is not touched. If a nightly copy
+fails, the job fails, `backup-status.sh` says **NEEDS ATTENTION**, and every SSH login to the server
+shows "Tik backups need attention". Repeat the drill every week of the test.
+
+### W5. During the test: the learning page, the report and the CSV
+
+- The admin page **בקרה ולמידה** shows, in plain words, how many documents came in, how many were
+  filed automatically, which ones waited and why, what failed, what staff corrected, and how often
+  Claude was asked (and how often the server's own reading was enough). Each line opens the document.
+  The page also downloads **the CSV** (codes and counts only, no document text).
+- **The learning report** (anonymised: counts, rates and codes; no names, ID numbers, issuers, file
+  names or text) is made on the server and copied to your laptop:
+
+  ```bash
+  tik exec app python -m app.manage learning-report --out /backups/learning-report
+  tik cp app:/backups/learning-report ./learning-report
+  sudo chown -R "$USER" learning-report
+  # on your laptop:  scp -r YOUR-USER@tik.example.co.il:learning-report .
+  ```
+
+  Read it before you pass it on. Only the report and the CSV leave the server for the developers;
+  never a document, a backup or a screenshot of a document.
+
+### W6. Ending the test and deleting the data (30 min)
+
+Agree the date with the office in advance; do it on that date.
+
+1. Take the last learning report and CSV (W5). Confirm with the office that it has its own copies of
+   every document it put in.
+2. Stop the nightly job: `sudo systemctl disable --now tik-backup.timer`.
+3. Delete the system and all its data on the server (database, documents, internal backups,
+   certificates): `tik down -v`. This cannot be undone.
+4. Delete the backups on the server and at the destination:
+   `sudo rm -rf /srv/tik-backups`, then on the destination its folder (for SSH:
+   `ssh USER@HOST rm -rf /srv/tik-copies`; for rclone: `sudo rclone --config /etc/tik/rclone.conf purge REMOTE:folder`).
+   Remove the backup key's line from `authorized_keys` on the destination.
+5. Revoke the API key in the Anthropic console. Documents already sent to the API are covered by
+   the provider's data-handling terms the office approved; nothing on this server can recall them.
+6. Delete the secrets on the server: `sudo rm -f /srv/tik/.env.staging /etc/tik/backup.env
+   /etc/tik/backup_ssh_key /etc/tik/backup_ssh_key.pub /etc/tik/rclone.conf`.
+7. If the server was rented for the test only, delete it at the provider (that also wipes its disk).
+8. Write to the office that the data was deleted, with the date.
 
 ## Appendix: no domain name yet
 
