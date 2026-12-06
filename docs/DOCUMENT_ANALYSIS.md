@@ -385,21 +385,33 @@ Claude, plus one reason line saying the additional reading found another number.
 
 ### Reader mode, the judge and run records (v0.3)
 
-`TIK_EXTERNAL_MODE=fallback` (default) sends a document only when the local reading is not
-enough: no kind, no tax year, no single owner, or a deterministic check of `app/judge.py` failed
-(owner check digit, owner in scope, plausible year, kind evidence, all pages readable, page count,
-no second known person on a single-owner form, no duplicate); otherwise the route is
-`local_sufficient`. These checks come from the local result and the database only, so they may
-feed the gate. `verify` sends every document the gate allows. The judge then gives `pass` or
-`hold`. The model check (`model_disagrees`) always holds. With `TIK_JUDGE_ENFORCE=yes` (the wet
+`TIK_EXTERNAL_MODE=verify` (the default and the wet test's setting) sends every document the gate
+allows; Claude's reply is a second opinion that can only hold. `fallback` sends a document only
+when the local reading is not "sufficient", and otherwise routes `local_sufficient`. Sufficient
+means a local kind, a tax year, exactly one owner, and no failed deterministic check of
+`app/judge.py`: owner check digit, owner in scope, plausible year, kind evidence (also failed when
+the text denies the kind, "אינו טופס 106", or the analyzer saw a competing kind), all pages
+readable, page count, no second person on a single-owner form (known people, and any number
+labelled as a personal ID with a valid check digit), no duplicate. These checks come from the
+local result and the database only, so they may feed the gate. Every run row records
+`local.sufficient`, so the report can show, per kind, how often a `verify` call only confirmed the
+local reading; `fallback` should be chosen only on that evidence, because a misread document that
+looks sufficient files with no second look.
+
+The judge's model check (`model_disagrees`) always holds. With `TIK_JUDGE_ENFORCE=yes` (the wet
 test's setting; default `no`, because the seeded synthetic IDs fail the check digit on purpose)
-the first failed deterministic check also holds a filing the local rule would make, with its own
-code and Hebrew text: `judge_check_digit`, `judge_owner`, `judge_year`, `judge_kind`, `judge_pages`,
-`judge_page_count`, `judge_second_person`, `judge_duplicate`, `judge_issuer`. The issuer check
-compares the document's own issuer field with the line the local rule chose, before filing. A
-hold reads only the local reading and the database, so no reply can lift it. Every processing attempt, failed or not, writes one `pipeline_runs` row (migration
-0007) with codes, numbers and booleans only. The self-test is not subject to the fallback rule:
-its purpose is one call.
+the first failed deterministic check also holds a filing the local rule would make, including a
+line chosen at upload (that line stays the one-click suggestion), with its own code and Hebrew
+text: `judge_check_digit`, `judge_owner`, `judge_year`, `judge_kind`, `judge_pages`,
+`judge_page_count`, `judge_second_person`, `judge_duplicate`, `judge_issuer`. The issuer check uses
+the filing rule (`filing.issuer_compatible`) against the line before filing, so on the automatic
+path it only fails for a line chosen at upload. The recorded verdict is never `pass` when a check
+failed: with enforcement off such a filing shows `judge_verdict: hold` and `filed: true`. A hold
+reads only the local reading and the database, so no reply can lift it.
+
+Every processing attempt, failed or not, writes one `pipeline_runs` row (migration 0007) with
+codes, numbers and booleans only; `attempt` counts per document, across reanalysis. The self-test
+is not subject to the fallback rule: its purpose is one call.
 
 ### Failures
 

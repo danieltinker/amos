@@ -17,10 +17,13 @@ numbers). Two kinds:
 """
 from dataclasses import dataclass, field, asdict
 import datetime
+import re
 
 from sqlalchemy import select
 
 from .analysis.facts import id_check_digit_valid
+from .analysis.types import normalize
+from .contracts import KINDS
 from .db import Document
 from .identity import known_people
 
@@ -73,14 +76,17 @@ def local_checks(db, doc, local, owner, found) -> list[Check]:
     year = local.year
     year_check = Check('year_plausible', None, 'no_year') if not year else \
         Check('year_plausible', MIN_YEAR <= year <= _max_year(), '' if MIN_YEAR <= year <= _max_year() else 'out_of_range')
-    kind_check = Check('kind_evidence', bool(local.kind), '' if local.kind else 'none')
+    kind_check = _kind_check(local)
     page_quality = quality(doc, local)
     pages_check = Check('pages_readable', page_quality >= 1.0, '' if page_quality >= 1.0 else 'unreadable_pages')
     declared = local.declared_pages
     count_check = Check('page_count', None, 'not_declared') if declared is None else \
         Check('page_count', declared == doc.pages, '' if declared == doc.pages else
               ('pages_missing' if declared > doc.pages else 'pages_extra'))
+    # People the document speaks about: known people, and any number labelled as a personal ID with
+    # a valid check digit even when nobody knows it (an employee who is not a client, W1).
     people = known_people(db, [hit.value for hit in local.identifiers])
+    people |= {hit.value for hit in local.identifiers if hit.context == 'person_id' and hit.checksum_valid}
     if local.kind in SINGLE_OWNER_KINDS:
         second = Check('second_person', len(people) <= 1, '' if len(people) <= 1 else 'second_person')
     else:
@@ -103,22 +109,61 @@ CHECK_CODES = tuple(HOLD_CODES) + ('reader_agrees',)
 
 
 def issuer_check(req, local_issuer, text='') -> Check:
-    """The issuer printed on the document against the issuer of the line the local rule chose.
-    The local rule already accepts a line whose issuer appears anywhere in the text; this check
-    fails when the document's own issuer field names someone else."""
-    from .analysis.types import normalize
+    """The issuer printed on the document against the issuer of a line, by the same rule as filing
+    (`filing.issuer_compatible`: equal after normalisation, or the line's issuer in the text)."""
+    from .filing import issuer_compatible
     if not req.issuer:
         return Check('issuer_line', True, 'line_without_issuer')
     if local_issuer and normalize(local_issuer) == normalize(req.issuer):
         return Check('issuer_line', True, 'exact')
-    if local_issuer:
-        return Check('issuer_line', False, 'document_names_another_issuer')
-    return Check('issuer_line', True, 'in_text')
+    if issuer_compatible(req.issuer, local_issuer, text):
+        return Check('issuer_line', True, 'compatible')
+    return Check('issuer_line', False, 'document_names_another_issuer' if local_issuer else 'issuer_not_found')
 
 
-def first_failure(checks):
+def first_failure(checks, skip=()):
     """The first failed deterministic check that can hold, or None."""
-    return next((c for c in checks if c.ok is False and c.code in HOLD_CODES), None)
+    return next((c for c in checks if c.ok is False and c.code in HOLD_CODES and c.code not in skip), None)
+
+
+def seal(judgement):
+    """The recorded verdict: never `pass` when a check failed, whether or not enforcement made it
+    hold the document (W2). A filing made with enforcement off then shows verdict `hold` and
+    `filed` true: the judge objected, and the setting let the local rule go ahead."""
+    failed = first_failure(judgement.checks)
+    if judgement.verdict == PASS and failed is not None:
+        judgement.verdict = HOLD
+        judgement.hold_code = judgement.hold_code or HOLD_CODES[failed.code]
+    return judgement
+
+
+NEGATION = r'(?:אינו|איננו|אינה|איננה|אינם|אין זה|אין זו|לא)'
+
+
+def _kind_targets(kind):
+    targets = [normalize(KINDS[kind])] if kind in KINDS else []
+    if kind and kind.isdigit():
+        targets.append(rf'(?:טופס|אישור)?\s*{kind}(?![0-9])')
+    return targets
+
+
+def kind_denied(local) -> bool:
+    """The document's own text says it is not the kind it was classified as
+    ("אישור זה אינו טופס 106")."""
+    text = ' '.join(normalize(p.text or '') for p in local.pages)
+    # The negation must stand right before the kind ("אינו טופס 106"), so "אינו טופס תקף" (the
+    # synthetic banner) or a negation elsewhere on the line does not count.
+    return any(re.search(rf'{NEGATION}\s+{target}', text) for target in _kind_targets(local.kind))
+
+
+def _kind_check(local) -> Check:
+    if not local.kind:
+        return Check('kind_evidence', False, 'none')
+    if kind_denied(local):
+        return Check('kind_evidence', False, 'denied_in_text')
+    if any(w.startswith(('also resembles', 'ambiguous kind')) for w in local.warnings):
+        return Check('kind_evidence', False, 'competing_kind')
+    return Check('kind_evidence', True)
 
 
 def sufficient(local, owner, checks) -> bool:

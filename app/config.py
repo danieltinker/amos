@@ -95,7 +95,8 @@ class Settings:
         default_factory=lambda: _env_set('TIK_WHATSAPP_RESTRICTED_KINDS', '106,867,id'))
     # `fallback`: the external reader is asked only when the local reading is not enough;
     # `verify`: every document the gate allows is sent, as a second opinion for the judge.
-    external_mode: str = field(default_factory=lambda: _env('TIK_EXTERNAL_MODE', 'fallback').strip().lower() or 'fallback')
+    # Default `verify` (verification 6, W1): `fallback` must be earned from the run records first.
+    external_mode: str = field(default_factory=lambda: _env('TIK_EXTERNAL_MODE', 'verify').strip().lower() or 'verify')
     # `yes`: a failed deterministic check of the judge holds a filing the local rule would make.
     judge_enforce: bool = field(default_factory=lambda: _env('TIK_JUDGE_ENFORCE', 'no').strip().lower() == 'yes')
     # How long one request to the external reader may take, and the most PDF pages it is sent.

@@ -684,7 +684,7 @@ def test_trial_lines_in_the_env_example_name_only_real_settings():
     trial = dict(re.findall(r'^#trial ([A-Z][A-Z0-9_]+)=(.*)$', text, flags=re.M))
     assert trial == {'TIK_EXTERNAL_EXTRACTOR': 'claude', 'TIK_CLAUDE_MODEL': 'claude-sonnet-5-5',
                      'TIK_EXTERNAL_CHANNELS': 'paper,email,portal', 'TIK_EXTERNAL_ALLOW_UNCLASSIFIED': 'no',
-                     'TIK_EXTERNAL_MODE': 'fallback', 'TIK_JUDGE_ENFORCE': 'yes'}
+                     'TIK_EXTERNAL_MODE': 'verify', 'TIK_JUDGE_ENFORCE': 'yes'}
     assert set(trial) <= names_read_by_the_app()
     assert not {'TIK_PROVIDER_PRIVACY_APPROVED', 'ANTHROPIC_API_KEY'} & set(trial)
     assert all(re.fullmatch(r'#trial [A-Z][A-Z0-9_]+=\S*', line) for line in text.splitlines()

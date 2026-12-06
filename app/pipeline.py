@@ -7,7 +7,7 @@ import logging
 import time
 import unicodedata
 from pathlib import Path
-from sqlalchemy import select, update, or_, and_
+from sqlalchemy import func, select, update, or_, and_
 from fastapi import HTTPException
 from . import analysis
 from .config import debug_tracebacks
@@ -282,7 +282,9 @@ def process_job(factory, settings, extractor, analyzer=None, external=None):
     channel_doc = None
     try:
         with factory() as db:
-            run.attempt = db.get(Job, job_id).attempts or 1
+            # Per document, across jobs and reanalysis (W12).
+            run.attempt = 1 + (db.scalar(select(func.count()).select_from(PipelineRun)
+                                         .where(PipelineRun.document_id == doc_id)) or 0)
             doc = db.get(Document, doc_id)
             channel_doc = doc
             with run.stage('read_original'):
@@ -337,7 +339,8 @@ def _evaluate(db, settings, doc, data, extractor, analyzer, external, run=None) 
         outcome.filing, outcome.filing_basis = fixture, outcome.owner_basis
         outcome.run_local = {'kind': fixture.kind, 'year': fixture.year, 'owner_found': bool(fixture.owner_identifier),
                              'owner_candidates': 1 if fixture.owner_identifier else 0, 'basis': outcome.owner_basis,
-                             'ocr_used': False, 'pages': doc.pages, 'text_chars': 0, 'quality': None}
+                             'ocr_used': False, 'pages': doc.pages, 'text_chars': 0, 'quality': None,
+                             'sufficient': None}
         return outcome
 
     with run.stage('analyze'):
@@ -355,7 +358,7 @@ def _evaluate(db, settings, doc, data, extractor, analyzer, external, run=None) 
         # From the local result and the database only: they may feed the gate (spec §2).
         outcome.local_checks = judge.local_checks(db, doc, local, owner, found)
         outcome.sufficient = judge.sufficient(local, owner, outcome.local_checks)
-    outcome.run_local = _run_local(doc, local, owner, found, outcome.owner_basis)
+    outcome.run_local = _run_local(doc, local, owner, found, outcome.owner_basis) | {'sufficient': outcome.sufficient}
     with run.stage('route'):
         outcome.route = decide_route(doc, local, settings, sufficient=outcome.sufficient)
     if outcome.route.external and external is not None:
@@ -586,7 +589,9 @@ def _apply(db, settings, doc, outcome: Outcome):
     elif outcome.judgement.verdict == judge.HOLD:
         code = outcome.judgement.hold_code   # e.g. model_disagrees: a person should look
     elif hint is not None:
-        filed, code = _file_into_hint(db, doc, filing, facts, hint)
+        code = _judge_chosen_line(settings, outcome, hint, facts)
+        if code is None:
+            filed, code = _file_into_hint(db, doc, filing, facts, hint)
     elif not scope.automatic:
         code = 'sender_not_authorised'
     elif filing is None:
@@ -601,6 +606,7 @@ def _apply(db, settings, doc, outcome: Outcome):
         code = _judge_before_filing(db, settings, doc, outcome, filing, scope, facts)
         if code is None:
             filed, code = _file_automatically(db, doc, filing, scope, facts)
+    judge.seal(outcome.judgement)
     doc.analysis = {**doc.analysis, 'judge': {'verdict': outcome.judgement.verdict,
                                               'checks': outcome.judgement.as_list()}}
     if filed:
@@ -614,6 +620,9 @@ def _apply(db, settings, doc, outcome: Outcome):
         doc.status = 'restricted' if restricted else 'needs_matching'
         sender_clients = resolve_sender(db, doc.sender).client_ids if doc.sender else []
         suggestion, code = _suggest(db, doc, outcome, shown, sender_clients, code)
+        if hint is not None and code in judge.HOLD_CODES.values():
+            # The judge held a line chosen at upload: that line stays the one-click suggestion (W2).
+            suggestion = _chosen_line_suggestion(db, hint, shown, suggestion)
         doc.suggestion = suggestion
         explain(doc, code)
     doc.version += 1
@@ -742,6 +751,36 @@ def _take_line(db, doc, req) -> bool:
     doc.case_id, doc.requirement_id = req.case_id, req.id
     touch_case(db, req.case_id)
     return True
+
+
+def _judge_chosen_line(settings, outcome, req, facts):
+    """A line chosen at upload is a person's choice, not a reason to file a document that fails a
+    check (W2). The issuer check runs against that line; the owner-in-scope check does not apply
+    (the line settles the owner). With TIK_JUDGE_ENFORCE=yes the first failure holds."""
+    checks = outcome.judgement.checks
+    for i, check in enumerate(checks):
+        if check.code == 'owner_in_scope':
+            checks[i] = judge.Check('owner_in_scope', None, 'line_chosen_at_upload')
+    checks.append(judge.issuer_check(req, facts.issuer, facts.text))
+    if not getattr(settings, 'judge_enforce', False):
+        return None
+    failed = judge.first_failure(checks)
+    if failed is None:
+        return None
+    outcome.judgement.verdict = judge.HOLD
+    outcome.judgement.hold_code = judge.HOLD_CODES[failed.code]
+    return outcome.judgement.hold_code
+
+
+def _chosen_line_suggestion(db, req, facts, fallback):
+    from .filing import HINT_TEXT, _fact_reasons, _suggestion
+    case = db.get(Case, req.case_id)
+    if case is None:
+        return fallback
+    reasons = [HINT_TEXT['staff_hint']] + [r for r in _fact_reasons(facts) if r]
+    placed = {'action': 'assign', 'client_id': case.client_id, 'case_id': req.case_id, 'requirement_id': req.id}
+    return _suggestion(placed, 'low', facts, req.owner_identifier, reasons,
+                       candidates=(fallback or {}).get('candidates'), hints=(fallback or {}).get('hints'))
 
 
 def _judge_before_filing(db, settings, doc, outcome, filing, scope, facts):
