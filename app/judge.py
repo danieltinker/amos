@@ -100,7 +100,8 @@ def local_checks(db, doc, local, owner, found) -> list[Check]:
 # The explanation code of a hold, per deterministic check (Hebrew text in app/explanations.py).
 HOLD_CODES = {
     'owner_check_digit': 'judge_check_digit', 'owner_in_scope': 'judge_owner', 'year_plausible': 'judge_year',
-    'kind_evidence': 'judge_kind', 'owner_context': 'judge_owner_context', 'pages_readable': 'judge_pages', 'page_count': 'judge_page_count',
+    'kind_evidence': 'judge_kind', 'owner_context': 'judge_owner_context',
+    'reader_available': 'reader_unavailable', 'pages_readable': 'judge_pages', 'page_count': 'judge_page_count',
     'second_person': 'judge_second_person', 'duplicate_hash': 'judge_duplicate', 'issuer_line': 'judge_issuer',
 }
 
@@ -120,6 +121,18 @@ def issuer_check(req, local_issuer, text='') -> Check:
     if issuer_compatible(req.issuer, local_issuer, text):
         return Check('issuer_line', True, 'compatible')
     return Check('issuer_line', False, 'document_names_another_issuer' if local_issuer else 'issuer_not_found')
+
+
+def reader_check(settings, route, external) -> Check | None:
+    """`verify` with enforcement: a document the gate allowed to be sent files automatically only
+    when a second reading arrived (and agreed: a disagreement is the model check's hold). Returns
+    None when the rule does not apply (another mode, enforcement off, or the gate kept it local)."""
+    if getattr(settings, 'external_mode', '') != 'verify' or not getattr(settings, 'judge_enforce', False):
+        return None
+    if route is None or not route.external:
+        return None
+    outcome = (external or {}).get('outcome') or 'not_called'
+    return Check('reader_available', outcome == 'ok', outcome)
 
 
 def first_failure(checks, skip=()):

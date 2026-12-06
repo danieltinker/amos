@@ -763,6 +763,14 @@ def _take_line(db, doc, req) -> bool:
     return True
 
 
+def _append_reader_check(settings, outcome):
+    """`verify` + enforcement: no usable second reading (failed, timed out, rejected, paused, merge
+    failed, or no reader running) holds a filing the gate allowed to be checked."""
+    check = judge.reader_check(settings, outcome.route, outcome.analysis.get('external'))
+    if check is not None:
+        outcome.judgement.checks.append(check)
+
+
 def _judge_chosen_line(settings, outcome, req, facts):
     """A line chosen at upload is a person's choice, not a reason to file a document that fails a
     check (W2). The issuer check runs against that line; the owner-in-scope check does not apply
@@ -772,6 +780,7 @@ def _judge_chosen_line(settings, outcome, req, facts):
         if check.code == 'owner_in_scope':
             checks[i] = judge.Check('owner_in_scope', None, 'line_chosen_at_upload')
     checks.append(judge.issuer_check(req, facts.issuer, facts.text))
+    _append_reader_check(settings, outcome)
     if not getattr(settings, 'judge_enforce', False):
         return None
     failed = judge.first_failure(checks)
@@ -800,6 +809,7 @@ def _judge_before_filing(db, settings, doc, outcome, filing, scope, facts):
     req, _ = find_slot(db, doc, filing, scope.case_ids, facts.text)
     if req is not None:
         outcome.judgement.checks.append(judge.issuer_check(req, facts.issuer, facts.text))
+        _append_reader_check(settings, outcome)
     if req is None or not getattr(settings, 'judge_enforce', False):
         return None
     failed = judge.first_failure(outcome.judgement.checks)
