@@ -6,6 +6,7 @@
     python -m app.manage reset-password --username NAME [--reset-mfa]
     python -m app.manage list-users
     python -m app.manage check-reader [--file PATH] [--channel CHANNEL]   # live check of reading with Claude
+    python -m app.manage learning-report --out PATH   # anonymised wet-test report (PATH.json, PATH.md)
 
 Passwords are never taken from the command line. They are prompted without echo, or read from
 the first line of standard input when it is not a terminal (for scripted setups).
@@ -163,6 +164,20 @@ def cmd_check_reader(args, settings) -> int:
     return run(settings, file=args.file, channel=args.channel)
 
 
+def configure_learning_report(parser):
+    parser.add_argument('--out', required=True,
+                        help='where to write: PATH.json and PATH.md, or learning-report.* inside a directory')
+
+
+def cmd_learning_report(args, settings) -> int:
+    from .analytics import write_report
+    _, factory = database(settings, migrate=False)
+    with factory() as db:
+        json_path, md_path = write_report(db, args.out)
+    print(f'Learning report written: {json_path} and {md_path} (anonymised: counts and rates only).')
+    return 0
+
+
 # name -> (handler(args, settings) -> int, help, configure(parser) or None)
 COMMANDS = {
     'migrate': (cmd_migrate, 'Apply database migrations (and create the bootstrap admin when configured).', None),
@@ -174,6 +189,8 @@ COMMANDS = {
     'list-users': (cmd_list_users, 'List staff users.', None),
     'check-reader': (cmd_check_reader, 'Send one synthetic sample (or --file) to the external reader and report '
                      'PASS or FAIL. Never prints the key.', configure_check_reader),
+    'learning-report': (cmd_learning_report, 'Write the anonymised wet-test learning report (JSON and Markdown).',
+                        configure_learning_report),
 }
 
 

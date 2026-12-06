@@ -2,7 +2,7 @@ import logging
 import time
 import uuid
 from pathlib import Path
-from sqlalchemy import create_engine, event, inspect, text, BigInteger, String, Integer, Float, JSON, UniqueConstraint, ForeignKey
+from sqlalchemy import create_engine, event, inspect, text, BigInteger, Boolean, String, Integer, Float, JSON, UniqueConstraint, ForeignKey
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,8 @@ class Client(Base):
     occupation: Mapped[str] = mapped_column(String, default='')
     needs_capital: Mapped[bool] = mapped_column(default=False)
     version: Mapped[int] = mapped_column(Integer, default=1)
+    # v0.3 (0008): the office's own file number, when the client list has one beside the ID.
+    file_number: Mapped[str | None] = mapped_column(String, nullable=True)
 
 class Case(Base):
     __tablename__ = 'cases'
@@ -222,6 +224,50 @@ class ConnectorState(Base):
     key: Mapped[str] = mapped_column(String, primary_key=True)
     value: Mapped[dict] = mapped_column(JSON, default=dict)
     updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+
+
+
+# v0.3 (0008), office-backend: staff corrections and staff notes (spec section 5).
+class Correction(Base):
+    """One staff action on a document compared with what the system proposed, per field.
+
+    Values are codes, booleans and catalog kind codes only: never text, names, issuers or ID
+    numbers. For the owner only equality is stored."""
+    __tablename__ = 'corrections'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    document_id: Mapped[str] = mapped_column(ForeignKey('documents.id'), index=True)
+    run_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    actor_id: Mapped[str] = mapped_column(String)
+    action: Mapped[str] = mapped_column(String)
+    at: Mapped[float] = mapped_column(Float, default=time.time, index=True)
+    kind_equal: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    year_equal: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    owner_equal: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    line_equal: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    category: Mapped[str] = mapped_column(String)
+    # Who had filed the document before this action: auto, staff or none.
+    prior: Mapped[str] = mapped_column(String, default='none')
+    # Catalog kind codes, for the confusion between the local reading, the reader and staff.
+    kind_local: Mapped[str | None] = mapped_column(String, nullable=True)
+    kind_reader: Mapped[str | None] = mapped_column(String, nullable=True)
+    kind_staff: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Which stages got it wrong: local, reader, owner, filing (codes).
+    wrong_stages: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class StaffNote(Base):
+    """A staff member's own note about a document or the system. Admin-only; never in a report or log."""
+    __tablename__ = 'staff_notes'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    document_id: Mapped[str | None] = mapped_column(ForeignKey('documents.id'), nullable=True, index=True)
+    text: Mapped[str] = mapped_column(String(2000))
+    actor_id: Mapped[str] = mapped_column(String)
+    at: Mapped[float] = mapped_column(Float, default=time.time)
+    status: Mapped[str] = mapped_column(String, default='open')
+    closed_by: Mapped[str | None] = mapped_column(String, nullable=True)
+    closed_at: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
 def _alembic_config(connection=None):

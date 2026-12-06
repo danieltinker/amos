@@ -701,7 +701,15 @@ function FiledView({ detail, onDone, onMove }: { detail: DocumentDetail; onDone:
 
   async function requestCompletion(reason: string) {
     const done = await run(() =>
-      documents.review(detail.id, { version: detail.version, requirement_id: detail.requirement_id!, decision: 'request_completion', reason }),
+      documents.review(detail.id, {
+        version: detail.version,
+        requirement_id: detail.requirement_id!,
+        decision: 'request_completion',
+        reason,
+        // F3: the server refuses this request on a document that names another person unless it
+        // carries its own reason; the person confirmed it in the warning above.
+        ...(detail.identity_warning ? { override_reason: `בקשת השלמה למרות ת״ז של אדם אחר: ${reason}`.slice(0, 500) } : {}),
+      }),
     );
     if (done) {
       notify('נרשמה בקשת השלמה. המסמך מסומן בתיק כ"נדרשת השלמה".');
