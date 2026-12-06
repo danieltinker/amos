@@ -144,6 +144,20 @@ Total time: about 45 minutes before the client arrives, then the session itself.
     tik exec app python -m app.manage seed-demo
     ```
 
+    **For this walkthrough, switch the judge's enforcement off.** The demo clients' ID numbers are
+    invented and fail the Israeli check digit on purpose, and `make_env.py` writes the wet-test
+    setting `TIK_JUDGE_ENFORCE=yes`. With it, every demo sample waits in "מחכים לך" with
+    **"מספר הזהות במסמך לא עובר את ספרת הביקורת"** instead of filing itself (correct behaviour, but
+    not what the walkthrough below shows). So, for the first trial with test documents only:
+
+    ```bash
+    sudo sed -i 's/^TIK_JUDGE_ENFORCE=yes$/TIK_JUDGE_ENFORCE=no/' /srv/tik/.env.staging
+    tik up -d
+    ```
+
+    Set it back to `yes` before any real document (wet test, W2). CI checks both: with `no` a demo
+    sample files itself, with `yes` it is held with exactly that reason.
+
 12. **Rehearsal, before the client arrives** (2 min). Sign in as a staff user, open
     **הוספת מסמכים**, choose **נמסרו במשרד** and drop `fixtures/he/arnona-noam-2025.pdf` (it is not
     used in the walkthrough). Within about a minute it should **file itself** to Noam's case: that
@@ -362,6 +376,21 @@ ANTHROPIC_API_KEY=<the key for this test>
   The judge can only hold; it never files.
 - These are exactly the `#trial` lines `scripts/make_env.py` writes.
 - Leave `TIK_EXTERNAL_CHANNELS` as `make_env.py` set it unless the office decided otherwise.
+
+### W3a. Start from the office's client list, not the demo clients (15 min)
+
+The `fixtures/he/` samples and the demo clients (`seed-demo`) belong to the first-trial path with
+enforcement off. On the wet-test server, with `TIK_JUDGE_ENFORCE=yes`, every demo sample waits with
+"מספר הזהות במסמך לא עובר את ספרת הביקורת", because the demo ID numbers are invented. So:
+
+1. Do **not** run `seed-demo` on the wet-test server (if you did for a rehearsal, start the wet test
+   on a fresh server or ask for help removing the demo clients; they are marked "דוגמה").
+2. Import the office's real client list: הגדרות וכלים → **ייבוא רשימת לקוחות**. The import shows a
+   preview first and never deletes a client that is missing from the file. A row whose ID number
+   fails the check digit is flagged ("כנראה יש בו טעות הקלדה"): fix it in the office's list and
+   import again.
+3. Open the tax year's case for each client taking part (לקוחות → the client → שנה חדשה), then add
+   the first real documents.
 
 ### W3. Staff users and the link (10 min)
 

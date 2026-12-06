@@ -35,7 +35,9 @@ esac
 compose=(docker compose --env-file "$here/.env.staging" -f "$here/compose.staging.yaml")
 drill_db="tik_restore_drill"
 work="$(mktemp -d "${TMPDIR:-/var/tmp}/tik-drill.XXXXXX")"
-# shellcheck disable=SC2329  # called by the EXIT trap
+# Called only by the EXIT trap below, which older shellcheck releases do not follow (SC2317) and
+# newer ones report as never invoked (SC2329).
+# shellcheck disable=SC2317,SC2329
 cleanup() {
     "${compose[@]}" exec -T db sh -c "dropdb -U \"\$POSTGRES_USER\" --if-exists $drill_db" >/dev/null 2>&1 || true
     "${compose[@]}" exec -T app rm -rf /backups/restore-drill /backups/drill.tar >/dev/null 2>&1 || true

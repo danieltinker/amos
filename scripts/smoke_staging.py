@@ -12,6 +12,8 @@ It checks what a person would check by hand after starting the stack:
      read    the worker finished with the document (any outcome)
      filed   it was filed to a case automatically (status "review", assigned_by "auto")
      ocr     it was read with OCR inside the server (analysis.ocr_used)
+     held=CODE  it was NOT filed and its explanation_code is CODE (for example
+             held=judge_check_digit when TIK_JUDGE_ENFORCE=yes holds a seeded demo sample)
    Only use files from fixtures/he/ (synthetic). "filed" needs the synthetic demo clients.
 
 Usage:
@@ -25,6 +27,7 @@ import getpass
 import http.client
 import json
 import mimetypes
+import re
 import ssl
 import sys
 import time
@@ -193,6 +196,11 @@ def upload_and_wait(client, file_path: Path, expect: str, seconds: int):
         raise SmokeFailure('expected automatic filing; got ' + summary)
     if expect == 'ocr' and not analysis.get('ocr_used'):
         raise SmokeFailure('expected OCR inside the server; got ' + summary)
+    if expect.startswith('held='):
+        wanted = expect.split('=', 1)[1]
+        summary += f" explanation_code={document.get('explanation_code')!r}"
+        if document.get('assigned_by') == 'auto' or document.get('explanation_code') != wanted:
+            raise SmokeFailure(f'expected a hold with {wanted}; got ' + summary)
     ok(summary)
 
 
@@ -204,8 +212,8 @@ def read_password(from_stdin: bool) -> str:
 
 def parse_upload(value: str):
     path, _, expect = value.rpartition(':')
-    if not path or expect not in ('read', 'filed', 'ocr'):
-        raise argparse.ArgumentTypeError('use FILE:read, FILE:filed or FILE:ocr')
+    if not path or not (expect in ('read', 'filed', 'ocr') or re.fullmatch(r'held=[a-z_]+', expect)):
+        raise argparse.ArgumentTypeError('use FILE:read, FILE:filed, FILE:ocr or FILE:held=CODE')
     file_path = Path(path)
     if not file_path.is_file():
         raise argparse.ArgumentTypeError(f'no such file: {path}')

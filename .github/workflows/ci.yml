@@ -158,10 +158,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Write a throwaway env file with scripts/make_env.py
         # Fresh random secrets on every run; nothing here is a real credential. TIK_SEED=1 adds the
-        # synthetic demo clients so a synthetic document can be filed automatically.
+        # synthetic demo clients so a synthetic document can be filed automatically. Their ID
+        # numbers fail the check digit on purpose, so the judge would hold them: enforcement starts
+        # OFF here (the first-trial setting) and is switched ON in a later step to prove the hold.
         run: |
           python3 scripts/make_env.py --non-interactive --domain tik.localhost \
-            --acme-email ci@example.invalid --set TIK_SEED=1
+            --acme-email ci@example.invalid --set TIK_SEED=1 --set TIK_JUDGE_ENFORCE=no
           test "$(stat -c %a .env.staging)" = 600
           echo "127.0.0.1 tik.localhost" | sudo tee -a /etc/hosts
       - name: deploy/bootstrap.sh (Docker already present; firewall left alone on the runner)
@@ -179,6 +181,8 @@ jobs:
         run: |
           password="$(openssl rand -hex 16)"
           echo "::add-mask::$password"
+          # Kept for the judge step below (runner-local, owner-only, removed with the runner).
+          (umask 077; printf '%s\n' "$password" > "$RUNNER_TEMP/admin-password")
           printf '%s\n' "$password" | docker compose exec -T app python -m app.manage create-admin --username ci.admin --display-name "CI admin"
           printf '%s\n' "$password" | python3 scripts/smoke_staging.py --base-url https://tik.localhost \
             --cafile "$RUNNER_TEMP/caddy-root.crt" --username ci.admin --password-stdin --wait 240 \
@@ -298,6 +302,15 @@ jobs:
           sudo systemctl start tik-backup.service
           systemctl show -p Result --value tik-backup.service | grep -qx success
           sudo deploy/backup-status.sh
+      - name: With TIK_JUDGE_ENFORCE=yes (the wet-test setting) a demo sample is held with the check-digit reason
+        run: |
+          sed -i 's/^TIK_JUDGE_ENFORCE=no$/TIK_JUDGE_ENFORCE=yes/' .env.staging
+          grep -qx 'TIK_JUDGE_ENFORCE=yes' .env.staging
+          docker compose up -d --no-build --wait --wait-timeout 300
+          python3 scripts/smoke_staging.py --base-url https://tik.localhost \
+            --cafile "$RUNNER_TEMP/caddy-root.crt" --username ci.admin --password-stdin --wait 240 \
+            --upload fixtures/he/106-maya-2025-employer-a.pdf:held=judge_check_digit \
+            < "$RUNNER_TEMP/admin-password"
       - name: Restart app and worker; the data survives
         run: |
           docker compose restart app worker
