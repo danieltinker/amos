@@ -62,6 +62,7 @@ Evidence is in [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) (tests, rehearsal, wal
 | Backup and restore | `test_backup_postgres.py`; rehearsals; in CI's stack job a backup taken, verified and restored into a fresh database | A drill on the real staging host; backups off the host |
 | Deployment package | CI run 46328935088: the `staging` image built and the stack (PostgreSQL 17.12, app, worker, Caddy with an internal certificate) started healthy through `deploy/bootstrap.sh` on a GitHub runner; sign-in, automatic filing and OCR inside the container; test routes 404; a second bootstrap and a restart stayed healthy | A real server and domain: public certificate, the Docker install and firewall steps, provider firewalls |
 | Office UI | Typecheck and build; headless-Chrome walkthroughs in `test` and staging after each round (final check on the round-4 backend); two independent verifiers' walkthroughs (`c8931b3`, `a0670c5`) | The four employees on their own machines; keyboard and screen-reader tests; real phones |
+| v0.3 wet-test measurements (reader mode, judge, run rows, corrections, notes, F3, importer, analytics, learning report, "בקרה ולמידה") | `tests/test_v03_judge_runs.py`, `tests/test_wet_office.py`, `tests/test_v03_integration.py` (analytics, CSV and report read the real `pipeline_runs` rows; every backend code has Hebrew in `codes.ts`), `tests/test_frontend_dist.py`; migrations 0001–0008 on SQLite and PostgreSQL, including a populated 0.2.0 database upgraded to 0008; headless-Chrome walkthrough of the whole flow on the test environment (integration report, `integ3`) | Real documents; a real Claude call inside the measurements (simulated only); the CI run for this build; an independent verifier's attack on the judge, the records and the report (spec §9) |
 | Annual packet and Liram | Baseline simulator tests | Book-readiness gate, target mappings, real vendor execution and reports |
 | Income/expenses and VAT | Product requirements and boundaries only | Period models, accounting proposals, professional rules and vendor operations |
 | Production | `TIK_ENV=production` refused at startup | Every gate in [NEXT_STEPS.md](NEXT_STEPS.md) plus named client sign-off |
@@ -97,11 +98,14 @@ The 0.1.0 test report is [TEST_REPORT.md](TEST_REPORT.md) and the repository-imp
 | `frontend/` | React/TypeScript UI: `src/api.ts` (only server calls), `src/pages/`, `src/components/`, `src/lib/`, `src/styles/`; `src/mock/` is linked only by `npm run build:mock` |
 | `dist/` | Built UI, tracked for the quickstart |
 | `fixtures/` | English hash-pinned PDFs (`manifest.json`), `he/` (23 synthetic Hebrew samples, `expected.json`), `email/` (six `.eml` samples) |
-| `tests/` | 1113 tests; `conftest.py` selects PostgreSQL with `TIK_TEST_POSTGRES=1`; `e2e_support.py` |
+| `tests/` | about 1,180 tests; `conftest.py` selects PostgreSQL with `TIK_TEST_POSTGRES=1`; `e2e_support.py` |
 | `Dockerfile`, `compose.yaml`, `compose.staging.yaml`, `deploy/`, `.env.staging.example`, `.github/workflows/ci.yml` | Deployment package ([DEPLOYMENT.md](DEPLOYMENT.md)) |
 | `scripts/` | `start_test.py`, `dev.py`, `backup.py` (PostgreSQL), `backup_test.py` (SQLite), `make_env.py` (writes a fresh `.env.staging`), `smoke_staging.py` (outside-in check), fixture generators, `build.mjs` |
 | `deploy/bootstrap.sh` | One-command server setup: Docker, firewall, checkout, env file, build, start, readiness ([GO_LIVE.md](GO_LIVE.md)) |
 | `app/claude_reader.py`, `app/reader_state.py`, `app/selftest.py` | The external reader adapter; its pause and usage records; `check-reader` |
+| `app/judge.py` | The judge between reading and filing: deterministic checks, the model check, `HOLD_CODES`; it can only hold |
+| `app/corrections.py`, `app/analytics.py`, `app/api/analytics.py`, `app/api/notes.py` | Staff corrections; summary, drill-down, CSV and the anonymised learning report; staff notes ([MONITORING.md](MONITORING.md)) |
+| `frontend/src/pages/Learning.tsx`, `frontend/src/apiV03.ts`, `frontend/src/lib/codes.ts`, `frontend/src/components/ReportProblem.tsx` | "בקרה ולמידה", its API module, every code in Hebrew (one place), "דיווח על בעיה" |
 | `docs/openapi.json` | API snapshot generated from the test-environment app (includes `/api/test/*`) |
 
 ## 6. Behaviour worth understanding before editing
@@ -215,6 +219,14 @@ An outermost middleware (`main.ServerErrors`) turns any unexpected exception int
 
 A line is identified by `(case_id, kind, owner_identifier, issuer, occurrence)`. `assign` with `new_line: true` takes the next `occurrence`, and the label shows it from 2 on (`אישור בנק 867 (2)`): two accounts at one bank, or two employers with one name. Copying a case to a new year keeps every line and its occurrence.
 
+### The judge, the run rows and the corrections (v0.3)
+
+- `_apply` files only where the local-only rule would file **and** the verdict is `pass`. A reply that contradicts the local kind, year or owner holds (`model_disagrees`); with `TIK_JUDGE_ENFORCE=yes` the first failed deterministic check (`judge.HOLD_CODES`) holds a filing the local rule was about to make, with a `judge_*` explanation code. A check with `ok: null` did not apply (no owner, no printed page count) and is not a failure anywhere (analytics, CSV, report).
+- The verdict on a document that waited for another reason is still `pass` ("the judge did not stop it"); the screen says so.
+- `fallback` mode asks the reader only when `judge.sufficient` is false. The seeded demo IDs fail the check digit on purpose, so in the demo every seeded document still asks; use a client with a valid ID (000000018) to see `local_sufficient`.
+- `RunRecorder` writes one row per attempt; the claim sweep writes one for an exhausted retry budget. Reader outcomes `paused` and `skipped_*` sent nothing and are not counted as calls (`pipeline.READER_NOT_SENT`).
+- `corrections.record` freezes the system's proposal at the first staff action (`analysis.system_proposal`) so later moves compare with the system, not with the first person.
+
 ### Worker health
 
 `python -m app.worker check` is the worker container's health check: healthy when the schema is at head and this host's heartbeat is newer than about 280 s (the OCR budget plus `TIK_CLAUDE_TIMEOUT_SECONDS` plus a margin); the job loop refreshes the heartbeat after each document. `/api/ready` uses the same limit (`health_max_age`, since `54fcfa4`) and reports it as `checks.worker.max_age_seconds`.
@@ -245,7 +257,7 @@ Preparation requires every current requirement to be `approved` or `not_required
 
 ## 8. Next work and acceptance
 
-Start with [NEXT_STEPS.md](NEXT_STEPS.md). The immediate milestone is a real staging installation with synthetic documents (image built, restore drill on the host), then the gates before real client documents listed there, then a measured trial with authorised samples.
+Start with [NEXT_STEPS.md](NEXT_STEPS.md). The v0.3 build is for the owner's wet test with real documents on his own server ([GO_LIVE.md](GO_LIVE.md) W1–W6, [MONITORING.md](MONITORING.md)); after it, the learning report drives the next deterministic rules. Otherwise the immediate milestone is a real staging installation with synthetic documents (image built, restore drill on the host), then the gates before real client documents listed there, then a measured trial with authorised samples.
 
 Client acceptance must name the release, permitted dataset, tested workflows, measurements and known limitations. Measure critical identity/year/amount accuracy separately from automatic coverage. Include four employees and nontechnical clients on their actual devices. The prior suggested usability target was at least four of five test clients completing login/upload without coaching; agree the final target with the client.
 

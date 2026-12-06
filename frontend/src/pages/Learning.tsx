@@ -16,6 +16,7 @@ import {
   correctionText,
   decisionText,
   errorText,
+  FAILED_CODES,
   FILED_CODES,
   judgeCheckText,
   readerText,
@@ -166,7 +167,8 @@ function SummarySkeleton() {
 
 function SummaryView({ data, loading }: { data: Summary; loading: boolean }) {
   const { labels } = useApp();
-  const waited = translated(data.byDecision.filter(item => !FILED_CODES.has(item.code)), decisionText);
+  // Failed documents have their own list below; "waited" is only what a person had to decide.
+  const waited = translated(data.byDecision.filter(item => !FILED_CODES.has(item.code) && !FAILED_CODES.has(item.code)), decisionText);
   const failed = merge(data.byError.map(item => ({ text: errorText(item.stage, item.type), count: item.count })));
   const corrected = translated(data.corrections.byCategory.filter(item => item.code !== 'none'), correctionText);
   const checks = translated(data.judge.byCheck, judgeCheckText);
@@ -181,6 +183,11 @@ function SummaryView({ data, loading }: { data: Summary; loading: boolean }) {
         <Kpi icon="clock" tone="attention" value={data.held} label="חיכו לאדם" sub={`${percent(data.held, data.documents)} מהמסמכים חיכו שמישהו במשרד יחליט.`} />
         <Kpi icon="alert" tone="missing" value={data.failed} label="נכשלו" sub="העיבוד נכשל. הקובץ נשמר ואפשר לשייך ידנית." />
       </div>
+      {data.notMeasured > 0 && (
+        <p className="muted small">
+          {n(data.notMeasured)} מהמסמכים עוד לא עברו עיבוד מאז שהמדידה הופעלה (נכנסו לפני העדכון, או שהם עדיין בתור), ולכן הם לא נספרים במספרים האחרים.
+        </p>
+      )}
       {(data.timings.p50Ms !== null || data.timings.p95Ms !== null) && (
         <p className="muted small">
           זמן טיפול במסמך: בדרך כלל {seconds(data.timings.p50Ms)}; המסמכים האיטיים לקחו עד {seconds(data.timings.p95Ms)}.
@@ -236,12 +243,12 @@ function SummaryView({ data, loading }: { data: Summary; loading: boolean }) {
           icon="shield"
           title="הבדיקה לפני שיוך"
           items={checks}
-          whole={data.judge.hold}
-          empty={data.judge.pass + data.judge.hold ? 'הבדיקה לא עצרה אף מסמך.' : 'עוד לא נבדקו מסמכים.'}
-          meaning="לפני שמסמך משויך לבד, המערכת בודקת אותו עוד פעם. כאן רואים איזו בדיקה עצרה הכי הרבה מסמכים."
+          whole={data.judge.pass + data.judge.hold}
+          empty={data.judge.pass + data.judge.hold ? 'כל הבדיקות עברו בכל המסמכים.' : 'עוד לא נבדקו מסמכים.'}
+          meaning="כל מסמך נבדק שוב לפני שיוך. בדיקה שלא עברה עוצרת רק מסמך שעמד להשתייך לבד; מסמך שחיכה לאדם מסיבה אחרת נספר כאן, אבל לא נעצר בגללה."
           lead={data.judge.pass + data.judge.hold > 0 ? (
             <p className="rank-lead">
-              <b>{n(data.judge.pass)}</b> עברו · <b>{n(data.judge.hold)}</b> נעצרו לבדיקה במשרד
+              <b>{n(data.judge.hold)}</b> מסמכים נעצרו בגלל הבדיקה · <b>{n(data.judge.pass)}</b> לא נעצרו בגללה
             </p>
           ) : undefined}
         />

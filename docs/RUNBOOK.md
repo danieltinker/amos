@@ -143,6 +143,8 @@ All application settings are read in `app/config.py`; blank values count as unse
 | `TIK_CLAUDE_TIMEOUT_SECONDS` | `120` | One external reading may take at most this long (10–600) |
 | `TIK_CLAUDE_MAX_PAGES` | `20` | PDFs with more pages are not sent; they keep the local reading (1–100) |
 | `TIK_EXTERNAL_ALLOW_UNCLASSIFIED` | `no` | `yes` or `no` (anything else refuses to start). With `no`, a document the local analyzer could not classify never goes out (gate rule 5) |
+| `TIK_EXTERNAL_MODE` | `fallback` | `fallback`: the reader is asked only when the local reading is not sufficient (`judge.sufficient`); `verify`: every allowed document. Wet test: `fallback` |
+| `TIK_JUDGE_ENFORCE` | `no` | `yes`: a failed deterministic check holds an automatic filing (`judge_*` codes). The judge only holds, never files. Wet test: `yes` |
 | `TIK_WHATSAPP_RESTRICTED_KINDS` | `106,867,id` | WhatsApp kinds that are never filed automatically or sent out |
 | `TIK_IMAP_HOST`, `TIK_IMAP_USER`, `TIK_IMAP_PASSWORD` | empty | All three switch the email connector on |
 | `TIK_IMAP_PORT` | `993` | IMAP over TLS only |
@@ -185,12 +187,13 @@ Size limits: a request body may be at most `max(TIK_MAX_UPLOAD_MB, TIK_EMAIL_MAX
 
 | Command | What it does |
 | --- | --- |
-| `python -m app.manage migrate` | Applies migrations to the head (`0006`), stamping a 0.1.0 database first; creates the bootstrap admin when configured. Idempotent. The web app also migrates at startup; the worker never does |
+| `python -m app.manage migrate` | Applies migrations to the head (`0008`), stamping a 0.1.0 database first; creates the bootstrap admin when configured. Idempotent. The web app also migrates at startup; the worker never does |
 | `python -m app.manage seed-demo` | Adds the synthetic demo clients to an empty database |
 | `python -m app.manage create-admin --username NAME [--display-name TEXT]` | Creates an admin; the password is prompted twice on a terminal or read from the first line of stdin. There is no `--password` option. Does not force a password change |
 | `python -m app.manage reset-password --username NAME [--reset-mfa]` | Sets a new password (the user must change it at sign-in), ends sessions, clears lockout; optionally removes the authenticator |
 | `python -m app.manage list-users` | Lists staff users |
 | `python -m app.manage check-reader [--file PATH] [--channel CHANNEL]` | Live self-test of the external reader through the gate (`CHANNEL` is `paper`, `email`, `portal` or `whatsapp`): PASS (exit 0), FAIL (1, with a reason), NOT CONFIGURED (2). Never prints the key; a `--file` has its ID numbers masked |
+| `python -m app.manage learning-report --out PATH` | The anonymised learning report (v0.3): `PATH.json` and `PATH.md`, or `learning-report.*` inside `PATH/` when it ends with `/` or is a directory. Codes and counts only ([MONITORING.md](MONITORING.md)) |
 | `python -m app.worker check` | The worker container's health check: exit 0 when the schema is at head and this host's heartbeat is recent (about 280 s) |
 | `python -m app.worker` | The background worker: jobs, email poll, WhatsApp media, heartbeat. Waits for the schema head, never migrates; stops cleanly on SIGTERM |
 | `python scripts/backup.py backup FILE` / `backup -` / `restore FILE` | PostgreSQL plus originals, with hashes; `--database-url`, `--data-dir` (default from the environment), `--pg-bin`, `--work-dir` (for `-`). `-` streams to stdout. Restore refuses a non-empty database or directory |
@@ -237,6 +240,10 @@ Backup refuses an existing output; restore refuses an existing directory; both c
 | Startup error naming settings | Staging needs `TIK_SECRET_KEY` (≥ 32), `DATABASE_URL` (PostgreSQL) and `TIK_PUBLIC_URL`; `test` refuses a public `https://` address; the message names the variable |
 | `/api/ready` answers 503 | The JSON names the failing check: database, schema not at head (run `manage migrate`), storage not writable, `disk` (free space below `TIK_MIN_FREE_MB`: free space or move old backups off the server), or no worker heartbeat (start `python -m app.worker`, or `TIK_WORKERS=1`) |
 | A document stays in **מחכים לך** | Open it and read the sentence (`explanation_code` and `explanation`, from `app/explanations.py`) and the reasons. Common causes: the list has this kind from another issuer (choose the line or add a line); the line already holds a document (`slot_taken`: replace it, or add a new line); not on the list; no case for that year; two clients' IDs in one document; no ID found; the document names another client than the one it came in for (identity warning); a page missing or extra; a kind found only by the external reader; a connector document from a sender who is not an authorised contact (suggestion only); a WhatsApp 106/867/ID (restricted). "Reading…" for long means the worker is not running |
+| "בקרה ולמידה" missing from the navigation, or `403 admin_only` | The page, the analytics API and the notes list are for admins only; any staff member can still send "דיווח על בעיה" |
+| The learning page counts fewer documents in its lists than "מסמכים נכנסו" | Documents with no run row (received before the v0.3 upgrade, or still queued) are counted in the first number only; the page says how many |
+| A document that would have filed itself waits with a `judge_*` sentence | `TIK_JUDGE_ENFORCE=yes` and one of the server's own checks failed (check digit, year, second person, duplicate file, issuer). File it by hand after checking; the check is recorded in the run row |
+| `409 identity_override_blocks_request` on "בקשת השלמה מהלקוח" | The document was filed under another person's identity with an override; the request would go to the wrong client. Send it only with its own `override_reason` (the panel's "בכל זאת לבקש") |
 | `409 identity_mismatch` when filing or approving | The document's identity evidence (known clients' or line owners' numbers, labelled or not, and labelled valid IDs) does not include the line owner. Check the document; to continue anyway, send `override_reason` (at least 5 characters; audited as `identity_override` and shown after filing and approval) |
 | An approval was wrong | `POST /api/documents/{id}/reopen {version, reason}` puts it back to review and the line to received; both events stay in the history |
 | The same file sent again | A staff or connector upload is "already received" when the same bytes are in the same case, or filed to a line (a client's portal copy only once approved), or still unfiled from the office or a connector; staff see `duplicate_of` (client and year). A dismissed copy or a client's unapproved portal upload never blocks. Portal uploads deduplicate only within the client's case |

@@ -16,6 +16,12 @@ class Route:
         return asdict(self)
 
 
+# Every reason `decide_route` can give, in the order it checks them (the run rows and the
+# "בקרה ולמידה" screen use these codes; frontend/src/lib/codes.ts has a Hebrew line for each).
+ROUTE_REASONS = ('external_not_configured', 'channel_not_allowed', 'whatsapp_restricted', 'identity_document',
+                 'unclassified_not_allowed', 'local_sufficient', 'allowed')
+
+
 def provider_configured(settings) -> bool:
     """Rule 1: an extractor, key and model are configured and privacy is approved."""
     return (settings.external_extractor != 'none'

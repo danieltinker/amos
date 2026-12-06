@@ -78,6 +78,10 @@ def _digits(value) -> str | None:
     return compact if compact.isdigit() else None
 
 
+# Why a row of a client list is not imported (`rejected: [{row, reason_code}]`).
+REJECT_CODES = ('missing_id', 'invalid_id', 'missing_name', 'formula', 'name_too_long', 'duplicate_id')
+
+
 def normalize_id(value):
     """(identifier, None) or (None, reason_code). Padding never makes up a valid-looking ID."""
     digits = _digits(value)

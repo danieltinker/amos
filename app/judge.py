@@ -98,6 +98,10 @@ HOLD_CODES = {
 }
 
 
+# Every check code a run row can carry (the deterministic ones, then the model check).
+CHECK_CODES = tuple(HOLD_CODES) + ('reader_agrees',)
+
+
 def issuer_check(req, local_issuer, text='') -> Check:
     """The issuer printed on the document against the issuer of the line the local rule chose.
     The local rule already accepts a line whose issuer appears anywhere in the text; this check

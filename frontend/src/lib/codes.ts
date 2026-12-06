@@ -13,13 +13,18 @@ function known(table: Table) {
   return (code: string | null | undefined): boolean => Boolean(code && Object.prototype.hasOwnProperty.call(table, code));
 }
 
+// The tables below list exactly the codes the backend can return, no more and no less:
+// tests/test_v03_integration.py compares each table with the backend's own lists and fails when
+// either side gains a code the other does not have.
+
 // ---------- why a document waited for a person (decision / explanation codes) ----------
+// Backend: 'filed' plus every key of app/explanations.py TEXT; 'none' is the summary's word for a
+// run without a decision.
 
 const DECISION: Table = {
   // Filed by itself.
   filed: 'שויך לתיק לבד',
-  auto_filed: 'שויך לתיק לבד',
-  received: 'שויך לתיק לבד',
+  none: 'לא נרשמה החלטה',
   // Not read, or not to be filed by rule.
   unrecognised: 'לא זיהינו איזה מסמך זה',
   whatsapp_restricted: 'הגיע בוואטסאפ, ולכן מחכה לאישור במשרד',
@@ -29,6 +34,16 @@ const DECISION: Table = {
   model_disagrees: 'הקריאה הנוספת לא הסכימה עם הקריאה בשרת',
   processing_failed: 'העיבוד נכשל',
   retries_exhausted: 'העיבוד נכשל כמה פעמים ברצף',
+  // The judge held a filing (TIK_JUDGE_ENFORCE=yes).
+  judge_check_digit: 'מספר הזהות במסמך לא עובר את ספרת הביקורת',
+  judge_owner: 'לא ברור של מי המסמך',
+  judge_year: 'שנת המס במסמך לא סבירה',
+  judge_kind: 'לא ברור מספיק איזה מסמך זה',
+  judge_pages: 'חלק מהעמודים לא נקראו',
+  judge_page_count: 'מספר העמודים לא תואם למסמך',
+  judge_second_person: 'במסמך של אדם אחד מופיעה ת״ז של לקוח נוסף',
+  judge_duplicate: 'קובץ זהה כבר התקבל',
+  judge_issuer: 'המנפיק במסמך שונה מהמנפיק בשורה ברשימה',
   // Whose, which year.
   owner_unknown: 'לא מצאנו ת״ז של לקוח מהרשימה',
   several_candidates: 'המסמך מתאים ליותר מלקוח אחד',
@@ -36,7 +51,6 @@ const DECISION: Table = {
   weak_hint: 'יש רק רמז אחד של מי המסמך',
   year_unknown: 'לא מצאנו את שנת המס',
   identity_conflict: 'במסמך ת״ז של אדם אחר',
-  identity_mismatch: 'במסמך ת״ז של אדם אחר',
   // Which line.
   not_on_list: 'המסמך לא ברשימת החומרים של הלקוח',
   no_case: 'אין עדיין תיק ללקוח לשנה הזו',
@@ -44,23 +58,13 @@ const DECISION: Table = {
   several_lines: 'כמה שורות ברשימה מתאימות',
   other_issuer: 'ברשימה יש מסמך כזה ממקום אחר',
   slot_taken: 'כבר התקבל מסמך לשורה הזו',
+  line_free: 'השורה ברשימה התפנתה',
   line_changed: 'השורה ברשימה השתנתה בזמן הקריאה',
   bad_source_reference: 'הקריאה הפנתה לעמוד שלא קיים',
   // Pages.
   pages_missing: 'ייתכן שחסר עמוד',
   pages_extra: 'ייתכן שצורף עמוד של מסמך אחר',
   pages_unreadable: 'חלק מהעמודים לא נקראו',
-  // The judge (spec §3) when it held a filing.
-  judge_hold: 'הבדיקה לפני שיוך עצרה את המסמך',
-  judge_held: 'הבדיקה לפני שיוך עצרה את המסמך',
-  id_check_digit: 'מספר הזהות במסמך לא תקין',
-  owner_out_of_scope: 'בעל המסמך לא ברשימת הלקוחות',
-  year_out_of_range: 'שנת המס במסמך לא סבירה',
-  kind_evidence_weak: 'אין מספיק סימנים לסוג המסמך',
-  issuer_mismatch: 'המנפיק לא מתאים לשורה ברשימה',
-  low_text_quality: 'הסריקה לא ברורה מספיק',
-  second_person: 'במסמך מופיעה ת״ז של אדם נוסף',
-  duplicate: 'המסמך כבר התקבל קודם',
   // Staff actions.
   unassigned: 'השיוך בוטל',
   restored: 'הוחזר לטיפול',
@@ -69,39 +73,35 @@ const DECISION: Table = {
 };
 export const decisionText = from(DECISION, 'סיבה אחרת');
 export const decisionKnown = known(DECISION);
-/** Codes that mean the document was filed without a person: not a reason to wait. */
-export const FILED_CODES = new Set(['filed', 'auto_filed', 'received']);
+/** The one code that means the document was filed without a person: not a reason to wait. */
+export const FILED_CODES = new Set(['filed']);
+/** Codes of a failed run: shown under "what failed", not under "why documents waited". */
+export const FAILED_CODES = new Set(['processing_failed', 'retries_exhausted']);
 
 // ---------- where processing failed ----------
+// Backend: app/pipeline.py RUN_STAGES.
 
 const STAGE: Table = {
-  intake: 'בקבלת הקובץ',
-  upload: 'בקבלת הקובץ',
-  storage: 'בשמירת הקובץ',
-  scan: 'בבדיקת הווירוסים',
-  malware: 'בבדיקת הווירוסים',
-  convert: 'בהכנת הקובץ לקריאה',
-  preview: 'בהכנת הקובץ לקריאה',
-  analysis: 'בקריאת המסמך בשרת',
-  local: 'בקריאת המסמך בשרת',
-  ocr: 'בזיהוי הטקסט בסריקה',
+  start: 'בתחילת העיבוד',
+  read_original: 'בפתיחת הקובץ שנשמר',
+  analyze: 'בקריאת המסמך בשרת',
+  checks: 'בבדיקות לפני שיוך',
   route: 'בהחלטה אם לשלוח לקריאה נוספת',
   reader: 'בקריאה הנוספת (Claude)',
-  external: 'בקריאה הנוספת (Claude)',
-  judge: 'בבדיקה לפני שיוך',
-  filing: 'בשיוך לתיק',
   apply: 'בשיוך לתיק',
-  worker: 'בתור העיבוד',
+  record: 'ברישום התוצאה',
+  retries: 'אחרי כמה ניסיונות שנקטעו',
 };
+// Error types are Python exception names, an open set: a few have a sentence, the rest show
+// only where it failed. The raw name never reaches the screen.
 const ERROR_TYPE: Table = {
-  timeout: 'לקח יותר מדי זמן',
-  Timeout: 'לקח יותר מדי זמן',
+  RetriesExhausted: 'העיבוד נקטע שוב ושוב',
   TimeoutError: 'לקח יותר מדי זמן',
   MemoryError: 'הקובץ גדול מדי לעיבוד',
-  too_large: 'הקובץ גדול מדי לעיבוד',
-  encrypted: 'הקובץ נעול בסיסמה',
-  corrupt: 'הקובץ פגום',
-  unsupported: 'סוג קובץ שהמערכת לא קוראת',
+  FileNotFoundError: 'הקובץ השמור לא נמצא',
+  PermissionError: 'אין הרשאה לקרוא את הקובץ השמור',
+  OperationalError: 'תקלה זמנית במסד הנתונים',
+  IntegrityError: 'התנגשות ברישום (פעולה אחרת באותו זמן)',
 };
 /** `נכשל בקריאת המסמך בשרת · לקח יותר מדי זמן`. The raw exception name never shows. */
 export function errorText(stage: string, type: string): string {
@@ -111,85 +111,74 @@ export function errorText(stage: string, type: string): string {
 }
 
 // ---------- the external reader ----------
+// Backend: app/claude_reader.py ERROR_CODES plus app/pipeline.py READER_OUTCOMES_OWN.
 
 const READER: Table = {
-  ok: 'ענה כרגיל',
-  agreed: 'ענה, והסכים עם הקריאה בשרת',
-  confirmed: 'ענה, והסכים עם הקריאה בשרת',
-  disagreed: 'ענה, ולא הסכים עם הקריאה בשרת',
-  local_sufficient: 'לא נשאל: השרת הסתדר לבד',
-  not_called: 'לא נשאל',
-  none: 'לא נשאל',
+  ok: 'ענה',
+  error: 'תקלה לא צפויה',
+  merge_failed: 'ענה, אבל לא הצלחנו להשתמש בתשובה',
   paused: 'לא נשאל: הקריאה הנוספת מושהית',
-  timeout: 'לא ענה בזמן',
-  network: 'לא הייתה תקשורת',
-  rate_limited: 'עומס בקשות, לא ענה',
-  overloaded: 'השירות היה עמוס',
-  server: 'תקלה בצד השירות',
   auth: 'בעיה במפתח הגישה',
   permission: 'בעיה בהרשאות השירות',
   billing: 'נגמרה יתרת השימוש',
+  rate_limited: 'עומס בקשות, לא ענה',
+  overloaded: 'השירות היה עמוס',
+  server: 'תקלה בצד השירות',
+  too_large: 'הקובץ גדול מדי לשירות',
+  rejected: 'השירות דחה את הבקשה',
+  redirect: 'השירות ענה בהפניה, ולא המשכנו',
+  timeout: 'לא ענה בזמן',
+  network: 'לא הייתה תקשורת',
   refused: 'סירב לקרוא את המסמך',
-  refusal: 'סירב לקרוא את המסמך',
-  invalid_reply: 'ענה תשובה לא תקינה',
   truncated: 'התשובה נקטעה',
-  too_large: 'הקובץ גדול מדי לשליחה',
+  invalid_reply: 'ענה תשובה לא תקינה',
   skipped_size: 'לא נשלח: הקובץ גדול מדי',
-  skipped_type: 'לא נשלח: סוג קובץ שלא שולחים',
   skipped_pages: 'לא נשלח: יותר מדי עמודים',
+  skipped_type: 'לא נשלח: סוג קובץ שלא שולחים',
   skipped_encrypted: 'לא נשלח: הקובץ נעול בסיסמה',
-  merge_failed: 'ענה, אבל לא הצלחנו להשתמש בתשובה',
-  error: 'תקלה לא צפויה',
 };
 export const readerText = from(READER, 'תוצאה אחרת');
 export const readerKnown = known(READER);
 
 // ---------- why a document was or was not sent to the reader ----------
+// Backend: app/routing.py ROUTE_REASONS.
 
 const ROUTE: Table = {
-  allowed: 'נשלח לקריאה נוספת',
-  local_sufficient: 'השרת הסתדר לבד',
   external_not_configured: 'הקריאה הנוספת כבויה',
   channel_not_allowed: 'לא שולחים מסמכים שהגיעו בדרך הזו',
   whatsapp_restricted: 'לא שולחים מסמכים רגישים מוואטסאפ',
   identity_document: 'לא שולחים צילומי תעודת זהות',
   unclassified_not_allowed: 'לא שולחים מסמך שלא זוהה',
-  fixture: 'מסמך דוגמה',
+  local_sufficient: 'השרת הסתדר לבד',
+  allowed: 'נשלח לקריאה נוספת',
 };
 export const routeText = from(ROUTE, 'סיבה אחרת');
 
 // ---------- the judge ----------
+// Backend: app/judge.py CHECK_CODES. The sentence says what the check found when it failed.
 
 const JUDGE_CHECK: Table = {
-  id_check_digit: 'מספר הזהות במסמך לא תקין (ספרת ביקורת)',
   owner_check_digit: 'מספר הזהות במסמך לא תקין (ספרת ביקורת)',
-  owner_in_scope: 'בעל המסמך לא ברשימת הלקוחות',
-  owner_client: 'בעל המסמך לא ברשימת הלקוחות',
-  year_present: 'לא נמצאה שנת מס',
-  year_plausible: 'שנת המס לא סבירה',
-  year_range: 'שנת המס לא סבירה',
-  kind_evidence: 'אין מספיק סימנים לסוג המסמך',
+  owner_in_scope: 'לא נמצא לקוח אחד ברור שהמסמך שלו',
+  year_plausible: 'שנת המס חסרה או לא סבירה',
+  kind_evidence: 'לא זוהה סוג המסמך',
+  pages_readable: 'חלק מהעמודים לא נקראו',
+  page_count: 'מספר העמודים לא תואם למסמך',
+  second_person: 'במסמך ת״ז של לקוח נוסף',
+  duplicate_hash: 'קובץ זהה כבר התקבל',
   issuer_line: 'המנפיק לא מתאים לשורה ברשימה',
-  issuer_consistent: 'המנפיק לא מתאים לשורה ברשימה',
-  pages: 'מספר העמודים לא מתאים',
-  page_count: 'מספר העמודים לא מתאים',
-  text_quality: 'הסריקה לא ברורה מספיק',
-  quality: 'הסריקה לא ברורה מספיק',
-  second_person: 'במסמך ת״ז של אדם נוסף',
-  second_person_id: 'במסמך ת״ז של אדם נוסף',
-  duplicate: 'המסמך כבר התקבל קודם',
-  duplicate_hash: 'המסמך כבר התקבל קודם',
-  model_agrees: 'הקריאה הנוספת לא הסכימה עם הקריאה בשרת',
-  model_kind: 'הקריאה הנוספת זיהתה סוג מסמך אחר',
-  model_year: 'הקריאה הנוספת מצאה שנה אחרת',
-  model_owner: 'הקריאה הנוספת מצאה בעלים אחר',
+  reader_agrees: 'הקריאה הנוספת לא הסכימה עם הקריאה בשרת',
 };
 export const judgeCheckText = from(JUDGE_CHECK, 'בדיקה אחרת');
 
-const VERDICT: Table = { pass: 'עבר את הבדיקה', hold: 'נעצר לבדיקה במשרד' };
+const VERDICT: Table = {
+  pass: 'הבדיקה לא עצרה',
+  hold: 'הבדיקה עצרה לבדיקה במשרד',
+};
 export const verdictText = from(VERDICT, '');
 
 // ---------- what staff corrected ----------
+// Backend: app/corrections.py CATEGORIES.
 
 const CORRECTION: Table = {
   none: 'לא היה צריך לתקן',
@@ -204,29 +193,15 @@ const CORRECTION: Table = {
 export const correctionText = from(CORRECTION, 'תיקון אחר');
 
 // ---------- importer: why a row is skipped ----------
+// Backend: app/importer.py REJECT_CODES.
 
 const IMPORT_REJECT: Table = {
-  invalid_id: 'מספר זהות לא תקין',
-  id_invalid: 'מספר זהות לא תקין',
-  bad_id: 'מספר זהות לא תקין',
-  check_digit: 'מספר הזהות לא עובר את ספרת הביקורת',
-  bad_check_digit: 'מספר הזהות לא עובר את ספרת הביקורת',
-  id_check_digit: 'מספר הזהות לא עובר את ספרת הביקורת',
   missing_id: 'חסר מספר זהות',
-  id_missing: 'חסר מספר זהות',
-  missing_identifier: 'חסר מספר זהות',
+  invalid_id: 'מספר זהות לא תקין (גם אחרי השלמת אפסים)',
   missing_name: 'חסר שם',
-  name_missing: 'חסר שם',
-  duplicate: 'הלקוח כבר מופיע בשורה קודמת בקובץ',
-  duplicate_id: 'הלקוח כבר מופיע בשורה קודמת בקובץ',
-  duplicate_identifier: 'הלקוח כבר מופיע בשורה קודמת בקובץ',
   formula: 'בתא יש נוסחה במקום ערך',
-  formula_like: 'בתא יש נוסחה במקום ערך',
-  too_long: 'אחד הערכים ארוך מדי',
-  bad_phone: 'מספר הטלפון לא תקין',
-  invalid_phone: 'מספר הטלפון לא תקין',
-  bad_email: 'כתובת המייל לא תקינה',
-  invalid_email: 'כתובת המייל לא תקינה',
+  name_too_long: 'השם ארוך מדי',
+  duplicate_id: 'אותו מספר זהות מופיע ביותר משורה אחת בקובץ',
 };
 export const importRejectText = from(IMPORT_REJECT, 'השורה לא נקראה כמו שצריך');
 
