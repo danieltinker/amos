@@ -26,6 +26,22 @@ export interface KindCorrections {
   wrong: number;
 }
 
+/** When `fallback` (ask Claude only when the server's reading is not enough) could be used for a kind. */
+export interface FallbackKind {
+  kind: string;
+  /** Calls made while the server's own reading was already sufficient. */
+  sufficientCalls: number;
+  /** ...of which Claude only confirmed the server's reading. */
+  confirmed: number;
+  /** ...of which Claude found a difference (the filing was held). */
+  caughtDifference: number;
+  /** Documents staff corrected after Claude had confirmed them. */
+  staffWrongAfterConfirm: number;
+  /** Tokens of the confirming calls: what `fallback` would save. */
+  confirmedTokens: number;
+  candidate: boolean;
+}
+
 export interface Summary {
   documents: number;
   /** Documents with no processing record: from before v0.3, or still in the queue. */
@@ -42,6 +58,9 @@ export interface Summary {
     tokensOut: number;
     /** Documents the server read well enough alone, so the external reader was not asked. */
     avoided: number;
+    /** Per kind: calls made while the server's own reading was already sufficient. */
+    fallbackByKind: FallbackKind[];
+    fallbackMinCalls: number;
   };
   judge: { pass: number; hold: number; byCheck: CodeCount[] };
   corrections: { total: number; byCategory: CodeCount[]; byKind: KindCorrections[] };
@@ -118,7 +137,14 @@ interface WireSummary {
   failed?: number;
   by_decision?: WireCounts;
   by_error?: { stage?: string; type?: string; count?: number }[];
-  reader?: { calls?: number; by_outcome?: WireCounts; tokens_in?: number; tokens_out?: number; avoided?: number };
+  reader?: {
+    calls?: number; by_outcome?: WireCounts; tokens_in?: number; tokens_out?: number; avoided?: number;
+    fallback_by_kind?: {
+      kind?: string; sufficient_calls?: number; confirmed?: number; caught_difference?: number;
+      staff_wrong_after_confirm?: number; confirmed_tokens?: number; fallback_candidate?: boolean;
+    }[];
+    fallback_min_calls?: number;
+  };
   judge?: { pass?: number; hold?: number; by_check?: { code?: string; failed?: number }[] };
   corrections?: { total?: number; by_category?: WireCounts; by_kind?: { kind?: string; total?: number; wrong?: number }[] };
   timings?: { p50_ms?: number | null; p95_ms?: number | null };
@@ -195,6 +221,18 @@ export function normaliseSummary(wire: WireSummary): Summary {
       tokensIn: num(wire.reader?.tokens_in),
       tokensOut: num(wire.reader?.tokens_out),
       avoided: num(wire.reader?.avoided),
+      fallbackByKind: (wire.reader?.fallback_by_kind ?? [])
+        .map(item => ({
+          kind: String(item.kind ?? ''),
+          sufficientCalls: num(item.sufficient_calls),
+          confirmed: num(item.confirmed),
+          caughtDifference: num(item.caught_difference),
+          staffWrongAfterConfirm: num(item.staff_wrong_after_confirm),
+          confirmedTokens: num(item.confirmed_tokens),
+          candidate: item.fallback_candidate === true,
+        }))
+        .filter(item => item.sufficientCalls > 0),
+      fallbackMinCalls: num(wire.reader?.fallback_min_calls),
     },
     judge: {
       pass: num(wire.judge?.pass),

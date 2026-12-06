@@ -26,21 +26,20 @@ This is the execution queue for a fresh agent, updated for release 0.2.0 (29 Nov
 | Fifth verification and its re-check (S1–S3, S5, S6, S9) | A reply never leaves a document worse off than the local reading (a null kind on both sides stays `unrecognised`; a merge failure restores the local outcome); the reader's owner pre-fills only when nobody chose another client and the local reading names no one else; reader-only line values give low confidence (`cad654f`); walkthrough rehearsal and wording in GO_LIVE | [TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §11 |
 | S8 and the self-test's error line (`b7236bf`) | The reply's own person ID is always part of its evidence, whatever the 20-number cap; `check-reader` prints the API's own error (`API said: …`, operator terminal only), a 404 sentence and a hint to retry a first-call timeout | `tests/test_claude_reader.py`; the verifier's check on `820e6f4` ([TEST_REPORT_v0_2.md](TEST_REPORT_v0_2.md) §11) |
 
-## 1b. Built for the v0.3 wet test (6 December 2026, not yet independently verified)
+## 1b. Built for the v0.3 wet test (6 December 2026; sixth independent verification and two fix rounds, [TEST_REPORT_v0_3.md](TEST_REPORT_v0_3.md))
 
 | Item | Done | Evidence |
 | --- | --- | --- |
-| Reader mode | `TIK_EXTERNAL_MODE=fallback` (default) asks Claude only when the local reading is not sufficient; `verify` asks for every allowed document | `tests/test_v03_judge_runs.py` |
-| The judge | `app/judge.py`; it can only hold; `TIK_JUDGE_ENFORCE=yes` holds an automatic filing on a failed deterministic check (`judge_*` codes) | `tests/test_v03_judge_runs.py` |
+| Reader mode | `TIK_EXTERNAL_MODE=verify` (default, wet test) asks Claude about every allowed document as a second opinion; `fallback` asks only when the local reading is not sufficient (stricter since W1: a denied or competing kind, or a second valid personal ID, is not sufficient). Every run records `local.sufficient`; the report's per-kind table says when `fallback` could be switched on | `tests/test_v03_judge_runs.py`, `tests/test_v03_integration.py` |
+| The judge | `app/judge.py`; it can only hold; `TIK_JUDGE_ENFORCE=yes` holds an automatic filing, or a filing into a line chosen at upload (W2), on a failed deterministic check (`judge_*` codes); the recorded verdict is never `pass` with a failed check; the issuer check uses the filing rule (W3) | `tests/test_v03_judge_runs.py` |
 | Records | `pipeline_runs` (0007) for every attempt, including failures and an exhausted retry budget; `corrections` and `staff_notes` (0008); `clients.file_number` | `tests/test_v03_judge_runs.py`, `tests/test_wet_office.py`, `tests/test_v03_integration.py` |
 | F3 (was 2a.2) | The server refuses a completion request on a document filed under an identity override (`409 identity_override_blocks_request`) unless the request carries its own reason | `tests/test_wet_office.py`; checked in the browser and by a direct API call |
 | S7, S10, S11 (were 2a.4, 2a.5) | Fixed in `fd3e327` | `tests/test_claude_reader.py` |
-| Importer | Header row within 15 rows, Hebrew ID and name headers, file numbers, sheet choice, bad rows skipped with reasons | `tests/test_wet_office.py`; browser walkthrough with a two-sheet synthetic workbook |
+| Importer | Header row within 15 non-empty rows, Hebrew ID and name headers (typographic quotes too), file numbers, sheet choice, bad rows skipped with reasons, `invalid_check_digit` rejected in staging, two ID columns refused unless one is chosen, empty formatted rows ignored, staff-renamed names flagged (W5–W7, W10, W11) | `tests/test_wet_office.py`; browser walkthrough with a two-sheet synthetic workbook |
 | Measurements | Analytics API, CSV, "בקרה ולמידה", "דיווח על בעיה", anonymised learning report; one list of codes with a test | [MONITORING.md](MONITORING.md) |
 
-What remains for v0.3 before the owner's wet test: an independent verifier's attack on the judge, the records and the report (spec §9); a green CI run on the deployed commit; and, on the server, a first `check-reader` PASS. Known limits to decide on:
+What remains for v0.3 before the owner's wet test: the verifier's re-check of the fixes (see the test report); a green CI run on the deployed commit; and, on the server, a first `check-reader` PASS. Open from verification 6: **W8** (an undone filing into a line chosen at upload is re-filed there by "reanalyze": the upload hint is not cleared); W9 is fixed (per-kind counts below 3 are "<3" in the report). Next software after a week of `verify`: a per-kind `fallback` setting, if the report shows some kinds are candidates and others are not. Known limits:
 
-- **The importer keeps a 9-digit ID whose check digit fails** (so the synthetic demo IDs still import). With a real client list, a mistyped ID becomes a client whose documents never match by ID and are held by the judge's check-digit check. Decide before importing the real list: reject such rows (`invalid_id`) in `staging`, or review the preview row by row.
 - **The judge's deterministic checks have only seen synthetic data.** `owner_check_digit` fails on every seeded demo ID by design, so the demo cannot show how often it fires on real documents.
 - **No real Claude call has ever been measured** (tokens, outcomes, timings in the run rows come from a mock).
 

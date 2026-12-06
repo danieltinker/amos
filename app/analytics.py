@@ -109,6 +109,70 @@ def _per_document(corrections):
     return out
 
 
+# --- when can `fallback` be switched on for a kind -------------------------------------------
+
+# Evidence needed before a kind is a `fallback` candidate: with no caught difference in n checked
+# calls, the "rule of three" puts the miss rate below 3/n with about 95% confidence; 30 calls
+# keep that bound at 10%. A single caught difference or staff correction disqualifies the kind.
+FALLBACK_MIN_CALLS = 30
+
+
+def _sufficient(run):
+    """`local.sufficient` as the pipeline recorded it: True, False, or None (fixture hit, or a
+    row written before v0.3 recorded it)."""
+    local = run.local if isinstance(run.local, dict) else {}
+    value = local.get('sufficient')
+    return value if isinstance(value, bool) else None
+
+
+def fallback_evidence(runs, per_doc) -> list[dict]:
+    """Per local kind, for calls made while the local reading was already `sufficient` (the calls
+    `fallback` would not make): how many only confirmed the local reading (the tokens a switch to
+    `fallback` would save) against how many caught a difference, plus documents staff corrected
+    after such a confirmation (both readings wrong). Codes and counts only."""
+    kinds = defaultdict(Counter)
+    confirmed_docs = defaultdict(set)
+    for run in runs:
+        if not _reader_called(run):
+            continue
+        k = _kind((run.local if isinstance(run.local, dict) else {}).get('kind'))
+        sufficient = _sufficient(run)
+        if sufficient is None:
+            kinds[k]['unknown'] += 1
+            continue
+        if not sufficient:
+            kinds[k]['needed'] += 1
+            continue
+        tokens = (run.tokens_in or 0) + (run.tokens_out or 0)
+        kinds[k]['sufficient_calls'] += 1
+        kinds[k]['sufficient_tokens'] += tokens
+        if run.reader_outcome != 'ok':
+            kinds[k]['no_answer'] += 1
+            continue
+        agree = next((c.get('ok') for c in _checks(run) if c['code'] == 'reader_agrees'), None)
+        if agree is False or run.decision_code in ('model_disagrees', 'model_kind', 'model_owner'):
+            kinds[k]['caught_difference'] += 1
+        else:
+            kinds[k]['confirmed'] += 1
+            kinds[k]['confirmed_tokens'] += tokens
+            confirmed_docs[k].add(run.document_id)
+    out = []
+    for k, c in kinds.items():
+        staff_wrong = sum(1 for d in confirmed_docs[k] if per_doc.get(d, (None, None))[0] in WRONG)
+        checked = c['confirmed'] + c['caught_difference']
+        clean = c['caught_difference'] == 0 and staff_wrong == 0
+        out.append({'kind': k, 'label': KINDS.get(k, ''),
+                    'sufficient_calls': c['sufficient_calls'], 'confirmed': c['confirmed'],
+                    'caught_difference': c['caught_difference'], 'no_answer': c['no_answer'],
+                    'staff_wrong_after_confirm': staff_wrong,
+                    'confirmed_tokens': c['confirmed_tokens'], 'sufficient_tokens': c['sufficient_tokens'],
+                    'needed_calls': c['needed'], 'unknown_calls': c['unknown'],
+                    'miss_rate_upper_bound': round(3 / checked, 3) if clean and checked else None,
+                    'fallback_candidate': bool(clean and k not in ('none', 'other') and checked >= FALLBACK_MIN_CALLS)})
+    out.sort(key=lambda item: (-item['sufficient_calls'], -item['needed_calls'], item['kind']))
+    return out
+
+
 # --- summary ----------------------------------------------------------------------------------
 
 def summary(db, low=None, high=None) -> dict:
@@ -151,7 +215,9 @@ def summary(db, low=None, high=None) -> dict:
                    'by_outcome': _ranked(Counter(r.reader_outcome for r in runs if r.reader_outcome), 'outcome'),
                    'tokens_in': sum(r.tokens_in or 0 for r in runs),
                    'tokens_out': sum(r.tokens_out or 0 for r in runs),
-                   'avoided': sum(1 for r in runs if r.route_reason == 'local_sufficient')},
+                   'avoided': sum(1 for r in runs if r.route_reason == 'local_sufficient'),
+                   'fallback_by_kind': fallback_evidence(runs, per_doc),
+                   'fallback_min_calls': FALLBACK_MIN_CALLS},
         'judge': {'pass': verdicts.get('pass', 0), 'hold': verdicts.get('hold', 0),
                   'by_check': [{'code': code, 'failed': n} for code, n in
                                sorted(failed_checks.items(), key=lambda item: (-item[1], item[0]))]},
@@ -253,9 +319,68 @@ def _rate(part, whole):
     return round(part / whole, 3) if whole else None
 
 
+SMALL = '<3'
+
+
+def _small(value):
+    """A per-kind count of 1 or 2 becomes "<3": in a small office one document of a rare kind
+    (a maternity or reserve-duty certificate) can point to one person (verification 6, W9)."""
+    if isinstance(value, int) and not isinstance(value, bool) and 0 < value < 3:
+        return SMALL
+    return value
+
+
+def _suppress_row(row, counts, rates=(), dicts=()):
+    """Replace small counts in one per-kind row. A rate is dropped (None) when its row's counts
+    were suppressed, because the rate would give the count back."""
+    out = dict(row)
+    touched = False
+    for key in counts:
+        if key in out:
+            new = _small(out[key])
+            touched = touched or new != out[key]
+            out[key] = new
+    for key in dicts:
+        if isinstance(out.get(key), dict):
+            out[key] = {k: _small(v) for k, v in out[key].items()}
+    for key in rates:
+        if key in out and touched:
+            out[key] = None
+    return out
+
+
+def suppress_small_cells(report: dict) -> dict:
+    """The report as it may leave the server: every per-kind count below 3 written as "<3".
+    Totals, per-check and per-category counts (not tied to a kind) stay exact."""
+    r = dict(report)
+    r['per_kind'] = [_suppress_row(x, ('documents', 'auto_filed', 'held', 'failed', 'corrected', 'wrong'),
+                                   ('auto_rate', 'wrong_rate'), ('waited_because',)) for x in r['per_kind']]
+    r['kind_confusion'] = [_suppress_row(x, ('count',)) for x in r['kind_confusion']]
+    r['local_misses'] = [_suppress_row(x, ('count',)) for x in r['local_misses']]
+    r['highest_miss_rate_kinds'] = [_suppress_row(x, ('documents', 'missed_or_wrong'), ('miss_rate',))
+                                    for x in r['highest_miss_rate_kinds']]
+    r['rules_to_write'] = [_suppress_row(x, ('local_missed', 'staff_wrong', 'reader_confirmed', 'score'), (),
+                                         ('wrong_stages', 'waited_because')) for x in r['rules_to_write']]
+    r['reader'] = {**r['reader'], 'by_kind': [_suppress_row(x, ('calls', 'confirmed', 'changed'))
+                                              for x in r['reader']['by_kind']]}
+    r['reader_only_confirmed'] = {**r['reader_only_confirmed'],
+                                  'by_kind': [_suppress_row(x, ('calls',)) for x in r['reader_only_confirmed']['by_kind']]}
+    r['fallback_readiness'] = {**r['fallback_readiness'], 'by_kind': [
+        _suppress_row(x, ('sufficient_calls', 'confirmed', 'caught_difference', 'no_answer',
+                          'staff_wrong_after_confirm', 'needed_calls', 'unknown_calls'), ('miss_rate_upper_bound',))
+        for x in r['fallback_readiness']['by_kind']]}
+    r['small_cells'] = 'per-kind counts below 3 are written as "<3"; rates of such rows are left out'
+    return r
+
+
 def learning_report(db) -> dict:
-    """The anonymised report: counts and rates only. No document ids, names, ID numbers, issuers,
-    file names, text or notes."""
+    """The anonymised report as it leaves the server: counts and rates only, per-kind counts below
+    3 written as "<3". No document ids, names, ID numbers, issuers, file names, text or notes."""
+    return suppress_small_cells(learning_report_exact(db))
+
+
+def learning_report_exact(db) -> dict:
+    """The same report with exact counts, for use on the server only."""
     runs = _runs(db)
     latest = _latest(runs)
     corrections = _corrections(db)
@@ -421,6 +546,7 @@ def learning_report(db) -> dict:
         'local_misses': [{'staff_kind': a, 'local_kind': b, 'count': n}
                          for (a, b), n in sorted(local_misses.items(), key=lambda item: (-item[1], item[0]))],
         'rules_to_write': rules_to_write[:10],
+        'fallback_readiness': {'min_calls': FALLBACK_MIN_CALLS, 'by_kind': fallback_evidence(runs, per_doc)},
     }
 
 
@@ -428,7 +554,8 @@ def report_markdown(report: dict) -> str:
     t = report['totals']
     lines = ['# Tik wet test: learning report', '',
              f"Generated {report['generated_at']}. Anonymised: counts and rates only; no document ids, "
-             'names, ID numbers, issuers, file names, text or staff notes.', '',
+             'names, ID numbers, issuers, file names, text or staff notes. Per-kind counts below 3 are '
+             'written as "<3" and the rates of those rows are left out ("-").', '',
              '## Totals', '',
              f"- Documents: {t['documents']} ({t['runs']} processing runs)",
              f"- Filed automatically: {t['auto_filed']}; waiting for staff: {t['held']}; failed: {t['failed']}",
@@ -450,6 +577,25 @@ def report_markdown(report: dict) -> str:
                      f"{row['reader_confirmed']} | {row['reader_tokens']} | {pairs(row['waited_because'])} |")
     if not report['rules_to_write']:
         lines.append('| - | 0 | 0 | - | 0 | 0 | - |')
+    fr = report['fallback_readiness']
+    lines += ['', '## When can `fallback` be switched on for a kind', '',
+              'Calls made while the local reading was already sufficient (`local.sufficient`): in `fallback` '
+              'they would not be made. "Only confirmed" calls are the tokens a switch would save; a caught '
+              'difference is a filing `fallback` would have let through. A kind is a candidate only with no '
+              f"caught difference, no staff correction after a confirmation, and at least {fr['min_calls']} "
+              'checked calls (then the miss rate is below the bound shown, about 95% confidence). Switching is '
+              'a deployment decision for the whole reader (`TIK_EXTERNAL_MODE`), not per kind yet.', '',
+              '| kind | calls while sufficient | only confirmed | caught a difference | no answer | '
+              'staff corrected after confirm | tokens saved by fallback | miss rate below | candidate | '
+              'calls fallback also makes |',
+              '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
+    for row in fr['by_kind']:
+        bound = row['miss_rate_upper_bound'] if row['miss_rate_upper_bound'] is not None else '-'
+        lines.append(f"| {row['kind']} | {row['sufficient_calls']} | {row['confirmed']} | {row['caught_difference']} | "
+                     f"{row['no_answer']} | {row['staff_wrong_after_confirm']} | {row['confirmed_tokens']} | {bound} | "
+                     f"{'yes' if row['fallback_candidate'] else 'no'} | {row['needed_calls']} |")
+    if not fr['by_kind']:
+        lines.append('| - | 0 | 0 | 0 | 0 | 0 | 0 | - | no | 0 |')
     rd = report['reader']
     lines += ['', '## The external reader', '',
               f"- Calls: {rd['calls']}; not sent (paused or skipped before sending): {rd['not_sent']}; "
@@ -498,7 +644,8 @@ def report_markdown(report: dict) -> str:
     lines += ['', '## Kinds with the highest miss rate (as staff filed them)', '',
               '| kind | documents | missed or wrong | rate |', '| --- | --- | --- | --- |']
     for row in report['highest_miss_rate_kinds']:
-        lines.append(f"| {row['kind']} | {row['documents']} | {row['missed_or_wrong']} | {row['miss_rate']} |")
+        lines.append(f"| {row['kind']} | {row['documents']} | {row['missed_or_wrong']} | "
+                     f"{row['miss_rate'] if row['miss_rate'] is not None else '-'} |")
     return '\n'.join(lines) + '\n'
 
 
