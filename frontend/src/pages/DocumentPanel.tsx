@@ -7,6 +7,7 @@ import { Checkbox, SelectField, TextField } from '../components/Field';
 import { Icon } from '../components/Icon';
 import { InlineReason } from '../components/InlineReason';
 import { Notice } from '../components/Notice';
+import { ReportProblem } from '../components/ReportProblem';
 import { Status } from '../components/Status';
 import { useToast } from '../components/Toast';
 import { groupedCatalog, useApp } from '../lib/app';
@@ -53,7 +54,7 @@ export function DocumentPanel({ id, focus = 'auto', onClose, onChanged }: PanelP
   const assignable = detail && ['queued', 'needs_matching', 'restricted'].includes(detail.status);
 
   return (
-    <Dialog title={title} onClose={onClose} size="full" headerExtra={status && <Status tone={status.tone} label={status.label} />}>
+    <Dialog title={title} onClose={onClose} size="full" headerExtra={<>{status && <Status tone={status.tone} label={status.label} />}<ReportProblem documentId={id} /></>}>
       {loaded.error && <Notice kind="error">{loaded.error}</Notice>}
       {!detail && !loaded.error && <p className="muted">פותחים את המסמך…</p>}
       {detail && (

@@ -1,14 +1,16 @@
 import { useState, type ChangeEvent } from 'react';
 import { operations } from '../../api';
+import { importer, type ImportPreview, type RejectedRow } from '../../apiV03';
 import { Button } from '../../components/Button';
 import { SelectField } from '../../components/Field';
 import { Icon } from '../../components/Icon';
 import { Notice } from '../../components/Notice';
 import { useToast } from '../../components/Toast';
+import { importRejectText } from '../../lib/codes';
 import { shortName } from '../../lib/copy';
 import { CURRENT_TAX_YEAR, yearChoices } from '../../lib/format';
 import { useAction } from '../../lib/hooks';
-import type { ImportBatch, ImportRow } from '../../types';
+import type { ImportRow } from '../../types';
 
 function RowList({ title, rows, note }: { title: string; rows: ImportRow[]; note?: string }) {
   return (
@@ -27,17 +29,50 @@ function RowList({ title, rows, note }: { title: string; rows: ImportRow[]; note
   );
 }
 
+/** The rows that will not be imported, each with its reason in plain words. */
+function RejectedList({ rows }: { rows: RejectedRow[] }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? rows : rows.slice(0, 20);
+  return (
+    <section className="card card--attention">
+      <header className="card__header"><h3><Icon name="alert" />שורות שלא ייובאו</h3><span className="muted">{rows.length}</span></header>
+      <div className="card__body stack">
+        <p className="muted small">השורות האלה יידלגו. כל שאר השורות ייובאו כרגיל. אפשר לתקן אותן בקובץ ולהעלות אותו שוב.</p>
+        <ul className="import-rejected">
+          {shown.map(row => (
+            <li key={row.row}>
+              <b>שורה {row.row}</b>
+              <span>{importRejectText(row.reasonCode)}</span>
+            </li>
+          ))}
+        </ul>
+        {rows.length > 20 && (
+          <button type="button" className="link-btn small" onClick={() => setAll(v => !v)}>
+            {all ? 'להציג פחות' : `להציג את כל ${rows.length} השורות`}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export function ImportClients() {
   const [year, setYear] = useState(CURRENT_TAX_YEAR);
-  const [batch, setBatch] = useState<ImportBatch | null>(null);
+  const [batch, setBatch] = useState<ImportPreview | null>(null);
+  const [file, setFile] = useState<File | null>(null);
   const { busy, error, run } = useAction();
   const notify = useToast();
 
+  async function preview(chosen: File, sheet?: string | null) {
+    setBatch(await run(() => importer.preview(chosen, year, sheet)));
+  }
+
   async function choose(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
+    const chosen = event.target.files?.[0];
     event.target.value = '';
-    if (!file) return;
-    setBatch(await run(() => operations.importPreview(file, year)));
+    if (!chosen) return;
+    setFile(chosen);
+    await preview(chosen);
   }
 
   async function apply() {
@@ -67,15 +102,30 @@ export function ImportClients() {
         </label>
       </div>
       {error && <Notice kind="error">{error}</Notice>}
+      {batch && file && batch.sheets.length > 1 && (
+        <div className="card card--padded stack">
+          <SelectField
+            label="מאיזה גיליון בקובץ לקחת את הלקוחות?"
+            hint="בקובץ יש כמה גיליונות. בחרנו את זה שנראה מתאים; אפשר להחליף ולראות שוב מה ישתנה."
+            value={batch.sheet ?? ''}
+            disabled={busy || batch.status === 'applied'}
+            onChange={e => void preview(file, e.target.value)}
+          >
+            {!batch.sheet && <option value="">בחרו גיליון</option>}
+            {batch.sheets.map(name => <option key={name} value={name}>{name}</option>)}
+          </SelectField>
+        </div>
+      )}
       {batch && (
         <>
+          {batch.rejected.length > 0 && <RejectedList rows={batch.rejected} />}
           <RowList title="לקוחות חדשים" rows={batch.diff.added} />
           <RowList title="שם השתנה" rows={batch.diff.changed} />
           <RowList title="לא מופיעים בקובץ" rows={batch.diff.absent} note="הם יישארו במערכת כמו שהם." />
           <p className="muted">{batch.diff.unchanged} לקוחות בלי שינוי.</p>
           <div className="row">
             <Button large onClick={apply} busy={busy} disabled={batch.status === 'applied'} icon="check">
-              {batch.status === 'applied' ? 'הרשימה עודכנה' : 'אישור ועדכון הרשימה'}
+              {batch.status === 'applied' ? 'הרשימה עודכנה' : batch.rejected.length ? 'אישור ועדכון, בלי השורות שלא ייובאו' : 'אישור ועדכון הרשימה'}
             </Button>
           </div>
         </>

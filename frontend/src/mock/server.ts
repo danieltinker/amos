@@ -542,7 +542,36 @@ const routes: [string, RegExp, Handler][] = [
     return ok(shown);
   }],
 
-  ['POST', /^\/imports\/preview$/, () => ok({ id: 'import-1', status: 'preview', diff: { added: [{ identifier: '000000034', name: 'לקוח מיובא · דוגמה' }], changed: [{ identifier: '000000002', name: 'נועם כהן-לוי · דוגמה' }], absent: [{ identifier: '000000006', name: 'גלעד הדגמה · דוגמה' }], unchanged: 4, baseline: 'x' } })],
+  ['POST', /^\/imports\/preview$/, (_m, { form }) => {
+    const file = form?.get('file') as File | null;
+    const workbook = Boolean(file?.name.toLowerCase().endsWith('.xlsx'));
+    const sheets = workbook ? ['לקוחות 2024', 'לקוחות 2025', 'הערות'] : [];
+    const sheet = workbook ? String(form?.get('sheet') || 'לקוחות 2025') : null;
+    const rejected = sheet === 'הערות' ? [] : [
+      { row: 7, reason_code: 'bad_check_digit' }, { row: 12, reason_code: 'missing_name' },
+      { row: 15, reason_code: 'duplicate' }, { row: 21, reason_code: 'formula' }, { row: 30, reason_code: 'something_new' },
+    ];
+    return ok({ id: 'import-1', status: 'preview', diff: { added: [{ identifier: '000000034', name: 'לקוח מיובא · דוגמה' }], changed: [{ identifier: '000000002', name: 'נועם כהן-לוי · דוגמה' }], absent: [{ identifier: '000000006', name: 'גלעד הדגמה · דוגמה' }], unchanged: 4, baseline: 'x' }, rejected, sheets, sheet });
+  }],
+  // v0.3 (spec §6): analytics and staff notes, in the wire shapes the screens expect.
+  ['GET', /^\/analytics\/summary$/, (_m, { params }) => staffOnly() ?? ok(learningSummary(params))],
+  ['GET', /^\/analytics\/documents$/, (_m, { params }) => staffOnly() ?? ok(learningDocuments(params))],
+  ['GET', /^\/notes$/, () => staffOnly() ?? ok(loadNotes())],
+  ['POST', /^\/notes$/, (_m, { json }) => {
+    const list = loadNotes();
+    const note = { id: nextId('note'), document_id: json.document_id ?? null, text: String(json.text ?? '').slice(0, 2000), actor_id: me?.actor_id ?? 'test-employee-1', at: now(), status: 'open' };
+    saveNotes([note, ...list]);
+    save();
+    return ok(note);
+  }],
+  ['PATCH', /^\/notes\/([^/]+)$/, (m, { json }) => {
+    const list = loadNotes();
+    const note = list.find(item => item.id === m[1]);
+    if (!note) return fail(404, 'הדיווח לא נמצא', 'not_found');
+    note.status = json.status === 'closed' ? 'closed' : 'open';
+    saveNotes(list);
+    return ok(note);
+  }],
   ['POST', /^\/imports\/([^/]+)\/apply$/, m => ok({ id: m[1], status: 'applied', absent_clients_deleted: false })],
   ['GET', /^\/packets$/, () => ok(db.packets)],
   ['POST', /^\/cases\/([^/]+)\/packets$/, m => {
@@ -570,6 +599,79 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ['POST', /^\/test\/process-jobs$/, () => ok({ processed: 0 })],
 ];
+
+// ---------- v0.3: analytics and notes ----------
+
+interface MockNote { id: string; document_id: string | null; text: string; actor_id: string; at: number; status: string }
+const NOTES_KEY = 'tik-mock-notes-v3';
+
+function loadNotes(): MockNote[] {
+  const saved = sessionStorage.getItem(NOTES_KEY);
+  if (saved) return JSON.parse(saved) as MockNote[];
+  const docs = db.documents;
+  return [
+    { id: 'note-seed-1', document_id: docs[0]?.id ?? null, text: 'שויך ללקוח הלא נכון. זה של בת הזוג.', actor_id: 'test-employee-2', at: now() - 3600, status: 'open' },
+    { id: 'note-seed-2', document_id: null, text: 'הכפתור של ההעלאה לא הגיב בפעם הראשונה.', actor_id: 'test-employee-1', at: now() - 26 * 3600, status: 'open' },
+    { id: 'note-seed-3', document_id: docs[1]?.id ?? null, text: 'דווח על בעיה בלי פירוט.', actor_id: 'test-employee-2', at: now() - 4 * 86400, status: 'closed' },
+  ];
+}
+
+function saveNotes(list: MockNote[]) {
+  sessionStorage.setItem(NOTES_KEY, JSON.stringify(list));
+}
+
+/** `localStorage['tik-mock-learning'] = 'empty'` shows the empty state. */
+function learningSummary(params: URLSearchParams) {
+  if (localStorage.getItem('tik-mock-learning') === 'empty') {
+    return { documents: 0, auto_filed: 0, held: 0, failed: 0, by_decision: [], by_error: [], reader: { calls: 0, by_outcome: {}, tokens_in: 0, tokens_out: 0, avoided: 0 }, judge: { pass: 0, hold: 0, by_check: [] }, corrections: { total: 0, by_category: {}, by_kind: [] }, timings: { p50_ms: null, p95_ms: null } };
+  }
+  const scale = params.get('from') ? (now() - Number(params.get('from')) < 8 * 86400 ? 0.3 : 1) : 1.6;
+  const k = (value: number) => Math.round(value * scale);
+  return {
+    documents: k(184), auto_filed: k(121), held: k(57), failed: k(6),
+    by_decision: [
+      { code: 'auto_filed', count: k(121) }, { code: 'owner_unknown', count: k(19) }, { code: 'whatsapp_restricted', count: k(11) },
+      { code: 'year_unknown', count: k(8) }, { code: 'several_lines', count: k(7) }, { code: 'model_disagrees', count: k(5) },
+      { code: 'slot_taken', count: k(4) }, { code: 'brand_new_code', count: k(3) },
+    ],
+    by_error: [
+      { stage: 'ocr', type: 'TimeoutError', count: k(3) }, { stage: 'analysis', type: 'ValueError', count: k(2) }, { stage: 'mystery_stage', type: 'KeyError', count: k(1) },
+    ],
+    reader: { calls: k(41), by_outcome: { ok: k(35), timeout: k(3), invalid_reply: k(2), weird_outcome: k(1) }, tokens_in: k(612000), tokens_out: k(18400), avoided: k(143) },
+    judge: { pass: k(121), hold: k(22), by_check: [{ code: 'year_plausible', failed: k(9) }, { code: 'second_person_id', failed: k(6) }, { code: 'issuer_consistent', failed: k(4) }, { code: 'duplicate_hash', failed: k(3) }] },
+    corrections: {
+      total: k(31),
+      by_category: { none: k(12), wrong_owner: k(7), wrong_kind: k(5), wrong_line: k(4), missed: k(2), should_not_file: k(1) },
+      by_kind: [{ kind: '106', total: k(48), wrong: k(6) }, { kind: '867', total: k(22), wrong: k(4) }, { kind: 'provident', total: k(19), wrong: k(3) }, { kind: 'unknown_kind_code', total: k(5), wrong: k(1) }],
+    },
+    timings: { p50_ms: 2400, p95_ms: 14100 },
+  };
+}
+
+function learningDocuments(params: URLSearchParams) {
+  const filter = params.get('filter') ?? 'held';
+  const offset = Number(params.get('cursor') ?? 0);
+  const limit = Number(params.get('limit') ?? 25);
+  const decisions = ['owner_unknown', 'year_unknown', 'several_lines', 'model_disagrees', 'whatsapp_restricted', 'brand_new_code'];
+  const outcomes = ['ok', 'ok', 'timeout', 'invalid_reply'];
+  const categories = ['wrong_owner', 'wrong_kind', 'wrong_line', 'missed', 'should_not_file'];
+  const channels = ['email', 'whatsapp', 'portal', 'paper'];
+  const docs = db.documents;
+  const total = filter === 'failed' ? 0 : 30;
+  const rows = Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, i) => {
+    const index = offset + i;
+    return {
+      document_id: docs[index % docs.length].id,
+      received_at: now() - index * 5400,
+      channel: channels[index % channels.length],
+      decision_code: filter === 'corrected' && index % 3 === 0 ? 'auto_filed' : decisions[index % decisions.length],
+      judge_verdict: index % 4 === 0 ? 'pass' : 'hold',
+      reader_outcome: filter === 'reader_used' ? outcomes[index % outcomes.length] : null,
+      category: filter === 'corrected' ? categories[index % categories.length] : null,
+    };
+  });
+  return { items: rows, next_cursor: offset + limit < total ? String(offset + limit) : null };
+}
 
 function withDoc(id: string, work: (doc: MockDocument) => Reply): Reply {
   const denied = staffOnly();
