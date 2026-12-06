@@ -44,12 +44,14 @@ const DECISION: Table = {
   judge_second_person: 'במסמך של אדם אחד מופיעה ת״ז של לקוח נוסף',
   judge_duplicate: 'קובץ זהה כבר התקבל',
   judge_issuer: 'המנפיק במסמך שונה מהמנפיק בשורה ברשימה',
+  judge_owner_context: 'מספר הלקוח מופיע במסמך, אבל לא כמי שהמסמך הונפק לו',
   // Whose, which year.
   owner_unknown: 'לא מצאנו ת״ז של לקוח מהרשימה',
   several_candidates: 'המסמך מתאים ליותר מלקוח אחד',
   only_hints: 'אין ת״ז במסמך, רק רמזים של מי הוא',
   weak_hint: 'יש רק רמז אחד של מי המסמך',
   year_unknown: 'לא מצאנו את שנת המס',
+  several_years: 'במסמך מופיעות כמה שנות מס',
   identity_conflict: 'במסמך ת״ז של אדם אחר',
   // Which line.
   not_on_list: 'המסמך לא ברשימת החומרים של הלקוח',
@@ -167,6 +169,7 @@ const JUDGE_CHECK: Table = {
   second_person: 'במסמך ת״ז של לקוח נוסף',
   duplicate_hash: 'קובץ זהה כבר התקבל',
   issuer_line: 'המנפיק לא מתאים לשורה ברשימה',
+  owner_context: 'מספר הלקוח מופיע רק כמעסיק או כתיק ניכויים',
   reader_agrees: 'הקריאה הנוספת לא הסכימה עם הקריאה בשרת',
 };
 export const judgeCheckText = from(JUDGE_CHECK, 'בדיקה אחרת');
