@@ -527,3 +527,88 @@ def test_w12_attempt_counts_per_document(tmp_path):
     assert client.post(f'/api/documents/{doc_id}/reanalyze', json={'version': version}).status_code == 200
     process(client)
     assert [r.attempt for r in runs(app, doc_id)] == [1, 2]
+
+
+# ---------------------------------------------------------------- verification 6 re-check (W13, W15)
+
+W13 = ['w13-caregiver-employer-id.pdf', 'w13-caregiver-noid.pdf', 'w13-caregiver-passport.pdf']
+
+
+def test_w13_the_analyzer_reads_an_employers_id_label_as_employer():
+    from app.analysis import analyze
+    result = analyze((SAMPLES / 'w13-caregiver-employer-id.pdf').read_bytes(), 'application/pdf', 'x.pdf', None)
+    assert [(h.value, h.context) for h in result.identifiers] == [(W1_ID, 'employer')]
+
+
+@pytest.mark.parametrize('name', W13)
+def test_w13_a_household_employers_106_is_held_under_enforcement(tmp_path, name):
+    app, client, _ = w1_app(tmp_path, reader=False)
+    doc_id = upload_sample(client, name)
+    process(client)
+    doc = detail(client, doc_id)
+    assert doc['status'] == 'needs_matching' and doc['explanation_code'] == 'judge_owner_context'
+    run = last_run(app, doc_id)
+    assert {'code': 'owner_context', 'ok': False, 'detail_code': 'not_person_context'} in run.judge_checks
+    assert run.local['sufficient'] is False
+
+
+@pytest.mark.parametrize('name', W13)
+def test_w13_with_enforcement_off_nothing_changes_but_the_record(tmp_path, name):
+    app, client, _ = w1_app(tmp_path, enforce=False, reader=False)
+    doc_id = upload_sample(client, name)
+    process(client)
+    assert detail(client, doc_id)['status'] == 'review'
+    run = last_run(app, doc_id)
+    assert run.judge_verdict == 'hold' and check_failed(run, 'owner_context')
+
+
+def test_w13_the_owner_context_check_holds_no_clean_sample():
+    """The measurement, kept as a test: across fixtures/he and the valid-ID samples, the owner's
+    number never appears only in a non-person context (OCR'd scans lose labels: `unknown`)."""
+    from app.analysis import analyze
+    owners = {'000000001', '000000002', '000000003', '000000018', W1_ID}
+    files = [p for p in sorted(HE.iterdir()) if p.suffix.lower() in ('.pdf', '.jpg', '.png')]
+    files += [SAMPLES / 'w1-pension-says-not-106.pdf', SAMPLES / 'w1-106-employee-not-client-spouse-is.pdf',
+              SAMPLES / 'w15-106-two-years.pdf']
+    mimes = {'.pdf': 'application/pdf', '.jpg': 'image/jpeg', '.png': 'image/png'}
+    held = []
+    for path in files:
+        result = analyze(path.read_bytes(), mimes[path.suffix.lower()], path.name, None)
+        for owner in owners:
+            if judge.owner_context(result, owner).ok is False:
+                held.append(path.name)
+    assert held == []
+
+
+def test_w13_a_reply_that_reads_the_owner_as_another_role_is_a_disagreement(tmp_path):
+    answer = reply(kind='106', tax_year=2025, person_id_number=None,
+                   id_numbers=[{'number': VALID_ID, 'label': 'תיק ניכויים', 'category': 'deductions_file'}])
+    app, api = reader_app(tmp_path, 'verify', Api(ok(answer)))
+    client = staff_client(app)
+    add_valid_client(client)
+    doc_id = upload(client, '106-unknown-person-2025.pdf', 'paper')
+    process(client)
+    doc = detail(client, doc_id)
+    assert doc['status'] == 'needs_matching' and doc['explanation_code'] == 'model_disagrees'
+    assert any('תיק ניכויים' in r for r in doc['suggestion']['reasons'])
+    assert {'code': 'reader_agrees', 'ok': False, 'detail_code': 'owner_role'} in last_run(app, doc_id).judge_checks
+
+
+def test_w13_a_reply_that_reads_the_owner_as_the_person_agrees(tmp_path):
+    answer = reply(kind='106', tax_year=2025, person_id_number=VALID_ID,
+                   id_numbers=[{'number': VALID_ID, 'label': 'מספר זהות', 'category': 'person_id'}])
+    app, _ = reader_app(tmp_path, 'verify', Api(ok(answer)))
+    client = staff_client(app)
+    add_valid_client(client)
+    doc_id = upload(client, '106-unknown-person-2025.pdf', 'paper')
+    process(client)
+    assert detail(client, doc_id)['status'] == 'review'
+
+
+def test_w15_two_printed_tax_years_say_so(tmp_path):
+    app, client, _ = w1_app(tmp_path, enforce=False, reader=False)
+    doc_id = upload_sample(client, 'w15-106-two-years.pdf')
+    process(client)
+    doc = detail(client, doc_id)
+    assert doc['explanation_code'] == 'several_years' and doc['explanation'] == TEXT['several_years']
+    assert 'כמה שנות מס' in TEXT['several_years']
