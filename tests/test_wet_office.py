@@ -466,8 +466,9 @@ def test_analytics_summary_documents_and_csv(env):
     assert (s['documents'], s['auto_filed'], s['held'], s['failed']) == (3, 1, 1, 1)
     assert {'code': 'filed', 'count': 1} in s['by_decision']
     assert s['by_error'] == [{'stage': 'analyze', 'type': 'TimeoutError', 'count': 1}]
-    assert s['reader'] == {'calls': 1, 'by_outcome': [{'outcome': 'ok', 'count': 1}], 'tokens_in': 1200,
-                           'tokens_out': 80, 'avoided': 1}
+    reader = {k: v for k, v in s['reader'].items() if k not in ('fallback_by_kind', 'fallback_min_calls')}
+    assert reader == {'calls': 1, 'by_outcome': [{'outcome': 'ok', 'count': 1}], 'tokens_in': 1200,
+                      'tokens_out': 80, 'avoided': 1}
     assert s['judge'] == {'pass': 1, 'hold': 1, 'by_check': [{'code': 'owner_in_scope', 'failed': 1},
                                                              {'code': 'owner_check_digit', 'failed': 0}]}
     assert s['corrections']['total'] == 1

@@ -395,7 +395,8 @@ readable, page count, no second person on a single-owner form (known people, and
 labelled as a personal ID with a valid check digit), no duplicate. These checks come from the
 local result and the database only, so they may feed the gate. Every run row records
 `local.sufficient`, so the report can show, per kind, how often a `verify` call only confirmed the
-local reading; `fallback` should be chosen only on that evidence, because a misread document that
+local reading and how often it caught a difference (learning report, "When can `fallback` be
+switched on for a kind"; [MONITORING.md](MONITORING.md) §3a); `fallback` should be chosen only on that evidence, because a misread document that
 looks sufficient files with no second look.
 
 The judge's model check (`model_disagrees`) always holds. With `TIK_JUDGE_ENFORCE=yes` (the wet

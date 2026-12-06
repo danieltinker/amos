@@ -305,8 +305,8 @@ owner's decision, and the steps below are what must be true before the first rea
 
 - [ ] **A written approval from the office** (an e-mail or a signed note is enough), kept by you,
       that says: which documents and which clients may go into the test; that documents may be sent
-      to Anthropic's API under its data-handling terms when the local reader is not sure (the
-      "fallback" mode below); who on the office side may use the system; for how long; and that you
+      to Anthropic's API under its data-handling terms (in the `verify` mode below, **every**
+      document of the allowed channels that the server recognised, except ID cards, is sent); who on the office side may use the system; for how long; and that you
       will delete everything at the end (W6). Without it, do not put a real document in.
 - [ ] The office keeps its own copy of every document it puts in. This system is a test, not where
       the originals live.
@@ -322,19 +322,37 @@ and `tik exec app python -m app.manage check-reader` (it must end with PASS):
 
 ```
 TIK_EXTERNAL_EXTRACTOR=claude
-TIK_EXTERNAL_MODE=fallback
+TIK_EXTERNAL_MODE=verify
 TIK_EXTERNAL_ALLOW_UNCLASSIFIED=no
 TIK_JUDGE_ENFORCE=yes
 TIK_PROVIDER_PRIVACY_APPROVED=yes
 ANTHROPIC_API_KEY=<the key for this test>
 ```
 
-- `fallback`: every document is read on the server first; Claude is asked only when that reading
-  is not enough (no type, no year, no clear owner, or a poor scan). Documents the server reads well
-  never leave it. The other mode, `verify`, sends every document; do not use it for this test unless
-  the office approved exactly that.
+- `verify` (the default since the sixth verification): every document is read on the server first,
+  and every one the gate allows is then also read by Claude as a second opinion. Filing is still
+  decided by the server's own reading; Claude's answer can only stop a filing (the document then
+  waits for staff with "הקריאה הנוספת לא התאימה לקריאה בשרת"), never cause one.
+  **Why not `fallback`:** in `fallback` Claude is asked only when the server's reading looks
+  insufficient. The independent verifier built documents the server misreads *confidently* (a
+  pension report whose text names form 106; a non-client's 106 that prints a client's ID as the
+  spouse): they looked sufficient, so in `fallback` they would have filed with no second look. The
+  checks were tightened for those two patterns, but real documents will have patterns nobody has
+  seen yet. So the wet test starts in `verify`, and every run row records whether `fallback` would
+  have asked (`local.sufficient`). Switch to `fallback` only on that evidence (W5, "when can
+  fallback be switched on").
+- Updating a 0.2.0 server that had the reader on: 0.2.0 sent every allowed document; with
+  `TIK_EXTERNAL_MODE` unset, 0.3 does the same (`verify`). Setting `fallback` is a deliberate
+  choice, never a default.
 - `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=no`: a document the server could not recognise at all (it could be
   an ID card photo) is **not** sent; staff handle it by hand.
+- **WhatsApp is not part of this wet test.** WhatsApp is not connected (no Meta account, no
+  webhook), and with these settings (`TIK_EXTERNAL_CHANNELS=paper,email,portal`) a WhatsApp
+  document is never sent for a second reading: if one were added by hand as "בוואטסאפ", a 106, an
+  867 or an ID card would wait for staff (restricted kinds), but any other kind from an authorised
+  contact (for example a pension or reserve-duty certificate) would file on the server's reading
+  and the judge alone, with no second look. Do not add WhatsApp documents during the wet test; if
+  the office wants to, add those kinds to `TIK_WHATSAPP_RESTRICTED_KINDS` first.
 - ID cards are never sent, and WhatsApp restrictions are unchanged. Automatic filing is still
   decided by the server's own reading only; Claude's answer can only fill in what staff see or stop
   a filing.
@@ -387,10 +405,19 @@ shows "Tik backups need attention". Repeat the drill every week of the test.
 
 ### W5. During the test: the learning page, the report and the CSV
 
-- The admin page **בקרה ולמידה** shows, in plain words, how many documents came in, how many were
-  filed automatically, which ones waited and why, what failed, what staff corrected, and how often
-  Claude was asked (and how often the server's own reading was enough). Each line opens the document.
-  The page also downloads **the CSV** (codes and counts only, no document text).
+- The admin page **בקרה ולמידה** shows, in plain words:
+  - how many documents came in, filed themselves, waited for a person, failed (and how many have no
+    record yet: received before the update or still queued);
+  - why documents waited (the most frequent reason first), what failed and at which stage;
+  - what staff corrected, by form kind;
+  - the check before filing: how many documents it held, and which checks did not pass;
+  - Claude: how often it was asked, how its calls ended, the tokens, and **per form kind, when the
+    server's own reading was already enough: how many times Claude only confirmed it, how many
+    times it found a difference, how many of the confirmed ones staff corrected anyway, and the
+    tokens `fallback` would have saved**;
+  - documents to look at (failed, held, corrected, Claude asked), each opening the document panel;
+  - the CSV (codes and counts only, no document text) and the staff's "דיווח על בעיה" notes.
+  See [MONITORING.md](MONITORING.md) for what each number means.
 - **The learning report** (anonymised: counts, rates and codes; no names, ID numbers, issuers, file
   names or text) is made on the server and copied to your laptop:
 
@@ -402,7 +429,18 @@ shows "Tik backups need attention". Repeat the drill every week of the test.
   ```
 
   Read it before you pass it on. Only the report and the CSV leave the server for the developers;
-  never a document, a backup or a screenshot of a document.
+  never a document, a backup or a screenshot of a document. Per-kind counts below 3 are written as "<3" (one maternity certificate in a small office can point to one person); still read the report before you send it.
+
+- **When can `fallback` be switched on for a kind?** The report's section "When can `fallback` be
+  switched on for a kind" answers it from the run rows. For each form kind it counts the Claude
+  calls made while the server's reading was already sufficient (calls `fallback` would not make):
+  how many only confirmed the server's reading (the tokens a switch would save), how many caught a
+  difference (filings `fallback` would have let through), and how many confirmed documents staff
+  corrected anyway (both readings wrong). A kind is a **candidate** only with no caught difference,
+  no such correction, and at least 30 checked calls; with 30 clean calls the miss rate is below
+  10% (rule of three, about 95% confidence), with 100 below 3%. Today the mode is one setting for
+  the whole reader: switch to `fallback` only when every kind that matters is a candidate, and keep
+  watching the corrections afterwards. A per-kind setting is future work.
 
 ### W6. Ending the test and deleting the data (30 min)
 

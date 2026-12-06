@@ -2,7 +2,7 @@
 // A few numbers, short ranked lists with one sentence each about what they mean, documents to
 // open, a CSV, and the staff's own problem reports.
 import { useState, type ReactNode } from 'react';
-import { analytics, notes as notesApi, type CodeCount, type DrillFilter, type DrillRow, type Period, type StaffNote, type Summary } from '../apiV03';
+import { analytics, notes as notesApi, type CodeCount, type FallbackKind, type DrillFilter, type DrillRow, type Period, type StaffNote, type Summary } from '../apiV03';
 import { Button } from '../components/Button';
 import { EmptyState } from '../components/EmptyState';
 import { Icon, type IconName } from '../components/Icon';
@@ -258,7 +258,7 @@ function SummaryView({ data, loading }: { data: Summary; loading: boolean }) {
           items={outcomes}
           whole={data.reader.calls}
           empty={data.reader.calls ? 'אין פירוט לתשובות.' : 'Claude לא נשאל בתקופה הזו.'}
-          meaning="Claude נשאל רק כשהקריאה בשרת לא הספיקה. כל מסמך שהשרת הסתדר איתו לבד הוא שליחה החוצה ועלות שנחסכו."
+          meaning="בבדיקה הנוכחית (מצב verify) Claude בודק כל מסמך שמותר לשלוח, גם כשהקריאה בשרת הספיקה. הטבלה לפי סוג טופס מראה מתי כבר אפשר לוותר על הבדיקה הזו: הרבה פעמים ש־Claude רק אישר, ואף פעם לא מצא הבדל."
           lead={
             <div className="reader-split">
               <p className="rank-lead">
@@ -274,9 +274,37 @@ function SummaryView({ data, loading }: { data: Summary; loading: boolean }) {
               )}
             </div>
           }
-        />
+        >
+          <FallbackByKind rows={data.reader.fallbackByKind} minCalls={data.reader.fallbackMinCalls} />
+        </RankCard>
       </div>
       <DrillDown />
+    </div>
+  );
+}
+
+/** Per kind: when the server's reading was already enough, did Claude only confirm it, or catch something? */
+function FallbackByKind({ rows, minCalls }: { rows: FallbackKind[]; minCalls: number }) {
+  const { labels } = useApp();
+  if (rows.length === 0) return null;
+  return (
+    <div className="stack" aria-label="לפי סוג טופס: כשהשרת קרא לבד מספיק טוב">
+      <b className="small">כשהשרת כבר קרא את המסמך מספיק טוב, מה Claude עשה?</b>
+      <ul className="fallback-kinds">
+        {rows.map(row => (
+          <li key={row.kind} className="small">
+            <b>{kindLabel(labels, row.kind)}</b>
+            {': '}
+            {n(row.confirmed)} פעמים רק אישר · {n(row.caughtDifference)} פעמים מצא הבדל
+            {row.staffWrongAfterConfirm > 0 && <> · {n(row.staffWrongAfterConfirm)} תוקנו בכל זאת על ידי הצוות</>}
+            {' · '}
+            {n(row.confirmedTokens)} יחידות שהיו נחסכות
+            {row.candidate
+              ? <span className="muted"> — אפשר לשקול לוותר על הבדיקה לסוג הזה</span>
+              : <span className="muted"> — עוד לא{row.caughtDifference + row.staffWrongAfterConfirm === 0 && minCalls ? ` (צריך לפחות ${n(minCalls)} בדיקות)` : ''}</span>}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

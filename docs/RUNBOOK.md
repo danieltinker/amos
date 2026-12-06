@@ -143,7 +143,7 @@ All application settings are read in `app/config.py`; blank values count as unse
 | `TIK_CLAUDE_TIMEOUT_SECONDS` | `120` | One external reading may take at most this long (10–600) |
 | `TIK_CLAUDE_MAX_PAGES` | `20` | PDFs with more pages are not sent; they keep the local reading (1–100) |
 | `TIK_EXTERNAL_ALLOW_UNCLASSIFIED` | `no` | `yes` or `no` (anything else refuses to start). With `no`, a document the local analyzer could not classify never goes out (gate rule 5) |
-| `TIK_EXTERNAL_MODE` | `fallback` | `fallback`: the reader is asked only when the local reading is not sufficient (`judge.sufficient`); `verify`: every allowed document. Wet test: `fallback` |
+| `TIK_EXTERNAL_MODE` | `verify` | `verify`: every document the gate allows is read by the reader as a second opinion (it can only hold); `fallback`: only when the local reading is not sufficient (`judge.sufficient`). Wet test: `verify`; choose `fallback` only on the report's per-kind evidence ([MONITORING.md](MONITORING.md) §3a) |
 | `TIK_JUDGE_ENFORCE` | `no` | `yes`: a failed deterministic check holds an automatic filing (`judge_*` codes). The judge only holds, never files. Wet test: `yes` |
 | `TIK_WHATSAPP_RESTRICTED_KINDS` | `106,867,id` | WhatsApp kinds that are never filed automatically or sent out |
 | `TIK_IMAP_HOST`, `TIK_IMAP_USER`, `TIK_IMAP_PASSWORD` | empty | All three switch the email connector on |
@@ -199,7 +199,7 @@ Size limits: a request body may be at most `max(TIK_MAX_UPLOAD_MB, TIK_EMAIL_MAX
 | `python scripts/backup.py backup FILE` / `backup -` / `restore FILE` | PostgreSQL plus originals, with hashes; `--database-url`, `--data-dir` (default from the environment), `--pg-bin`, `--work-dir` (for `-`). `-` streams to stdout. Restore refuses a non-empty database or directory |
 | `python scripts/backup_test.py backup .data FILE` / `restore FILE DIR` | The local SQLite test layout only, with the app stopped |
 | `python3 scripts/make_env.py` | Writes a fresh `.env.staging` (mode 600, never overwrites): random secrets, asks for the domain, URL and certificate e-mail, applies the `#trial` lines of `.env.staging.example`, asks for the privacy approval and the API key without showing it |
-| `sudo bash deploy/bootstrap.sh [--ref BRANCH] [--skip-firewall] [--no-update]` | Server setup: Docker (only when missing), ufw, checkout, `make_env.py` when no env file exists, build, `up --wait`, readiness; safe to run again (backs up first). See [GO_LIVE.md](GO_LIVE.md) |
+| `sudo bash deploy/bootstrap.sh --ref main --commit SHA [--skip-firewall] [--no-update]` | Server setup: Docker (only when missing), ufw, checkout (detached at the pinned `--commit`, which must be on `--ref`), `make_env.py` when no env file exists, build, `up --wait`, readiness; safe to run again (backs up first). See [GO_LIVE.md](GO_LIVE.md) |
 | `python3 scripts/smoke_staging.py --base-url URL --username NAME` | Outside-in check of a running staging server: readiness, config, 404 for test and docs routes, sign-in; ends with `SMOKE TEST PASSED` |
 | `python3 scripts/start_test.py --port N`, `python3 scripts/dev.py --port N` | Test environment launcher; development server |
 

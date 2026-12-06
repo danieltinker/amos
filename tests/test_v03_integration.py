@@ -225,3 +225,100 @@ def test_every_backend_code_has_hebrew_on_the_screen_and_nothing_else():
     assert {'RetriesExhausted', 'TimeoutError', 'MemoryError'} <= ts_table('ERROR_TYPE')
     # The screen's "filed by itself" set is exactly the backend's filed code.
     assert re.search(r"FILED_CODES = new Set\(\['filed'\]\)", CODES_TS.read_text(encoding='utf-8'))
+
+
+# ---------------------------------------------------------------- when can fallback be switched on
+
+def upload_copy(client, name, marker):
+    """A fixture with a comment appended after %%EOF: same reading, a different hash."""
+    data = (ROOT / 'fixtures' / 'he' / name).read_bytes() + f'\n%synthetic copy {marker}\n'.encode()
+    r = client.post('/api/intake/uploads', data={'upload_id': f'copy-{marker}-0000000000', 'channel': 'paper'},
+                    files={'file': (f'copy-{marker}.pdf', data, 'application/pdf')})
+    assert r.status_code == 200, r.text
+    return r.json()['receipt_id']
+
+
+def test_fallback_evidence_per_kind_in_verify_mode(tmp_path, monkeypatch):
+    """In `verify` (the wet-test mode) every call made while the local reading was sufficient is
+    either a confirmation (tokens fallback would save) or a caught difference (a filing fallback
+    would have let through). Staff undoing a confirmed filing counts against the kind too."""
+    app = make_app(tmp_path, **(GATE | {'external_mode': 'verify', 'judge_enforce': 'yes'}))
+    agree = ok(reply(kind='106', tax_year=2025, person_id_number=VALID_ID))
+    differ = ok(reply(kind='106', tax_year=2024, person_id_number=VALID_ID))
+    api = Api(agree, differ, agree)
+    app.state.runtime.external = adapter(api)
+    client = staff_client(app)
+    add_valid_client(client)
+    first = upload_copy(client, '106-unknown-person-2025.pdf', 'a')
+    process(client)
+    caught = upload_copy(client, '106-unknown-person-2025.pdf', 'b')
+    process(client)
+    needed = upload(client, '106-maya-2025.pdf', 'paper')      # seeded ID: not sufficient
+    process(client)
+    assert len(api.requests) == 3
+    by_doc = {r.document_id: r for r in all_runs(app)}
+    assert by_doc[first].local['sufficient'] is True and by_doc[first].filed is True
+    assert by_doc[caught].local['sufficient'] is True and by_doc[caught].decision_code == 'model_disagrees'
+    assert by_doc[needed].local['sufficient'] is False
+
+    s = client.get('/api/analytics/summary').json()
+    [row106] = [r for r in s['reader']['fallback_by_kind'] if r['kind'] == '106']
+    assert (row106['sufficient_calls'], row106['confirmed'], row106['caught_difference'], row106['needed_calls']) == (2, 1, 1, 1)
+    assert row106['confirmed_tokens'] == by_doc[first].tokens_in + by_doc[first].tokens_out > 0
+    assert row106['fallback_candidate'] is False and row106['miss_rate_upper_bound'] is None
+
+    # Without the caught difference, and with the evidence bar lowered, the kind is a candidate...
+    monkeypatch.setattr(analytics, 'FALLBACK_MIN_CALLS', 1)
+    runs = [r for r in all_runs(app) if r.document_id != caught]
+    [only] = [r for r in analytics.fallback_evidence(runs, {}) if r['kind'] == '106']
+    assert only['fallback_candidate'] is True and only['miss_rate_upper_bound'] == 3.0
+    # ...until staff undo the filing the reader had confirmed.
+    d = detail(client, first)
+    assert client.post(f'/api/documents/{first}/unassign', json={'version': d['version']}).status_code == 200
+    exact = analytics.learning_report_exact(app.state.factory())
+    [rep] = [r for r in exact['fallback_readiness']['by_kind'] if r['kind'] == '106']
+    assert rep['staff_wrong_after_confirm'] == 1 and rep['fallback_candidate'] is False
+    report = analytics.learning_report(app.state.factory())
+    [rep] = [r for r in report['fallback_readiness']['by_kind'] if r['kind'] == '106']
+    assert rep['staff_wrong_after_confirm'] == '<3' and rep['confirmed'] == '<3' and rep['caught_difference'] == '<3'
+    md = analytics.report_markdown(report)
+    assert 'When can `fallback` be switched on for a kind' in md
+    for secret in (VALID_ID, '000000001', 'copy-a', 'copy-b', first, caught, 'לקוח בדיקה תקין', 'מאיה'):
+        assert secret not in md and secret not in json.dumps(report, ensure_ascii=False), secret
+
+
+def test_report_writes_small_per_kind_counts_as_less_than_three(wet, tmp_path):
+    """W9: one document of a kind in a small office can point to one person once the report leaves
+    the server, so every per-kind count of 1 or 2 is "<3", and the rates of those rows are left out."""
+    app, client, api, ids = wet
+    exact = analytics.learning_report_exact(app.state.factory())
+    assert any(row['documents'] in (1, 2) for row in exact['per_kind'])
+    out = tmp_path / 'r' / 'report'
+    assert manage.main(['learning-report', '--out', str(out)], settings=app.state.settings) == 0
+    report = json.loads((tmp_path / 'r' / 'report.json').read_text(encoding='utf-8'))
+    md = (tmp_path / 'r' / 'report.md').read_text(encoding='utf-8')
+
+    def small_ints(value):
+        if isinstance(value, bool):
+            return []
+        if isinstance(value, int):
+            return [value] if 0 < value < 3 else []
+        if isinstance(value, dict):
+            return [v for x in value.values() for v in small_ints(x)]
+        if isinstance(value, list):
+            return [v for x in value for v in small_ints(x)]
+        return []
+    per_kind_parts = (report['per_kind'], report['kind_confusion'], report['local_misses'],
+                      report['highest_miss_rate_kinds'],
+                      [{k: v for k, v in row.items() if k != 'reader_tokens'} for row in report['rules_to_write']],
+                      report['reader']['by_kind'], report['reader_only_confirmed']['by_kind'],
+                      [{k: v for k, v in row.items() if k not in ('confirmed_tokens', 'sufficient_tokens')}
+                       for row in report['fallback_readiness']['by_kind']])
+    for part in per_kind_parts:
+        assert small_ints(part) == [], part
+    for row in report['per_kind']:
+        if row['documents'] == '<3':
+            assert row['auto_rate'] is None and row['wrong_rate'] is None
+    assert '<3' in md
+    # Totals stay exact.
+    assert report['totals']['documents'] == 4
