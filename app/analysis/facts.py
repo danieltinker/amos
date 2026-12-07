@@ -71,12 +71,17 @@ def find_year(page_texts: list[str], filename: str = '') -> YearResult:
 # ---------------------------------------------------------------- identifiers
 
 _LABELS = [
+    # "מספר ישות / זהות" (and "מס' ישות/זהות", "מס. זהות/ישות", "מספר ישות"): payroll systems print it
+    # for the employee's ID, but an entity number can also be a company's. Listed first: it ends
+    # where a bare "זהות" label ends, and the first listed wins a tie. `find_identifiers` then
+    # decides between person, employer and unknown (`_entity_context`).
+    ('entity', r'(?:מספר|מס\s?[\'".]?)\s*(?:ישות\s*(?:/\s*זהות)?|זהות\s*/\s*ישות)(?![' + _HEB + r'])'),
     ('person_id', r'(?<![' + _HEB + r'])[ה]?ת\s?[."\']?\s?ז(?![' + _HEB + r'])|תעודת\s*זהות|מספר\s*זהות|'
                   r'מס[\'"]?\s*זהות|(?<![' + _HEB + r'])זהות|owner\s*test\s*identifier|identity|'
                   r'(?<![a-z])id(?:\s*(?:no|number))?(?![a-z])'),
     # An ID number labelled as the employer's ("ת.ז מעסיק", "מספר זהות של המעסיק"): ends after the
     # person label, so it wins over it (verification 6, W13: a household employer's 106).
-    ('employer', r'(?:ת\s?[."\']?\s?ז|זהות|מספר)\s*(?:של\s*)?ה?מעסיק(?![' + _HEB + r'])'),
+    ('employer', r'(?:ת\s?[."\']?\s?ז|זהות|ישות|מספר)\s*(?:/\s*(?:זהות|ישות)\s*)?(?:של\s*)?ה?מעסיק(?![' + _HEB + r'])'),
     ('deductions_file', r'תיק\s*(?:ה)?ניכויים'),
     ('company', r'(?<![' + _HEB + r'])ח\s?[."\']?\s?פ(?![' + _HEB + r'])|עוסק\s*מורשה|'
                 r'(?<![' + _HEB + r'])ע\s?[."\']\s?מ(?![' + _HEB + r'])|מספר\s*עוסק|'
@@ -141,6 +146,19 @@ def _snippet(text: str, start: int, end: int) -> str:
     return re.sub(r'\s+', ' ', piece).strip()[:80]
 
 
+_EMPLOYER_NEIGHBOURS = re.compile(r'מעסיק|ניכויים|ח\s?[."\']?\s?פ(?![' + _HEB + r'])|עוסק|חברה|company|employer')
+
+
+def _entity_context(text: str, start: int, value: str) -> str:
+    """An "entity number" label: the person's ID when the number passes the ID check digit and no
+    employer, deductions-file or company label stands earlier on the same line (a payroll 106
+    prints "שם המעסיק: …  מספר ישות: …" for the employer); otherwise `employer` or `unknown`."""
+    line_start = text.rfind('\n', 0, start) + 1
+    if _EMPLOYER_NEIGHBOURS.search(text[line_start:start]):
+        return 'employer'
+    return 'person_id' if id_check_digit_valid(value) else 'unknown'
+
+
 def find_identifiers(page_texts: list[str]) -> list[IdentifierHit]:
     hits: dict[tuple[str, int], IdentifierHit] = {}
     order: dict[tuple[str, int], int] = {}
@@ -153,6 +171,8 @@ def find_identifiers(page_texts: list[str]) -> list[IdentifierHit]:
             candidates.append((match.start(), match.end(), '0' + match.group(1), True))
         for start, end, value, padded in candidates:
             context = _nearest_label(text, start, end)
+            if context == 'entity':
+                context = _entity_context(text, start, value)
             if padded and context != 'person_id':
                 continue
             if context == 'phone' and value.startswith('0') and not padded:

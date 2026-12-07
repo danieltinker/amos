@@ -11,7 +11,7 @@ import { ReportProblem } from '../components/ReportProblem';
 import { Status } from '../components/Status';
 import { useToast } from '../components/Toast';
 import { groupedCatalog, useApp } from '../lib/app';
-import { actorName, CHANNEL_LABEL, channelOf, DOCUMENT_STATUS, shortName } from '../lib/copy';
+import { actorName, CHANNEL_LABEL, channelOf, DOCUMENT_STATUS, NO_ID_FOUND, shortName } from '../lib/copy';
 import { assignLabel, dismissedSentence, hintSentence, senderOf, whatOf } from '../lib/describe';
 import { CURRENT_TAX_YEAR, formatFull, formatWhen, yearChoices } from '../lib/format';
 import { historySentence } from '../lib/history';
@@ -63,8 +63,8 @@ export function DocumentPanel({ id, focus = 'auto', onClose, onChanged }: PanelP
           <section className="doc-panel__facts" aria-label="מה זיהינו">
             <ArrivalLine detail={detail} />
             {detail.identity_warning && <IdentityWarningBox warning={detail.identity_warning} />}
-            {!detail.identity_warning && detail.identity_note === 'no_id_found' && detail.explanation_code !== 'only_hints' && !(detail.suggestion?.hints?.length && !detail.suggestion?.candidates?.length && detail.status === 'needs_matching') && (
-              <p className="quiet-note"><Icon name="info" size={16} />לא נמצאה ת״ז במסמך — כדאי לבדוק בעין.</p>
+            {!detail.identity_warning && detail.identity_note === 'no_id_found' && (
+              <Notice kind="error">{NO_ID_FOUND}</Notice>
             )}
             {(assignable || moving) && (
               <AssignForm detail={detail} autoFocusClient={focus === 'client' || moving} moving={moving} onDone={changed} onCancelMove={() => setMoving(false)} />

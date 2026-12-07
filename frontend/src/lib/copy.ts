@@ -102,3 +102,8 @@ export function actorName(actor: string, names: Record<string, string> = {}): st
 export function shortName(name: string): string {
   return name.replace(/\s*·\s*דוגמה$/, '');
 }
+
+/** No person's ID number was found in the document (`identity_note: 'no_id_found'`): a red flag,
+ *  shown on the document panel and on its row in every list, filed or not. */
+export const NO_ID_FOUND = 'לא נמצאה ת״ז במסמך. בדקו בעין של מי המסמך לפני ששומרים או מאשרים אותו.';
+export const NO_ID_FOUND_SHORT = 'לא נמצאה ת״ז במסמך';

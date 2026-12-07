@@ -141,7 +141,11 @@ ambiguous: staff decide.
   longer numbers are not tokens. The context comes from the nearest label before the token on the
   same line (or ending the previous line when the value starts its line, or just after it):
   `person_id` (`ת.ז`, `תעודת זהות`, `מספר זהות`, `Owner test identifier`, `ID`), `employer`
-  (`ת.ז מעסיק`, `מספר זהות של המעסיק`; it wins over the person label it contains), `deductions_file`
+  (`ת.ז מעסיק`, `מספר זהות של המעסיק`, `מספר ישות מעסיק`; it wins over the person label it contains),
+  an entity label (`מספר ישות / זהות`, `מספר ישות`, `מס' ישות/זהות`, `מס. זהות/ישות`; also before an
+  8-digit number), which becomes `employer` when an employer, deductions-file or company label stands
+  earlier on the same line, else `person_id` when the number passes the ID check digit, else
+  `unknown`, `deductions_file`
   (`תיק ניכויים`), `company` (`ח.פ`, `עוסק מורשה`, `ע.מ`, `ע"ר`, `מספר עוסק`), else `unknown`. A
   number starting with 0 right after a phone label (`טלפון`, `טל'`, `נייד`, `פקס`) is dropped as a
   phone number. The Israeli check digit is computed into `checksum_valid`; a token is **never**

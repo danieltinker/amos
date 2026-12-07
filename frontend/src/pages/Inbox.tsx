@@ -9,7 +9,7 @@ import { Notice } from '../components/Notice';
 import { Tabs, tabPanelProps } from '../components/Tabs';
 import { useToast } from '../components/Toast';
 import { useApp } from '../lib/app';
-import { actorName, CHANNEL_LABEL, channelOf, DOCUMENT_STATUS, shortName } from '../lib/copy';
+import { actorName, CHANNEL_LABEL, channelOf, DOCUMENT_STATUS, NO_ID_FOUND_SHORT, shortName } from '../lib/copy';
 import { describeItem, senderOf } from '../lib/describe';
 import { formatFull, formatWhen } from '../lib/format';
 import { messageOf, useDebounced, useLoad, usePolling } from '../lib/hooks';
@@ -218,6 +218,9 @@ function InboxRow({ item, names, busy, onOpen, onAssign, onRestore }: {
       <div className="inbox-row__say">
         <Status tone={status.tone} label={status.label} />
         {description.warning && <p className="identity-warning"><Icon name="alert" size={18} />{description.warning}</p>}
+        {!description.warning && item.identity_note === 'no_id_found' && (
+          <p className="identity-warning"><Icon name="alert" size={18} />{NO_ID_FOUND_SHORT}</p>
+        )}
         <p>{description.sentence}</p>
       </div>
       <div className="inbox-row__actions">
