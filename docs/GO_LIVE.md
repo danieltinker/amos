@@ -24,9 +24,9 @@ Total time: about 45 minutes before the client arrives, then the session itself.
       on the server himself (step 3 or 5); nobody else needs to see it.
 - [ ] **An e-mail address** for certificate notices.
 - [ ] On your laptop: the samples from `fixtures/he/` (download the repository from GitHub as a ZIP,
-      branch `deploy-readiness`, or `git clone`).
-- [ ] The CI run for the commit you are about to deploy (the latest commit of branch
-      `deploy-readiness`, under the repository's "Actions" tab) is green in all five jobs, including
+      branch `main`, or `git clone`).
+- [ ] **The exact commit to deploy** (a hash such as `0cfd251`, from the latest commit of `main`
+      on GitHub), written down. The CI run for that commit (under the repository's "Actions" tab) is green in all five jobs, including
       **"Staging stack end to end"**. The workflow runs on every push. If it is red, or there is no
       run for that commit yet, stop: the image may not build. (For reference: the first green run
       with the container stack was 46328935088; run 46334697593 is green on `e8695bd` and run
@@ -44,13 +44,13 @@ Total time: about 45 minutes before the client arrives, then the session itself.
 
    ```bash
    sudo apt-get update && sudo apt-get install -y git
-   sudo git clone --branch deploy-readiness https://github.com/danieltinker/amos.git /srv/tik
+   sudo git clone --branch main https://github.com/danieltinker/amos.git /srv/tik
    ```
 
 3. **Run the bootstrap** (10–20 min, most of it the first image build)
 
    ```bash
-   sudo bash /srv/tik/deploy/bootstrap.sh --ref deploy-readiness
+   sudo bash /srv/tik/deploy/bootstrap.sh --ref main --commit COMMIT-HASH-YOU-WROTE-DOWN
    ```
 
    It installs Docker from Docker's repository (only if it is missing), opens only SSH, 80 and 443
@@ -143,6 +143,20 @@ Total time: about 45 minutes before the client arrives, then the session itself.
     ```bash
     tik exec app python -m app.manage seed-demo
     ```
+
+    **For this walkthrough, switch the judge's enforcement off.** The demo clients' ID numbers are
+    invented and fail the Israeli check digit on purpose, and `make_env.py` writes the wet-test
+    setting `TIK_JUDGE_ENFORCE=yes`. With it, every demo sample waits in "מחכים לך" with
+    **"מספר הזהות במסמך לא עובר את ספרת הביקורת"** instead of filing itself (correct behaviour, but
+    not what the walkthrough below shows). So, for the first trial with test documents only:
+
+    ```bash
+    sudo sed -i 's/^TIK_JUDGE_ENFORCE=yes$/TIK_JUDGE_ENFORCE=no/' /srv/tik/.env.staging
+    tik up -d
+    ```
+
+    Set it back to `yes` before any real document (wet test, W2). CI checks both: with `no` a demo
+    sample files itself, with `yes` it is held with exactly that reason.
 
 12. **Rehearsal, before the client arrives** (2 min). Sign in as a staff user, open
     **הוספת מסמכים**, choose **נמסרו במשרד** and drop `fixtures/he/arnona-noam-2025.pdf` (it is not
@@ -292,6 +306,219 @@ What still stands in the way of real documents ([NEXT_STEPS.md](NEXT_STEPS.md) �
   to `no`, and the rest of the checklist in [DEPLOYMENT.md](DEPLOYMENT.md) §13.
 
 Until all of that is done and written down, staging holds test documents only.
+
+## Wet test with real documents
+
+This part is for the owner at the keyboard, for the first test with **real documents and the
+Claude reader on**, on a server he runs himself. Everything above (the first trial with test
+documents) still applies and comes first. The previous section lists the gates the independent
+verifier set before real documents; running this wet test before all of them are closed is the
+owner's decision, and the steps below are what must be true before the first real document.
+
+### W1. Before the first real document
+
+- [ ] **A written approval from the office** (an e-mail or a signed note is enough), kept by you,
+      that says: which documents and which clients may go into the test; that documents may be sent
+      to Anthropic's API under its data-handling terms (in the `verify` mode below, **every**
+      document of the allowed channels that the server recognised, except ID cards, is sent); who on the office side may use the system; for how long; and that you
+      will delete everything at the end (W6). Without it, do not put a real document in.
+- [ ] The office keeps its own copy of every document it puts in. This system is a test, not where
+      the originals live.
+- [ ] **Access is restricted** to the office: the address list or the shared trial password of
+      [DEPLOYMENT.md](DEPLOYMENT.md) §3.7. Recommended for the whole wet test.
+- [ ] **Off-server backups are working**, including one restore drill from the copy (W4).
+- [ ] The API key is the one created for this test only (it can be revoked at the end).
+
+### W2. Reader settings for the wet test (2 min)
+
+In `/srv/tik/.env.staging` (`sudo nano /srv/tik/.env.staging`), check these lines, then `tik up -d`
+and `tik exec app python -m app.manage check-reader` (it must end with PASS):
+
+```
+TIK_EXTERNAL_EXTRACTOR=claude
+TIK_EXTERNAL_MODE=verify
+TIK_EXTERNAL_ALLOW_UNCLASSIFIED=no
+TIK_JUDGE_ENFORCE=yes
+TIK_PROVIDER_PRIVACY_APPROVED=yes
+ANTHROPIC_API_KEY=<the key for this test>
+```
+
+- `verify` (the default since the sixth verification): every document is read on the server first,
+  and every one the gate allows is then also read by Claude as a second opinion. Filing is still
+  decided by the server's own reading; Claude's answer can only stop a filing (the document then
+  waits for staff with "הקריאה הנוספת לא התאימה לקריאה בשרת"), never cause one.
+  **Why not `fallback`:** in `fallback` Claude is asked only when the server's reading looks
+  insufficient. The independent verifier built documents the server misreads *confidently* (a
+  pension report whose text names form 106; a non-client's 106 that prints a client's ID as the
+  spouse): they looked sufficient, so in `fallback` they would have filed with no second look. The
+  checks were tightened for those two patterns, but real documents will have patterns nobody has
+  seen yet. So the wet test starts in `verify`, and every run row records whether `fallback` would
+  have asked (`local.sufficient`). Switch to `fallback` only on that evidence (W5, "when can
+  fallback be switched on").
+- **When Claude is not available** (a timeout, the service overloaded or down, a rejected or
+  exhausted key, the reader paused, an answer that could not be used): with `verify` and
+  enforcement on, a document that would have filed itself **does not**. It waits in **מחכים לך**
+  with the sentence "הקריאה הנוספת לא הייתה זמינה הפעם, ולכן המסמך לא שויך מעצמו; כדאי לבדוק את
+  ההצעה ולשייך." The server's own suggestion is still there, one click away; staff check the
+  document against the original and file it. Nothing is lost and nothing files without the
+  second reading. If many documents wait with this sentence, check `check-reader` and the
+  key's balance in the Anthropic console.
+- Updating a 0.2.0 server that had the reader on: 0.2.0 sent every allowed document; with
+  `TIK_EXTERNAL_MODE` unset, 0.3 does the same (`verify`). Setting `fallback` is a deliberate
+  choice, never a default.
+- `TIK_EXTERNAL_ALLOW_UNCLASSIFIED=no`: a document the server could not recognise at all (it could be
+  an ID card photo) is **not** sent; staff handle it by hand.
+- **WhatsApp is not part of this wet test.** WhatsApp is not connected (no Meta account, no
+  webhook), and with these settings (`TIK_EXTERNAL_CHANNELS=paper,email,portal`) a WhatsApp
+  document is never sent for a second reading: if one were added by hand as "בוואטסאפ", a 106, an
+  867 or an ID card would wait for staff (restricted kinds), but any other kind from an authorised
+  contact (for example a pension or reserve-duty certificate) would file on the server's reading
+  and the judge alone, with no second look. Do not add WhatsApp documents during the wet test; if
+  the office wants to, add those kinds to `TIK_WHATSAPP_RESTRICTED_KINDS` first.
+- ID cards are never sent, and WhatsApp restrictions are unchanged. Automatic filing is still
+  decided by the server's own reading only; Claude's answer can only fill in what staff see or stop
+  a filing.
+- `TIK_JUDGE_ENFORCE=yes`: when one of the server's own checks fails (an ID number that fails the
+  check digit, an implausible year, a second client's ID on a one-person form, the same file twice,
+  another issuer than the line's), a document that would have filed itself waits for staff instead.
+  The judge can only hold; it never files.
+- These are exactly the `#trial` lines `scripts/make_env.py` writes.
+- Leave `TIK_EXTERNAL_CHANNELS` as `make_env.py` set it unless the office decided otherwise.
+
+### W3a. Start from the office's client list, not the demo clients (15 min)
+
+The `fixtures/he/` samples and the demo clients (`seed-demo`) belong to the first-trial path with
+enforcement off. On the wet-test server, with `TIK_JUDGE_ENFORCE=yes`, every demo sample waits with
+"מספר הזהות במסמך לא עובר את ספרת הביקורת", because the demo ID numbers are invented. So:
+
+1. Do **not** run `seed-demo` on the wet-test server (if you did for a rehearsal, start the wet test
+   on a fresh server or ask for help removing the demo clients; they are marked "דוגמה").
+2. Import the office's real client list: הגדרות וכלים → **ייבוא רשימת לקוחות**. The import shows a
+   preview first and never deletes a client that is missing from the file. A row whose ID number
+   fails the check digit is flagged ("כנראה יש בו טעות הקלדה"): fix it in the office's list and
+   import again.
+3. Open the tax year's case for each client taking part (לקוחות → the client → שנה חדשה), then add
+   the first real documents.
+
+### W3. Staff users and the link (10 min)
+
+1. Sign in as the administrator, open הגדרות וכלים → משתמשי המשרד, and create **one account per
+   person** (no shared accounts). Each person must change the first password at the first sign-in.
+2. Send each person **the link** (`https://tik.example.co.il`) and **their user name** in one
+   message, and the first password **in a different channel** (for example by phone or in person).
+   If you use the trial password (§3.7), give that the same way.
+3. Recommended for real documents: once everyone has an authenticator app, set `TIK_REQUIRE_MFA=1`
+   in `.env.staging` and `tik up -d`.
+4. Tell them how to report a problem: the "דיווח על בעיה" button on every document and in the header.
+
+### W4. Off-server backups and the restore drill from the copy (20 min, once)
+
+Every night the server backs up the database and every document, and copies the file to a second
+place you control. Settings live in `/etc/tik/backup.env` (on the server only; the application
+never sees them). The simplest destination is another machine you own with SSH:
+
+```bash
+sudo ssh-keygen -t ed25519 -N "" -f /etc/tik/backup_ssh_key        # a key for backups only
+sudo cat /etc/tik/backup_ssh_key.pub     # add this line to ~/.ssh/authorized_keys of USER on HOST
+ssh-keyscan HOST | sudo tee /etc/tik/backup_known_hosts            # then compare the fingerprint
+sudo nano /etc/tik/backup.env            # TIK_BACKUP_COPY_TO=ssh:USER@HOST:/srv/tik-copies
+```
+
+(A cloud bucket through rclone, or a separately mounted disk, work too: see the comments in
+`/etc/tik/backup.env` and [DEPLOYMENT.md](DEPLOYMENT.md) §9.4.) Then:
+
+```bash
+sudo /srv/tik/deploy/backup-staging.sh --check-destination   # "destination OK"
+sudo /srv/tik/deploy/backup-staging.sh /srv/tik-backups      # "off-server copy verified"
+sudo /srv/tik/deploy/restore-drill.sh                        # "RESTORE DRILL PASSED"
+sudo systemctl enable --now tik-backup.timer                 # every night from now on
+sudo /srv/tik/deploy/backup-status.sh                        # "OK"
+```
+
+The drill fetches the newest backup **from the copy**, restores it into a scratch database next to
+the live one, checks every hash, and cleans up; the live system is not touched. If a nightly copy
+fails, the job fails, `backup-status.sh` says **NEEDS ATTENTION**, and every SSH login to the server
+shows "Tik backups need attention". Repeat the drill every week of the test.
+
+### W4a. What the office is told to watch (say it at the start, and once a week)
+
+1. **Automatically filed forms whose employee or person is not the client.** Open every document
+   in **לבדיקה ואישור** before approving it, and check that the person the form was issued *to*
+   (the employee on a 106, the account holder on an 867, the insured person) is the client whose
+   case it is in. The known gap: a form the client issued *as an employer* (for example a 106 for
+   a caregiver), where the client's number appears without a readable label (in a table, alone
+   on a later page, as a bare number), passes the server's own checks; only Claude's second
+   reading stops it. When that reading is missing, the document now waits
+   (`reader_unavailable`); when Claude does not report the number, it can still file. If you find
+   one, move it out and press **דיווח על בעיה**.
+2. **Stay in `verify`.** Do not switch `TIK_EXTERNAL_MODE` to `fallback` during the wet test,
+   even to save tokens. The report (W5) shows per form kind when that could become safe; the
+   decision is taken with the developers after the test, together with a code change that makes
+   an unlabelled owner number count as "not sufficient".
+
+### W5. During the test: the learning page, the report and the CSV
+
+- The admin page **בקרה ולמידה** shows, in plain words:
+  - how many documents came in, filed themselves, waited for a person, failed (and how many have no
+    record yet: received before the update or still queued);
+  - why documents waited (the most frequent reason first), what failed and at which stage;
+  - what staff corrected, by form kind;
+  - the check before filing: how many documents it held, and which checks did not pass;
+  - the documents held because Claude was not available (`reader_unavailable`, under "why
+    documents waited");
+  - Claude: how often it was asked, how its calls ended, the tokens, and **per form kind, when the
+    server's own reading was already enough: how many times Claude only confirmed it, how many
+    times it found a difference, how many of the confirmed ones staff corrected anyway, and the
+    tokens `fallback` would have saved**;
+  - documents to look at (failed, held, corrected, Claude asked), each opening the document panel;
+  - the CSV (codes and counts only, no document text) and the staff's "דיווח על בעיה" notes.
+  See [MONITORING.md](MONITORING.md) for what each number means.
+- **The learning report** (anonymised: counts, rates and codes; no names, ID numbers, issuers, file
+  names or text) is made on the server and copied to your laptop:
+
+  ```bash
+  tik exec app python -m app.manage learning-report --out /backups/learning-report/
+  tik cp app:/backups/learning-report ./learning-report
+  sudo chown -R "$USER" learning-report
+  # on your laptop:  scp -r YOUR-USER@tik.example.co.il:learning-report .
+  ```
+
+  Read it before you pass it on. Only the report and the CSV leave the server for the developers;
+  never a document, a backup or a screenshot of a document. Per-kind counts below 3 are written as "<3" (one maternity certificate in a small office can point to one person); still read the report before you send it.
+
+- **When can `fallback` be switched on for a kind?** The report's section "When can `fallback` be
+  switched on for a kind" answers it from the run rows. For each form kind it counts the Claude
+  calls made while the server's reading was already sufficient (calls `fallback` would not make):
+  how many only confirmed the server's reading (the tokens a switch would save), how many caught a
+  difference (filings `fallback` would have let through), and how many confirmed documents staff
+  corrected anyway (both readings wrong). A kind is a **candidate** only with no caught difference,
+  no such correction, and at least 30 checked calls; with 30 clean calls the miss rate is below
+  10% (rule of three, about 95% confidence), with 100 below 3%. Today the mode is one setting for
+  the whole reader. A candidate is evidence, not permission: switching also needs the code change
+  that makes an unlabelled owner number "not sufficient" (verification 6, W17), because in
+  `fallback` such a document is never read twice. Until then, stay in `verify` (W4a). A per-kind
+  setting is future work. Calls that ended without an answer (`no answer`) are the documents that
+  waited as `reader_unavailable`.
+
+### W6. Ending the test and deleting the data (30 min)
+
+Agree the date with the office in advance; do it on that date.
+
+1. Take the last learning report and CSV (W5). Confirm with the office that it has its own copies of
+   every document it put in.
+2. Stop the nightly job: `sudo systemctl disable --now tik-backup.timer`.
+3. Delete the system and all its data on the server (database, documents, internal backups,
+   certificates): `tik down -v`. This cannot be undone.
+4. Delete the backups on the server and at the destination:
+   `sudo rm -rf /srv/tik-backups`, then on the destination its folder (for SSH:
+   `ssh USER@HOST rm -rf /srv/tik-copies`; for rclone: `sudo rclone --config /etc/tik/rclone.conf purge REMOTE:folder`).
+   Remove the backup key's line from `authorized_keys` on the destination.
+5. Revoke the API key in the Anthropic console. Documents already sent to the API are covered by
+   the provider's data-handling terms the office approved; nothing on this server can recall them.
+6. Delete the secrets on the server: `sudo rm -f /srv/tik/.env.staging /etc/tik/backup.env
+   /etc/tik/backup_ssh_key /etc/tik/backup_ssh_key.pub /etc/tik/rclone.conf`.
+7. If the server was rented for the test only, delete it at the provider (that also wipes its disk).
+8. Write to the office that the data was deleted, with the date.
 
 ## Appendix: no domain name yet
 

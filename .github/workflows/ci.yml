@@ -105,9 +105,10 @@ jobs:
       - name: Shell scripts
         run: |
           sh -n deploy/entrypoint.sh
-          sh -n deploy/backup-staging.sh
-          bash -n deploy/bootstrap.sh
-          shellcheck deploy/entrypoint.sh deploy/backup-staging.sh deploy/bootstrap.sh
+          for script in deploy/backup-staging.sh deploy/bootstrap.sh deploy/restore-drill.sh deploy/backup-status.sh deploy/offsite.sh; do
+            bash -n "$script"
+          done
+          shellcheck -x deploy/*.sh
       - name: Validate compose files with placeholder values
         run: |
           cp .env.staging.example .env.staging
@@ -157,10 +158,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Write a throwaway env file with scripts/make_env.py
         # Fresh random secrets on every run; nothing here is a real credential. TIK_SEED=1 adds the
-        # synthetic demo clients so a synthetic document can be filed automatically.
+        # synthetic demo clients so a synthetic document can be filed automatically. Their ID
+        # numbers fail the check digit on purpose, so the judge would hold them: enforcement starts
+        # OFF here (the first-trial setting) and is switched ON in a later step to prove the hold.
         run: |
           python3 scripts/make_env.py --non-interactive --domain tik.localhost \
-            --acme-email ci@example.invalid --set TIK_SEED=1
+            --acme-email ci@example.invalid --set TIK_SEED=1 --set TIK_JUDGE_ENFORCE=no
           test "$(stat -c %a .env.staging)" = 600
           echo "127.0.0.1 tik.localhost" | sudo tee -a /etc/hosts
       - name: deploy/bootstrap.sh (Docker already present; firewall left alone on the runner)
@@ -178,6 +181,8 @@ jobs:
         run: |
           password="$(openssl rand -hex 16)"
           echo "::add-mask::$password"
+          # Kept for the judge step below (runner-local, owner-only, removed with the runner).
+          (umask 077; printf '%s\n' "$password" > "$RUNNER_TEMP/admin-password")
           printf '%s\n' "$password" | docker compose exec -T app python -m app.manage create-admin --username ci.admin --display-name "CI admin"
           printf '%s\n' "$password" | python3 scripts/smoke_staging.py --base-url https://tik.localhost \
             --cafile "$RUNNER_TEMP/caddy-root.crt" --username ci.admin --password-stdin --wait 240 \
@@ -232,27 +237,80 @@ jobs:
           sudo rm /etc/tik/caddy/access.caddy
           restart_caddy
           test "$(status https://tik.localhost/api/health)" = 200
-      - name: Backup with deploy/backup-staging.sh
+      - name: Backup with deploy/backup-staging.sh (no off-server destination yet)
+        # /etc/tik/backup.env (created empty by bootstrap) is root-only, so backups run with sudo,
+        # as the systemd unit does.
         run: |
-          deploy/backup-staging.sh "$RUNNER_TEMP/backups"
-          ls -l "$RUNNER_TEMP/backups"
-          test "$(find "$RUNNER_TEMP/backups" -name 'tik-*.tar' | wc -l)" = 1
-      - name: Restore drill (docs/DEPLOYMENT.md section 9.2) into a new database and folder
+          sudo deploy/backup-staging.sh "$RUNNER_TEMP/backups" | tee "$RUNNER_TEMP/backup1.txt"
+          grep -q 'no off-server destination is configured' "$RUNNER_TEMP/backup1.txt"
+          test "$(sudo find "$RUNNER_TEMP/backups" -name 'tik-*.tar' | wc -l)" = 1
+      - name: Restore drill by hand (docs/DEPLOYMENT.md section 9.2) into a new database and folder
         run: |
-          backup="$(basename "$(find "$RUNNER_TEMP/backups" -name 'tik-*.tar')")"
+          backup="$(sudo find "$RUNNER_TEMP/backups" -name 'tik-*.tar')"
           docker compose exec -T db sh -c 'createdb -U "$POSTGRES_USER" tik_restore_drill'
-          # The backup file is readable only by its owner on the host, so it is streamed into the
-          # container's /backups volume (owned by the app user) rather than bind-mounted.
-          docker compose run --rm --no-deps -T app sh -c \
+          sudo cat "$backup" | docker compose run --rm --no-deps -T app sh -c \
             'cat > /backups/drill.tar && python /app/scripts/backup.py restore /backups/drill.tar --database-url "postgresql+psycopg://$POSTGRES_USER:$POSTGRES_PASSWORD@db:5432/tik_restore_drill" --data-dir /backups/restore-drill; status=$?; rm -f /backups/drill.tar; exit $status' \
-            < "$RUNNER_TEMP/backups/$backup" | tee "$RUNNER_TEMP/restore.txt"
+            | tee "$RUNNER_TEMP/restore.txt"
           grep -q 'restore verified: database + 2 original files' "$RUNNER_TEMP/restore.txt"
           docker compose exec -T db sh -c 'dropdb -U "$POSTGRES_USER" tik_restore_drill'
           docker compose exec -T app rm -rf /backups/restore-drill
-      - name: Run bootstrap again (idempotent; backs the running stack up first)
+      - name: Off-server copies (folder and rclone), restore drill from each copy, failure signal
         run: |
-          sudo bash deploy/bootstrap.sh --skip-firewall --no-update --dir "$GITHUB_WORKSPACE"
+          configure() { printf '%s\n' "$@" | sudo tee /etc/tik/backup.env >/dev/null; sudo chmod 600 /etc/tik/backup.env; }
+          # 1. A second folder standing in for a mounted disk.
+          configure "TIK_BACKUP_COPY_TO=dir:$RUNNER_TEMP/offsite-dir"
+          sudo deploy/backup-staging.sh --check-destination
+          sudo deploy/backup-staging.sh /srv/tik-backups | tee "$RUNNER_TEMP/backup2.txt"
+          grep -q 'off-server copy verified' "$RUNNER_TEMP/backup2.txt"
+          sudo deploy/restore-drill.sh | tee "$RUNNER_TEMP/drill1.txt"
+          grep -q 'RESTORE DRILL PASSED' "$RUNNER_TEMP/drill1.txt"
+          grep -q 'byte-identical' "$RUNNER_TEMP/drill1.txt"
+          sudo deploy/backup-status.sh
+          # 2. An rclone remote (rclone's local backend here; S3/B2/crypt work the same way).
+          sudo touch /etc/tik/rclone.conf
+          configure "TIK_BACKUP_COPY_TO=rclone::local:$RUNNER_TEMP/offsite-rclone"
+          out="$(sudo deploy/backup-staging.sh /srv/tik-backups)"
+          echo "$out"
+          grep -q 'off-server copy verified' <<< "$out"
+          out="$(sudo deploy/restore-drill.sh)"
+          echo "$out"
+          grep -q 'RESTORE DRILL PASSED' <<< "$out"
+          # 3. A destination that cannot be reached: the copy must fail loudly and be remembered.
+          configure "TIK_BACKUP_COPY_TO=ssh:nobody@127.0.0.1:/nowhere" "TIK_BACKUP_SSH_PORT=1"
+          set +e
+          sudo deploy/backup-staging.sh /srv/tik-backups
+          code=$?
+          status_out="$(sudo deploy/backup-status.sh)"
+          status_code=$?
+          set -e
+          echo "$status_out"
+          test "$code" = 2 || { echo "backup-staging.sh exited $code, expected 2 for a failed copy" >&2; exit 1; }
+          test "$status_code" = 1
+          grep -q 'OFF-SERVER COPY FAILED' <<< "$status_out"
+          motd="$(sudo /etc/update-motd.d/90-tik-backup)"
+          echo "$motd"
+          grep -q 'need attention' <<< "$motd"
+      - name: Run bootstrap again (idempotent; backs up first, warns about the failed copy, enables the timer)
+        run: |
+          sudo bash deploy/bootstrap.sh --skip-firewall --no-update --dir "$GITHUB_WORKSPACE" 2>&1 | tee "$RUNNER_TEMP/bootstrap2.txt"
+          grep -q 'OFF-SERVER COPY FAILED' "$RUNNER_TEMP/bootstrap2.txt"
           sudo find /srv/tik-backups -name 'tik-*.tar' | grep -q .
+          systemctl is-enabled tik-backup.timer
+      - name: The nightly unit itself, with a working destination again
+        run: |
+          printf 'TIK_BACKUP_COPY_TO=dir:%s\n' "$RUNNER_TEMP/offsite-dir" | sudo tee /etc/tik/backup.env >/dev/null
+          sudo systemctl start tik-backup.service
+          systemctl show -p Result --value tik-backup.service | grep -qx success
+          sudo deploy/backup-status.sh
+      - name: With TIK_JUDGE_ENFORCE=yes (the wet-test setting) a demo sample is held with the check-digit reason
+        run: |
+          sed -i 's/^TIK_JUDGE_ENFORCE=no$/TIK_JUDGE_ENFORCE=yes/' .env.staging
+          grep -qx 'TIK_JUDGE_ENFORCE=yes' .env.staging
+          docker compose up -d --no-build --wait --wait-timeout 300
+          python3 scripts/smoke_staging.py --base-url https://tik.localhost \
+            --cafile "$RUNNER_TEMP/caddy-root.crt" --username ci.admin --password-stdin --wait 240 \
+            --upload fixtures/he/106-maya-2025-employer-a.pdf:held=judge_check_digit \
+            < "$RUNNER_TEMP/admin-password"
       - name: Restart app and worker; the data survives
         run: |
           docker compose restart app worker

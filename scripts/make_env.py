@@ -36,7 +36,8 @@ HOSTNAME = re.compile(r'^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-
 
 # Used only when the example file carries no `#trial` lines. With no model named, the gate keeps
 # every document on the server until TIK_CLAUDE_MODEL is filled in.
-FALLBACK_TRIAL = {'TIK_EXTERNAL_EXTRACTOR': 'claude', 'TIK_EXTERNAL_CHANNELS': 'paper,email'}
+FALLBACK_TRIAL = {'TIK_EXTERNAL_EXTRACTOR': 'claude', 'TIK_EXTERNAL_CHANNELS': 'paper,email',
+                  'TIK_EXTERNAL_MODE': 'verify'}
 # Never taken from a `#trial` line: these are a person's decision or a secret.
 NOT_FROM_TRIAL = {'TIK_PROVIDER_PRIVACY_APPROVED', 'ANTHROPIC_API_KEY'}
 SECRET_NAMES = {'TIK_SECRET_KEY', 'POSTGRES_PASSWORD', 'WHATSAPP_VERIFY_TOKEN', 'ANTHROPIC_API_KEY'}

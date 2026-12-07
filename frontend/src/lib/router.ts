@@ -4,12 +4,15 @@ import type { InboxTab } from '../types';
 
 export type SettingsSection = 'connections' | 'users' | 'account' | 'history' | 'import' | 'tools';
 
+export type LearningSection = 'summary' | 'notes';
+
 export type Route =
   | { name: 'inbox'; tab: InboxTab }
   | { name: 'clients' }
   | { name: 'new-client' }
   | { name: 'client'; id: string; year?: number }
-  | { name: 'settings'; section: SettingsSection };
+  | { name: 'settings'; section: SettingsSection }
+  | { name: 'learning'; section: LearningSection };
 
 const SECTIONS: SettingsSection[] = ['connections', 'users', 'account', 'history', 'import', 'tools'];
 const TABS: InboxTab[] = ['todo', 'review', 'done'];
@@ -24,6 +27,7 @@ export function parseRoute(hash: string): Route {
     const section = SECTIONS.includes(second as SettingsSection) ? (second as SettingsSection) : 'connections';
     return { name: 'settings', section };
   }
+  if (first === 'learning') return { name: 'learning', section: second === 'notes' ? 'notes' : 'summary' };
   const tab = TABS.includes(second as InboxTab) ? (second as InboxTab) : 'todo';
   return { name: 'inbox', tab };
 }
@@ -40,6 +44,8 @@ export function hrefOf(route: Route): string {
       return `#/clients/${encodeURIComponent(route.id)}` + (route.year ? `/${route.year}` : '');
     case 'settings':
       return `#/settings/${route.section}`;
+    case 'learning':
+      return route.section === 'notes' ? '#/learning/notes' : '#/learning';
   }
 }
 

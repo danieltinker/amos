@@ -1,13 +1,13 @@
 """HTTP routers. `register_routes` mounts them; test tools only when TIK_ENV=test."""
 from fastapi import APIRouter
 
-from . import (auth, cases, clients, connections, documents, email, health, history, imports, intake,
-               packets, staff, testing, whatsapp)
+from . import (analytics, auth, cases, clients, connections, documents, email, health, history, imports, intake,
+               notes, packets, staff, testing, whatsapp)
 from .deps import error
 
 ROUTERS = [health.router, auth.router, staff.router, cases.router, clients.router, intake.router,
            email.router, documents.router, imports.router, packets.router, whatsapp.router,
-           connections.router, history.router]
+           connections.router, history.router, notes.router, analytics.router]
 METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 
 unknown_api = APIRouter()

@@ -266,3 +266,13 @@ export const simulator = {
     ),
   processJobs: () => post<{ processed: number }>('/test/process-jobs'),
 };
+
+/** The same request path (CSRF, readable errors, forced steps) for the v0.3 module, `apiV03.ts`. */
+export const raw = {
+  get,
+  post,
+  patch,
+  call,
+  query,
+  blob: (path: string) => transport.blob(path),
+};

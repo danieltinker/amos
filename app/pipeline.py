@@ -1,20 +1,23 @@
 import copy
+from contextlib import contextmanager
+import re
 from dataclasses import dataclass, field, replace
 import hashlib
 import logging
 import time
 import unicodedata
 from pathlib import Path
-from sqlalchemy import select, update, or_, and_
+from sqlalchemy import func, select, update, or_, and_
 from fastapi import HTTPException
 from . import analysis
 from .config import debug_tracebacks
 from . import malware
 from .analysis.types import LocalAnalysis, normalize
 from .contracts import KINDS, ExtractedField, Proposal
-from .db import Document, Intake, Job, Requirement, Case, Grant, Packet, audit, uid
+from .db import Document, Intake, Job, PipelineRun, Requirement, Case, Grant, Packet, audit, uid
 from .filing import AUTO_OWNER_BASES, Facts, build_suggestion, prefer_reader_owner, find_slot, is_restricted, issuer_compatible, known_identifiers, resolve_owner, scope_for
 from .routing import Route, decide_route
+from . import judge
 from .senders import resolve_sender
 from .explanations import explain
 from .identity import identity_against
@@ -162,6 +165,14 @@ class Outcome:
     filing_basis: str = 'none'
     shown_facts: Facts | None = None
     disagreements: list = field(default_factory=list)   # [(what, local value, reader value)]
+    # v0.3: the judge's deterministic checks, the fallback decision, the verdict, usage for the run row.
+    local_checks: list = field(default_factory=list)
+    sufficient: bool = False
+    judgement: object = None
+    run_local: dict = field(default_factory=dict)
+    reader_model: str | None = None
+    tokens_in: int = 0
+    tokens_out: int = 0
     analysis: dict = field(default_factory=dict)
     route: Route = field(default_factory=lambda: Route(False, 'not_evaluated'))
     external_called: bool = False
@@ -183,6 +194,12 @@ def _claim(factory, now):
             item.status='failed';item.error='Retry budget exhausted; original retained.'
             original=db.get(Document,item.document_id)
             original.status='needs_matching';explain(original,'retries_exhausted')
+            # The attempts that ran out never reached their own run row (the worker stopped
+            # mid-way): record the outcome so the document is not missing from the measurements.
+            db.add(PipelineRun(document_id=original.id, attempt=item.attempts or MAX_ATTEMPTS, started_at=now,
+                               finished_at=now, stage_ms={}, channel=original.channel or '', local={},
+                               tokens_in=0, tokens_out=0, judge_checks=[], decision_code='retries_exhausted',
+                               filed=False, error_stage='retries', error_type='RetriesExhausted'))
         if exhausted: db.commit()
         job = db.scalar(select(Job).where(eligible,Job.attempts<MAX_ATTEMPTS).limit(1))
         if not job: return None
@@ -195,21 +212,88 @@ def _claim(factory, now):
         return job.id, job.document_id
 
 
+MODEL_ID = re.compile(r'[^A-Za-z0-9._:-]')
+
+
+# Stage names in `pipeline_runs.stage_ms` and `error_stage` ('start' before the first stage,
+# 'record' while the row itself is written; the retry sweep uses 'retries').
+RUN_STAGES = ('start', 'read_original', 'analyze', 'checks', 'route', 'reader', 'apply', 'record', 'retries')
+# `pipeline_runs.reader_outcome`: the reader's error codes plus what `_call_external` records.
+# NOT_SENT: outcomes where nothing left the server (no tokens, no call).
+READER_OUTCOMES_OWN = ('ok', 'error', 'merge_failed', 'paused')
+READER_NOT_SENT = ('paused', 'skipped_size', 'skipped_pages', 'skipped_type', 'skipped_encrypted')
+
+
+class RunRecorder:
+    """Collects one `pipeline_runs` row (v0.3 §4) while a document is processed: the stage in
+    progress, each stage's milliseconds and, at the end, codes, numbers and booleans only."""
+
+    def __init__(self, document_id, attempt=1):
+        self.document_id = document_id
+        self.attempt = attempt
+        self.started_at = time.time()
+        self.stage_ms = {}
+        self.current = 'start'
+
+    @contextmanager
+    def stage(self, name):
+        self.current = name
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            self.stage_ms[name] = round((time.monotonic() - started) * 1000, 1)
+
+    def row(self, doc=None, outcome=None, *, filed=False, decision_code=None, error=None) -> PipelineRun:
+        external = ((outcome.analysis if outcome else {}) or {}).get('external') or {}
+        judgement = outcome.judgement if outcome is not None else None
+        model = outcome.reader_model if outcome is not None and external else None
+        return PipelineRun(
+            document_id=self.document_id, attempt=self.attempt, started_at=self.started_at,
+            finished_at=time.time(), stage_ms=dict(self.stage_ms),
+            channel=(doc.channel or '') if doc is not None else '',
+            local=dict(outcome.run_local) if outcome is not None else {},
+            route_allowed=outcome.route.external if outcome is not None and outcome.route.reason != 'not_evaluated' else None,
+            route_reason=outcome.route.reason if outcome is not None and outcome.route.reason != 'not_evaluated' else None,
+            reader_outcome=external.get('outcome'),
+            reader_model=MODEL_ID.sub('', model)[:80] if model else None,
+            tokens_in=int(outcome.tokens_in) if outcome is not None else 0,
+            tokens_out=int(outcome.tokens_out) if outcome is not None else 0,
+            judge_verdict=judgement.verdict if judgement is not None else None,
+            judge_checks=judgement.as_list() if judgement is not None else [],
+            decision_code=decision_code, filed=bool(filed),
+            requirement_id=(doc.requirement_id if filed and doc is not None else None),
+            error_stage=self.current if error is not None else None,
+            error_type=type(error).__name__ if error is not None else None)
+
+
 def process_job(factory, settings, extractor, analyzer=None, external=None):
     """Process one queued document. Returns False when there was nothing to do.
 
-    Any exception leaves the original stored and the document in `needs_matching`.
+    Any exception leaves the original stored and the document in `needs_matching`. Every attempt,
+    failed or not, leaves one `pipeline_runs` row.
     """
     claimed = _claim(factory, time.time())
     if not claimed:
         return False
     job_id, doc_id = claimed
+    run = RunRecorder(doc_id)
+    outcome = None
+    channel_doc = None
     try:
         with factory() as db:
+            # Per document, across jobs and reanalysis (W12).
+            run.attempt = 1 + (db.scalar(select(func.count()).select_from(PipelineRun)
+                                         .where(PipelineRun.document_id == doc_id)) or 0)
             doc = db.get(Document, doc_id)
-            data = read_original(doc, settings)
-            outcome = _evaluate(db, settings, doc, data, extractor, analyzer, external)
-            _apply(db, settings, doc, outcome)
+            channel_doc = doc
+            with run.stage('read_original'):
+                data = read_original(doc, settings)
+            outcome = _evaluate(db, settings, doc, data, extractor, analyzer, external, run)
+            with run.stage('apply'):
+                filed = _apply(db, settings, doc, outcome)
+            run.current = 'record'
+            db.add(run.row(doc, outcome, filed=filed, decision_code='filed' if filed else doc.explanation_code))
             db.get(Job, job_id).status = 'done'
             audit(db, 'worker', 'document_processed', doc.id, status=doc.status,
                   provider=outcome.provider,
@@ -231,12 +315,16 @@ def process_job(factory, settings, extractor, analyzer=None, external=None):
             doc.status='needs_matching'
             explain(doc, 'processing_failed')
             doc.version += 1
+            db.add(run.row(doc if channel_doc is not None else None, outcome,
+                           decision_code='processing_failed', error=exc))
             db.commit()
         return True
 
 
-def _evaluate(db, settings, doc, data, extractor, analyzer, external) -> Outcome:
-    """Steps 2–4 of §6.3: fixture lookup, local analysis, owner, gate, external call."""
+def _evaluate(db, settings, doc, data, extractor, analyzer, external, run=None) -> Outcome:
+    """Steps 2–4 of §6.3: fixture lookup, local analysis, owner, judge's local checks, gate,
+    external call."""
+    run = run or RunRecorder(doc.id)
     outcome = Outcome()
     scope = scope_for(db, doc)
     fixture = extractor.extract(doc.sha256, data, doc.mime) if extractor else None
@@ -249,9 +337,14 @@ def _evaluate(db, settings, doc, data, extractor, analyzer, external) -> Outcome
         outcome.route = Route(False, 'fixture')
         outcome.analysis = {'engine': 'fixture', 'engine_version': None}
         outcome.filing, outcome.filing_basis = fixture, outcome.owner_basis
+        outcome.run_local = {'kind': fixture.kind, 'year': fixture.year, 'owner_found': bool(fixture.owner_identifier),
+                             'owner_candidates': 1 if fixture.owner_identifier else 0, 'basis': outcome.owner_basis,
+                             'ocr_used': False, 'pages': doc.pages, 'text_chars': 0, 'quality': None,
+                             'sufficient': None}
         return outcome
 
-    local = _run_analyzer(analyzer or default_analyzer(settings), data, doc, settings)
+    with run.stage('analyze'):
+        local = _run_analyzer(analyzer or default_analyzer(settings), data, doc, settings)
     outcome.facts = _facts_from_local(local)
     owner, found = resolve_owner(db, scope, outcome.facts.identifiers)
     if owner:
@@ -261,10 +354,24 @@ def _evaluate(db, settings, doc, data, extractor, analyzer, external) -> Outcome
         outcome.provider = 'local'
     outcome.analysis = local.summary()
     outcome.filing, outcome.filing_basis = outcome.proposal, outcome.owner_basis
-    outcome.route = decide_route(doc, local, settings)
+    with run.stage('checks'):
+        # From the local result and the database only: they may feed the gate (spec §2).
+        outcome.local_checks = judge.local_checks(db, doc, local, owner, found)
+        outcome.sufficient = judge.sufficient(local, owner, outcome.local_checks)
+    outcome.run_local = _run_local(doc, local, owner, found, outcome.owner_basis) | {'sufficient': outcome.sufficient}
+    with run.stage('route'):
+        outcome.route = decide_route(doc, local, settings, sufficient=outcome.sufficient)
     if outcome.route.external and external is not None:
-        _call_external(outcome, external, doc, data, local, owner, db, scope, settings)
+        with run.stage('reader'):
+            _call_external(outcome, external, doc, data, local, owner, db, scope, settings)
     return outcome
+
+
+def _run_local(doc, local, owner, found, basis) -> dict:
+    """The local reading for the run row: codes, numbers and booleans only."""
+    return {'kind': local.kind, 'year': local.year, 'owner_found': bool(owner), 'owner_candidates': len(found),
+            'basis': basis, 'ocr_used': bool(local.ocr_used), 'pages': doc.pages,
+            'text_chars': sum(len(p.text or '') for p in local.pages), 'quality': judge.quality(doc, local)}
 
 
 def _run_analyzer(analyzer, data, doc, settings) -> LocalAnalysis:
@@ -337,6 +444,7 @@ def _call_external(outcome, external, doc, data, local, owner, db, scope, settin
     from . import reader_state
     from .claude_reader import ReaderError
     model = getattr(external, 'model', None)
+    outcome.reader_model = model
     pause = reader_state.paused(db, settings)
     if pause:
         # A rejected key or an exhausted balance: nothing is sent until the pause ends.
@@ -353,6 +461,7 @@ def _call_external(outcome, external, doc, data, local, owner, db, scope, settin
         outcome.analysis['external'] = {'called': error.sent, 'ok': False, 'outcome': error.code,
                                         'provider': 'claude', 'model': model, 'request_id': error.request_id}
         _external_note(outcome, EXTERNAL_SKIPPED.format(code=error.code) if not error.sent else EXTERNAL_FAILED)
+        outcome.tokens_in, outcome.tokens_out = error.usage.input_tokens, error.usage.output_tokens
         if error.sent or error.usage.input_tokens:
             _record_external(db, settings, doc, external, outcome_code=error.code, error=error)
         return
@@ -365,6 +474,7 @@ def _call_external(outcome, external, doc, data, local, owner, db, scope, settin
         _record_external(db, settings, doc, external, outcome_code='error')
         return
     outcome.external_called = True
+    outcome.tokens_in, outcome.tokens_out = result.usage.input_tokens, result.usage.output_tokens
     _record_external(db, settings, doc, external, outcome_code='ok', result=result)
     # Never worse off than the local reading: if anything goes wrong while the reply is merged,
     # the local outcome is put back untouched and the document carries the failure note.
@@ -388,7 +498,10 @@ DISAGREEMENT_REASONS = {
     'kind': 'הקריאה הנוספת זיהתה סוג מסמך אחר ({reader}) מזה שזוהה בשרת ({local}); צריך לבדוק.',
     'year': 'הקריאה הנוספת מצאה שנת מס אחרת ({reader}) מזו שנמצאה בשרת ({local}); צריך לבדוק.',
     'owner': 'הקריאה הנוספת מצאה ת״ז אחרת ({reader}) מזו שנמצאה בשרת ({local}); צריך לבדוק.',
+    'owner_role': 'הקריאה הנוספת קראה את המספר {local} כ{reader}, ולא כמספר של מי שהמסמך הונפק לו; צריך לבדוק.',
 }
+ROLE_TEXT = {'deductions_file': 'תיק ניכויים', 'employer_or_business': 'מספר של מעסיק או עוסק',
+             'policy_or_account': 'מספר פוליסה או חשבון', 'other': 'מספר אחר'}
 
 
 def _merge_external(outcome, result, doc, local, owner, db, scope):
@@ -407,14 +520,11 @@ def _merge_external(outcome, result, doc, local, owner, db, scope):
         'identifiers': [i.model_dump() for i in reading.identifiers],
         'pages_read': reading.pages_read, 'complete': reading.complete,
         'image_downscaled': result.image_downscaled}
-    warnings, from_reader = [], set()
-    for what, mine, theirs in (('kind', local.kind, reading.kind), ('year', local.year, reading.year),
-                               ('owner', owner, reading.owner_identifier)):
-        if mine and theirs and mine != theirs:
-            outcome.disagreements.append((what, mine, theirs))
-            warnings.append(f'external {what} disagrees with local analysis; local kept')
-        elif theirs and not mine:
-            from_reader.add(what)
+    # The model check is the judge's (app/judge.py); the merge only records what it found.
+    outcome.disagreements = judge.model_disagreements(local.kind, local.year, owner, reading)
+    warnings = [f'external {what} disagrees with local analysis; local kept' for what, _, _ in outcome.disagreements]
+    from_reader = {what for what, mine, theirs in (('kind', local.kind, reading.kind), ('year', local.year, reading.year),
+                                                    ('owner', owner, reading.owner_identifier)) if theirs and not mine}
     if 'kind' in from_reader:
         outcome.kind_blocked = True
     shown_owner = owner
@@ -451,7 +561,11 @@ def _disagreement_reasons(outcome) -> list[str]:
 
 
 def _shown(what, value):
-    return KINDS.get(value, value) if what == 'kind' else value
+    if what == 'kind':
+        return KINDS.get(value, value)
+    if what == 'owner_role' and value in ROLE_TEXT:
+        return ROLE_TEXT[value]
+    return value
 
 
 def _apply(db, settings, doc, outcome: Outcome):
@@ -471,16 +585,20 @@ def _apply(db, settings, doc, outcome: Outcome):
     restricted = is_restricted(doc, kind, settings) or (
         filing is not proposal and is_restricted(doc, filing.kind if filing else None, settings))
     hint = hinted_requirement(db, doc)
+    merged = (outcome.analysis.get('external') or {}).get('outcome') == 'ok'
+    outcome.judgement = judge.judge(outcome.local_checks, outcome.disagreements, external_merged=merged)
     code = None
     filed = False
     if proposal is None and hint is None:
         code = 'unrecognised'
     elif restricted:
         code = 'whatsapp_restricted'
-    elif outcome.disagreements:
-        code = 'model_disagrees'      # a person should look when the two readings disagree
+    elif outcome.judgement.verdict == judge.HOLD:
+        code = outcome.judgement.hold_code   # e.g. model_disagrees: a person should look
     elif hint is not None:
-        filed, code = _file_into_hint(db, doc, filing, facts, hint)
+        code = _judge_chosen_line(settings, outcome, hint, facts)
+        if code is None:
+            filed, code = _file_into_hint(db, doc, filing, facts, hint)
     elif not scope.automatic:
         code = 'sender_not_authorised'
     elif filing is None:
@@ -492,7 +610,12 @@ def _apply(db, settings, doc, outcome: Outcome):
     elif _identity_conflict(db, doc, filing):
         code = 'identity_conflict'
     else:
-        filed, code = _file_automatically(db, doc, filing, scope, facts)
+        code = _judge_before_filing(db, settings, doc, outcome, filing, scope, facts)
+        if code is None:
+            filed, code = _file_automatically(db, doc, filing, scope, facts)
+    judge.seal(outcome.judgement)
+    doc.analysis = {**doc.analysis, 'judge': {'verdict': outcome.judgement.verdict,
+                                              'checks': outcome.judgement.as_list()}}
     if filed:
         doc.status = 'review'
         doc.assigned_by = doc.assigned_by or 'auto'
@@ -504,9 +627,16 @@ def _apply(db, settings, doc, outcome: Outcome):
         doc.status = 'restricted' if restricted else 'needs_matching'
         sender_clients = resolve_sender(db, doc.sender).client_ids if doc.sender else []
         suggestion, code = _suggest(db, doc, outcome, shown, sender_clients, code)
+        if hint is not None and code in judge.HOLD_CODES.values():
+            # The judge held a line chosen at upload: that line stays the one-click suggestion (W2).
+            suggestion = _chosen_line_suggestion(db, hint, shown, suggestion)
         doc.suggestion = suggestion
+        if code == 'year_unknown' and any(str(w).startswith('several tax years')
+                                          for w in (outcome.analysis.get('warnings') or [])):
+            code = 'several_years'      # W15: the form prints more than one year
         explain(doc, code)
     doc.version += 1
+    return filed
 
 
 def _suggest(db, doc, outcome, shown, sender_clients, code):
@@ -520,6 +650,10 @@ def _suggest(db, doc, outcome, shown, sender_clients, code):
         code = code or _code_from_suggestion(suggestion, shown)
         if shown.reader_owner:
             suggestion = prefer_reader_owner(db, doc, suggestion, shown, sender_clients)
+            prefilled = bool(suggestion) and suggestion.get('owner_identifier') == shown.reader_owner
+            if code == 'model_owner' and not prefilled:
+                # S7: the pre-fill was refused, so the suggestion is the local one; so is the reason.
+                code = ('model_kind' if outcome.kind_blocked else None) or _code_from_suggestion(suggestion, shown)
         if outcome.disagreements and suggestion:
             suggestion['reasons'] = _disagreement_reasons(outcome) + list(suggestion.get('reasons') or [])
         return suggestion, code
@@ -627,6 +761,63 @@ def _take_line(db, doc, req) -> bool:
     doc.case_id, doc.requirement_id = req.case_id, req.id
     touch_case(db, req.case_id)
     return True
+
+
+def _append_reader_check(settings, outcome):
+    """`verify` + enforcement: no usable second reading (failed, timed out, rejected, paused, merge
+    failed, or no reader running) holds a filing the gate allowed to be checked."""
+    check = judge.reader_check(settings, outcome.route, outcome.analysis.get('external'))
+    if check is not None:
+        outcome.judgement.checks.append(check)
+
+
+def _judge_chosen_line(settings, outcome, req, facts):
+    """A line chosen at upload is a person's choice, not a reason to file a document that fails a
+    check (W2). The issuer check runs against that line; the owner-in-scope check does not apply
+    (the line settles the owner). With TIK_JUDGE_ENFORCE=yes the first failure holds."""
+    checks = outcome.judgement.checks
+    for i, check in enumerate(checks):
+        if check.code == 'owner_in_scope':
+            checks[i] = judge.Check('owner_in_scope', None, 'line_chosen_at_upload')
+    checks.append(judge.issuer_check(req, facts.issuer, facts.text))
+    _append_reader_check(settings, outcome)
+    if not getattr(settings, 'judge_enforce', False):
+        return None
+    failed = judge.first_failure(checks)
+    if failed is None:
+        return None
+    outcome.judgement.verdict = judge.HOLD
+    outcome.judgement.hold_code = judge.HOLD_CODES[failed.code]
+    return outcome.judgement.hold_code
+
+
+def _chosen_line_suggestion(db, req, facts, fallback):
+    from .filing import HINT_TEXT, _fact_reasons, _suggestion
+    case = db.get(Case, req.case_id)
+    if case is None:
+        return fallback
+    reasons = [HINT_TEXT['staff_hint']] + [r for r in _fact_reasons(facts) if r]
+    placed = {'action': 'assign', 'client_id': case.client_id, 'case_id': req.case_id, 'requirement_id': req.id}
+    return _suggestion(placed, 'low', facts, req.owner_identifier, reasons,
+                       candidates=(fallback or {}).get('candidates'), hints=(fallback or {}).get('hints'))
+
+
+def _judge_before_filing(db, settings, doc, outcome, filing, scope, facts):
+    """Where the local rule is about to file: the issuer check against the line it would take,
+    then, with TIK_JUDGE_ENFORCE=yes, a hold on the first failed deterministic check. Returns the
+    hold's explanation code, or None to go ahead. Reads only the local reading and the database."""
+    req, _ = find_slot(db, doc, filing, scope.case_ids, facts.text)
+    if req is not None:
+        outcome.judgement.checks.append(judge.issuer_check(req, facts.issuer, facts.text))
+        _append_reader_check(settings, outcome)
+    if req is None or not getattr(settings, 'judge_enforce', False):
+        return None
+    failed = judge.first_failure(outcome.judgement.checks)
+    if failed is None:
+        return None
+    outcome.judgement.verdict = judge.HOLD
+    outcome.judgement.hold_code = judge.HOLD_CODES[failed.code]
+    return outcome.judgement.hold_code
 
 
 def _identity_conflict(db, doc, proposal) -> bool:

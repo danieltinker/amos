@@ -1,0 +1,12 @@
+# Installed by deploy/bootstrap.sh (@DIR@ is the repository folder). Runs one backup and its
+# off-server copy; a failed copy makes this unit fail (systemctl status tik-backup).
+[Unit]
+Description=Tik backup and off-server copy
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=@DIR@/deploy/backup-staging.sh @BACKUPS@
+Nice=10
+IOSchedulingClass=idle

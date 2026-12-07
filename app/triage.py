@@ -8,6 +8,7 @@ import time
 from fastapi import HTTPException
 from sqlalchemy import select, update
 
+from . import corrections
 from .contacts import grant_enrolled_contacts
 from .contracts import KINDS
 from .explanations import TEXT as EXPLANATIONS, explain
@@ -52,6 +53,14 @@ def _claim_version(db, doc, version):
         db.rollback()
         fail(409, 'conflict', 'עובדת אחרת עדכנה את המסמך; רעננו')
     db.refresh(doc)
+
+
+def _drop_upload_hints(doc):
+    """W8: a person moved or unfiled a document that went into the line or client chosen at upload.
+    That choice is withdrawn, so a later re-reading does not file it there again."""
+    meta = doc.meta or {}
+    if any(key.startswith('hint_') for key in meta):
+        doc.meta = {k: v for k, v in meta.items() if not k.startswith('hint_')}
 
 
 def _free_requirement(db, doc):
@@ -229,6 +238,7 @@ def assign(db, document_id, payload, actor):
         fail(404, 'not_found', 'הלקוח לא נמצא')
     if doc.version != payload.version:
         fail(409, 'conflict', 'עובדת אחרת עדכנה את המסמך; רעננו')
+    before = corrections.snapshot(db, doc)
     case, case_created = _find_case(db, client, payload.year, payload.create_case)
     move = _check_move(db, doc, case, payload, actor)
     owner = payload.owner_identifier or client.identifier
@@ -287,6 +297,11 @@ def assign(db, document_id, payload, actor):
     if previous_case and previous_case != case.id:
         touch_case(db, previous_case)
     doc.explanation_code = ''
+    moved = before.prior_requirement_id is not None and before.prior_requirement_id != req.id
+    if moved:
+        _drop_upload_hints(doc)
+    corrections.record(db, doc, before, 'move' if moved else 'assign', actor, kind=payload.kind,
+                       year=payload.year, owner=owner, requirement_id=req.id)
     audit(db, actor, 'document_assigned', doc.id, case_id=case.id, requirement_id=req.id,
           kind=payload.kind, year=payload.year, created_case=case_created, created_requirement=req_created,
           replaced=replaced.id if replaced is not None else None)
@@ -299,6 +314,7 @@ def unassign(db, document_id, version, actor, remove_created_line=False):
     doc = load_document(db, document_id)
     if doc.status not in LINKED or not doc.requirement_id:
         fail(409, 'not_assignable', 'המסמך אינו משויך לפריט ברשימה')
+    before = corrections.snapshot(db, doc)
     _claim_version(db, doc, version)
     old_case = doc.case_id
     freed = _free_requirement(db, doc)
@@ -307,9 +323,11 @@ def unassign(db, document_id, version, actor, remove_created_line=False):
     doc.case_id = arrival_case_id(db, doc)
     doc.status = 'needs_matching'
     doc.assigned_by = ''
+    _drop_upload_hints(doc)
     explain(doc, 'unassigned')
     if old_case:
         touch_case(db, old_case)
+    corrections.record(db, doc, before, 'unassign', actor)
     audit(db, actor, 'document_unassigned', doc.id, case_id=old_case)
     db.commit()
     return doc
@@ -345,6 +363,7 @@ def dismiss(db, document_id, version, reason, actor):
     doc = load_document(db, document_id)
     if doc.status in FINAL_STATUSES or doc.status in ('dismissed', 'queued'):
         fail(409, 'not_assignable', 'לא ניתן לסמן את המסמך כלא רלוונטי במצבו הנוכחי')
+    before = corrections.snapshot(db, doc)
     _claim_version(db, doc, version)
     _free_requirement(db, doc)
     doc.status = 'dismissed'
@@ -353,6 +372,7 @@ def dismiss(db, document_id, version, reason, actor):
     explain(doc, 'dismissed')
     if doc.case_id:
         touch_case(db, doc.case_id)
+    corrections.record(db, doc, before, 'dismiss', actor)
     audit(db, actor, 'document_dismissed', doc.id, reason=reason)
     db.commit()
     return doc

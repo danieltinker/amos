@@ -347,33 +347,43 @@ database dump and the list of files come from the same moment.
 ### 9.1 Taking backups
 
 ```bash
-sudo mkdir -p /srv/tik-backups && sudo chown "$USER" /srv/tik-backups
-/srv/tik/deploy/backup-staging.sh /srv/tik-backups
+sudo /srv/tik/deploy/backup-staging.sh /srv/tik-backups
 ```
 
 The script streams the backup straight from the app container into `tik-<date>.tar.partial` in the
-destination folder and renames it to `tik-<date>.tar` (readable only by you) when it is complete; a
-failed run leaves no `.tar` behind and prints `backup FAILED`. Only the database dump is staged inside
-the container, so the server never needs room for two copies of the originals. It deletes its own
-files older than 14 days (`KEEP_DAYS=30 ...` to change).
+folder and renames it to `tik-<date>.tar` (readable only by root) when it is complete; a failed run
+leaves no `.tar` behind and prints `backup FAILED`. Only the database dump is staged inside the
+container, so the server never needs room for two copies of the originals. It deletes its own files
+older than 14 days (`KEEP_DAYS=30 ...` to change). It runs with `sudo` because it reads
+`/etc/tik/backup.env` (section 9.4), which only root can read.
 
 **Space.** Each backup is a full copy of every original plus the database. Fourteen of them on the
 same disk need about fourteen times the size of the originals. Watch `/api/ready` (its `disk` part)
-and the size of `/srv/tik-backups`; lower `KEEP_DAYS` or move old files off the server before the
-disk fills. Run it every night from cron (`crontab -e`):
+and the size of `/srv/tik-backups`; lower `KEEP_DAYS` before the disk fills.
 
-```
-17 2 * * * /srv/tik/deploy/backup-staging.sh /srv/tik-backups >> /srv/tik-backups/backup.log 2>&1
-```
+**Every night**: `deploy/bootstrap.sh` installs a systemd timer, `tik-backup.timer` (02:17 plus up
+to 15 minutes, catching up after the server was off). It is switched on only once an off-server
+destination is configured (section 9.4): `sudo systemctl enable --now tik-backup.timer`. Its runs
+are in `journalctl -u tik-backup`; a failed run shows in `systemctl status tik-backup`.
 
-**A backup on the same server is not enough.** Copy the files somewhere else every day, encrypted,
-for example with `age` or `gpg` before uploading. These files contain client documents and personal
-data: protect them like the server itself, and agree with the office how long they are kept.
+**A backup on the same server is not enough.** Section 9.4 copies every backup to a second place.
+These files contain client documents and personal data: protect them like the server itself, and
+agree with the office how long they are kept.
 
-### 9.2 Restore drill (do this once before real data, then every few months)
+### 9.2 Restore drill (do this once before real data, then every few months; weekly in a wet test)
 
 A backup you have never restored is a hope, not a backup. The drill restores into a **new, empty**
 database and folder next to the live ones and checks every hash; the live system is not touched.
+
+The script does all of it and cleans up afterwards:
+
+```bash
+sudo /srv/tik/deploy/restore-drill.sh                                  # newest backup, FROM THE OFF-SERVER COPY
+sudo /srv/tik/deploy/restore-drill.sh --local /srv/tik-backups/tik-20260101T021700Z.tar
+```
+
+It ends with `RESTORE DRILL PASSED` and records the result for `deploy/backup-status.sh`. By hand,
+the same steps are:
 
 ```bash
 B=tik-20260101T021700Z.tar            # the backup file to test, in /srv/tik-backups
@@ -393,14 +403,17 @@ tik exec db sh -c 'dropdb -U "$POSTGRES_USER" tik_restore_drill'
 tik exec app rm -rf /backups/restore-drill
 ```
 
-CI runs exactly these commands against the real stack on every push (job `staging-stack`).
+CI runs these commands, and the script, against the real stack on every push (job `staging-stack`).
 
 Write down the date and result of each drill.
 
 ### 9.3 Real restore (the server or its data was lost)
 
 On a new server, follow sections 3.1 to 3.3 with the **same** `.env.staging` (from the password
-manager), then, instead of `tik up -d`:
+manager). When the old server is gone, fetch the newest backup from the off-server copy first (section
+9.4): with `ssh`, `scp USER@HOST:/srv/tik-copies/tik-....tar /srv/tik-backups/`; with rclone,
+`sudo rclone --config /etc/tik/rclone.conf copy REMOTE:folder/tik-....tar /srv/tik-backups/`. Then,
+instead of `tik up -d`:
 
 ```bash
 tik up -d db                                   # only the database: empty, freshly created
@@ -413,6 +426,51 @@ The restore refuses to run if the database already contains tables or the `objec
 contains files, so it cannot overwrite a live system by accident.
 
 The old SQLite tool `scripts/backup_test.py` is only for the local developer build.
+
+### 9.4 Off-server copies of every backup
+
+The settings live in `/etc/tik/backup.env` on the server only (root, mode 600; created by
+`deploy/bootstrap.sh` from `deploy/backup.env.example`, never overwritten). They are not in
+`.env.staging`: the application containers never see where backups go or the credentials to get
+there. One setting chooses the destination:
+
+| `TIK_BACKUP_COPY_TO` | Destination | Credentials (server only) |
+| --- | --- | --- |
+| `ssh:USER@HOST:/absolute/folder` | Another machine you control | A key for backups only (`TIK_BACKUP_SSH_KEY`, default `/etc/tik/backup_ssh_key`) and the host's key in `TIK_BACKUP_SSH_KNOWN_HOSTS` (strict checking; record it after comparing the fingerprint). The file is streamed over SSH; no SFTP needed. |
+| `rclone:REMOTE:folder` | A cloud bucket (S3, B2, ...) through rclone | `/etc/tik/rclone.conf` (`sudo rclone config --config /etc/tik/rclone.conf`). Use an rclone **crypt** remote so the provider stores only encrypted files. |
+| `dir:/absolute/folder` | A separately mounted disk | None. Not a folder on the same disk: it would not survive losing that disk. |
+
+After every backup, `backup-staging.sh` copies the file and compares the SHA-256 at the destination
+with the local one (for rclone remotes without stored SHA-256, by reading the copy back). Then:
+
+- success: `off-server copy verified: ...`, recorded as the last copy;
+- failure: `OFF-SERVER COPY FAILED ...` on the error output, exit status **2**, the systemd unit
+  fails, and the failure is recorded. The local backup stays valid.
+
+`sudo /srv/tik/deploy/backup-status.sh` summarises: last backup, last copy, last copy failure, last
+restore drill; `NEEDS ATTENTION` (exit 1) when there was no backup or no copy in 30 hours, the last
+copy failed, no destination is configured, or the last drill failed. The same check runs at every
+SSH login (`/etc/update-motd.d/90-tik-backup`), so a missing copy is seen the next time anyone logs
+in. Point an uptime monitor or a cron mail at it if you want an alert by itself.
+
+Set it up once:
+
+```bash
+sudo nano /etc/tik/backup.env                                   # TIK_BACKUP_COPY_TO=...
+sudo /srv/tik/deploy/backup-staging.sh --check-destination      # writes and verifies a 4 KB test file
+sudo /srv/tik/deploy/backup-staging.sh /srv/tik-backups         # first real copy
+sudo /srv/tik/deploy/restore-drill.sh                           # restore FROM THE COPY
+sudo systemctl enable --now tik-backup.timer
+```
+
+The scripts never delete anything at the destination. Set its retention there (for example a
+bucket lifecycle rule, or a cleanup job on the other machine), and give the backup key or bucket
+credentials no more rights than writing and reading that one folder where the destination allows it.
+
+CI exercises the folder and rclone destinations, a restore drill from each copy, an unreachable SSH
+destination (exit 2, `NEEDS ATTENTION`, the login message) and the systemd unit, against the real
+stack. The SSH path was run against a real `sshd` on the build machine (same host), not against a
+second machine.
 
 ## 10. Updates and rollback
 
