@@ -5,6 +5,7 @@
     python -m app.manage create-admin --username NAME [--display-name "..."]
     python -m app.manage reset-password --username NAME [--reset-mfa]
     python -m app.manage list-users
+    python -m app.manage explain-document <id or prefix> | --last N   # codes only, safe to paste
     python -m app.manage check-reader [--file PATH] [--channel CHANNEL]   # live check of reading with Claude
     python -m app.manage learning-report --out PATH   # anonymised wet-test report (PATH.json, PATH.md)
 
@@ -178,6 +179,16 @@ def cmd_learning_report(args, settings) -> int:
     return 0
 
 
+def configure_explain_document(parser):
+    parser.add_argument('document', nargs='?', help='the document id, or its first characters')
+    parser.add_argument('--last', type=int, help='explain the N most recent documents instead')
+
+
+def cmd_explain_document(args, settings) -> int:
+    from .explain import run
+    return run(settings, document=args.document, last=args.last)
+
+
 # name -> (handler(args, settings) -> int, help, configure(parser) or None)
 COMMANDS = {
     'migrate': (cmd_migrate, 'Apply database migrations (and create the bootstrap admin when configured).', None),
@@ -187,6 +198,8 @@ COMMANDS = {
     'reset-password': (cmd_reset_password, 'Set a new password for a user, who must change it at sign-in.',
                        configure_reset_password),
     'list-users': (cmd_list_users, 'List staff users.', None),
+    'explain-document': (cmd_explain_document, 'Print what the system did with a document, as codes only '
+                         '(safe to paste to the developer).', configure_explain_document),
     'check-reader': (cmd_check_reader, 'Send one synthetic sample (or --file) to the external reader and report '
                      'PASS or FAIL. Never prints the key.', configure_check_reader),
     'learning-report': (cmd_learning_report, 'Write the anonymised wet-test learning report (JSON and Markdown).',
