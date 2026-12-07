@@ -144,7 +144,8 @@ USER_INSTRUCTION = 'Read the attached document and report it in the reply format
 _NULLABLE_STRING = {'type': ['string', 'null']}
 
 # Written by hand for this purpose (not generated from Proposal). Every property is required, so
-# there are no optional properties; five properties are union-typed. Lengths and ranges are not
+# there are no optional properties; five properties are union-typed (kind as anyOf, four as type
+# arrays). Every enum sits on one plain type. Lengths and ranges are not
 # enforced by the API: they are described above and checked in `validate_reply`.
 REPLY_SCHEMA = {
     'type': 'object',
@@ -152,7 +153,9 @@ REPLY_SCHEMA = {
     'required': ['kind', 'tax_year', 'person_id_number', 'issuer_name', 'id_numbers', 'pages_read',
                  'looks_complete', 'printed_fields', 'warnings'],
     'properties': {
-        'kind': {'type': ['string', 'null'], 'enum': [item['id'] for item in CATALOG] + [None],
+        # The live API refused an enum beside a type array (7 Dec 2026), so: anyOf of a plain
+        # string enum and null, with only the description beside it.
+        'kind': {'anyOf': [{'type': 'string', 'enum': [item['id'] for item in CATALOG]}, {'type': 'null'}],
                  'description': 'One catalog id, or null when the document is none of them or unsure.'},
         'tax_year': {'type': ['integer', 'null'],
                      'description': f'Four-digit tax year from {MIN_YEAR} to 2100, or null when not printed.'},

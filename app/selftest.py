@@ -42,6 +42,8 @@ REASONS = {
 }
 
 
+FORMAT_REJECTED = ('the request format was rejected by the API (the reply schema), not a setting. This needs the '
+                   'developer: send them the "API said" line above. Nothing in .env.staging can fix it.')
 NOT_FOUND = 'the model id was not found; check TIK_CLAUDE_MODEL (HTTP 404).'
 
 
@@ -175,6 +177,9 @@ def run(settings, file=None, channel=None, out=print, external=None, analyzer=No
             out(f'  API said: {detail}')
         out('')
         reason = NOT_FOUND if error.status == 404 else REASONS.get(error.code, error.code)
+        message = (getattr(error, 'api_error_message', None) or '').lower()
+        if error.code in ('rejected', 'too_large') and ('output_config' in message or 'schema' in message):
+            reason = FORMAT_REJECTED
         if error.code == 'timeout':
             reason += (' The first call with a new reply format can be slow because the format is prepared'
                        ' on the API\'s side; run it once more.')

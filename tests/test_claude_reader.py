@@ -171,7 +171,7 @@ def test_schema_stays_inside_the_documented_limits():
     walk(cr.REPLY_SCHEMA)
     assert objects and all(o.get('additionalProperties') is False for o in objects)
     assert optional <= 24 and unions <= 16 and banned == []
-    assert cr.REPLY_SCHEMA['properties']['kind']['enum'] == [i['id'] for i in CATALOG] + [None]
+    assert cr.REPLY_SCHEMA['properties']['kind']['anyOf'][0]['enum'] == [i['id'] for i in CATALOG]
     assert set(cr.RECOGNISE) == {i['id'] for i in CATALOG}
 
 
@@ -1029,3 +1029,68 @@ def test_s7_an_accepted_pre_fill_still_says_model_owner(tmp_path):
     doc_id = upload(client, 'provident-dana-2025.pdf', 'paper')
     process(client)
     assert detail(client, doc_id)['explanation_code'] == 'model_owner'
+
+
+# ---------------------------------------------------------------- the schema the real API accepted / rejected
+
+SUPPORTED_KEYWORDS = {'type', 'properties', 'required', 'additionalProperties', 'items', 'enum', 'const', 'anyOf',
+                      'allOf', '$ref', '$defs', 'definitions', 'default', 'description', 'title', 'format', 'minItems'}
+
+
+def schema_problems(node, path='$'):
+    """The structured-outputs rules, as documented and as the live API enforced them on 7 Dec 2026
+    ("Enum value '106' does not match declared type '['string', 'null']'")."""
+    problems = []
+    if isinstance(node, dict):
+        unknown = set(node) - SUPPORTED_KEYWORDS
+        if unknown:
+            problems.append(f'{path}: unsupported {sorted(unknown)}')
+        if 'enum' in node and not isinstance(node.get('type'), str):
+            problems.append(f'{path}: enum needs one plain type')
+        if 'anyOf' in node and set(node) - {'anyOf', 'title', 'description'}:
+            problems.append(f'{path}: anyOf beside {sorted(set(node) - {"anyOf", "title", "description"})}')
+        if node.get('type') == 'object':
+            if node.get('additionalProperties') is not False:
+                problems.append(f'{path}: additionalProperties must be false')
+            if set(node.get('required', [])) != set(node.get('properties', {})):
+                problems.append(f'{path}: every property must be required')
+        if 'minItems' in node and node['minItems'] not in (0, 1):
+            problems.append(f'{path}: minItems only 0 or 1')
+        for key, value in node.items():
+            if key in ('properties', '$defs', 'definitions'):
+                for name, sub in value.items():
+                    problems += schema_problems(sub, f'{path}.{name}')
+            elif key in ('items',):
+                problems += schema_problems(value, f'{path}[]')
+            elif key in ('anyOf', 'allOf'):
+                for i, sub in enumerate(value):
+                    problems += schema_problems(sub, f'{path}.{key}[{i}]')
+    return problems
+
+
+def test_the_schema_follows_every_documented_rule():
+    assert schema_problems(cr.REPLY_SCHEMA) == []
+
+
+def test_the_rule_walker_catches_the_mistakes_it_is_for():
+    assert schema_problems({'type': ['string', 'null'], 'enum': ['106', None]})
+    assert schema_problems({'type': 'string', 'anyOf': [{'type': 'string'}, {'type': 'null'}]})
+    assert schema_problems({'type': 'string', 'maxLength': 3})
+    assert schema_problems({'type': 'object', 'properties': {'a': {'type': 'string'}}, 'required': [],
+                            'additionalProperties': False})
+
+
+def test_kind_is_an_anyof_of_a_plain_enum_and_null():
+    kind = cr.REPLY_SCHEMA['properties']['kind']
+    assert set(kind) == {'anyOf', 'description'}
+    assert kind['anyOf'] == [{'type': 'string', 'enum': [i['id'] for i in CATALOG]}, {'type': 'null'}]
+
+
+
+def test_check_reader_says_a_rejected_format_needs_the_developer(tmp_path):
+    message = ("output_config.format.schema: Invalid schema: Enum value '106' does not match declared type "
+               "'['string', 'null']'")
+    code, text = run_check(tmp_path, Api(api_error(400, 'invalid_request_error', message)))
+    assert code == selftest.FAIL
+    assert 'request format was rejected' in text and 'developer' in text
+    assert 'Check TIK_CLAUDE_MODEL' not in text.splitlines()[-1]
