@@ -271,7 +271,11 @@ def suggestion_view(db, suggestion, issuer=None):
         return None
     client = db.get(Client, suggestion['client_id']) if suggestion.get('client_id') else None
     kind = suggestion.get('kind')
-    return {'action': suggestion.get('action', ''), 'confidence': suggestion.get('confidence', ''),
+    extra = {}
+    if suggestion.get('both_people'):
+        # Both people of a couple's file are named: the screen asks which of the two (W19).
+        extra = {'both_people': True, 'owners': list(suggestion.get('owners') or [])}
+    return extra | {'action': suggestion.get('action', ''), 'confidence': suggestion.get('confidence', ''),
             'client': client_brief(client), 'case_id': suggestion.get('case_id'),
             'requirement_id': suggestion.get('requirement_id'), 'kind': kind,
             'kind_label': KINDS.get(kind) if kind else None, 'year': suggestion.get('year'),
@@ -335,14 +339,18 @@ def identity_warning(db, d):
     if owner is None:
         return None
     # Local evidence and the external reader's numbers are judged separately (app/identity.py).
-    people = identity_against(db, d.analysis, owner, d.proposal)
+    people = identity_against(db, d.analysis, owner, d.proposal, strict=True)
     if not people:
         return None
     identifiers = []
     for value in people:
         client = db.scalar(select(Client).where(Client.identifier == value))
         identifiers.append({'value': value, 'client': {'id': client.id, 'name': client.name} if client else None})
-    text = f'במסמך מופיעה ת״ז {", ".join(people)}, ולא ת״ז של {name} ({owner})'
+    if owner in people:
+        # A form issued to one person names two people (both of a couple's file, or a third person).
+        text = f'במסמך מופיעים מספרי הזהות של שני אנשים או יותר ({", ".join(people)}); צריך לבחור על שם מי המסמך'
+    else:
+        text = f'במסמך מופיעה ת״ז {", ".join(people)}, ולא ת״ז של {name} ({owner})'
     override = (d.analysis or {}).get('identity_override')
     override_view = None
     if override:

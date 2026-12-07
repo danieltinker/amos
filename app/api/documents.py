@@ -174,7 +174,7 @@ def _completion_identity(db, d, r, override_reason, actor):
         raise error(409, 'not_filed_here', 'אפשר לבקש השלמה רק על מסמך ששויך לשורה הזו ברשימה. קודם שייכו אותו')
     # W4: without a successful reading there is no evidence either way, so a reason is required.
     unread = (d.analysis or {}).get('engine') in (None, '', 'none')
-    people = [] if unread else identity_against(db, d.analysis, r.owner_identifier, d.proposal)
+    people = [] if unread else identity_against(db, d.analysis, r.owner_identifier, d.proposal, strict=True)
     if not people and not unread:
         return
     if not override_reason or len(override_reason.strip()) < triage.MIN_REASON:

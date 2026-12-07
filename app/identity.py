@@ -15,6 +15,11 @@ from sqlalchemy import select
 
 from .db import Client, Requirement
 
+# A number seen only in these roles is not the person the document is about (an employer, a
+# deductions file, a company). The local analyzer's contexts, then the external reader's categories.
+NON_PERSON_CONTEXTS = frozenset({'employer', 'deductions_file', 'company'})
+NON_PERSON_CATEGORIES = frozenset({'employer_or_business', 'deductions_file', 'policy_or_account'})
+
 
 def known_people(db, numbers) -> set[str]:
     numbers = list(dict.fromkeys(n for n in numbers if n))
@@ -63,15 +68,56 @@ def external_evidence(db, analysis) -> list[str]:
     return out
 
 
-def identity_against(db, analysis, owner, proposal=None) -> list[str]:
+def _only_in_roles(hits, value, key, roles) -> bool:
+    found = [h.get(key) for h in hits if isinstance(h, dict) and h.get('value') == value]
+    return bool(found) and all(role in roles for role in found)
+
+
+def person_numbers(analysis, numbers, external=False) -> list[str]:
+    """`numbers` without those that appear only as an employer, deductions file or company (local)
+    or only in such a category (the external reader): those are not the document's person."""
+    if external:
+        hits = ((analysis or {}).get('external') or {}).get('identifiers') or []
+        return [n for n in numbers if not _only_in_roles(hits, n, 'category', NON_PERSON_CATEGORIES)]
+    hits = (analysis or {}).get('identifiers') or []
+    return [n for n in numbers if not _only_in_roles(hits, n, 'context', NON_PERSON_CONTEXTS)]
+
+
+def single_owner(analysis, proposal=None) -> bool:
+    """A form issued to one person: the judge's `second_person` list (read here, not changed)."""
+    from .judge import SINGLE_OWNER_KINDS
+    kind = (analysis or {}).get('kind') or (proposal or {}).get('kind')
+    return kind in SINGLE_OWNER_KINDS
+
+
+def identity_against(db, analysis, owner, proposal=None, strict=False) -> list[str]:
     """The numbers that speak against filing the document under `owner`, or [] when nothing does.
 
     Each source is judged on its own: the local evidence, and the external reader's evidence.
-    Either one that names people but not the owner is a conflict."""
+    Either one that names people but not the owner is a conflict.
+
+    `strict` (a person's click: filing, approving, a completion request, and what the suggestion
+    pre-fills and warns about) also counts as a conflict, for either source:
+
+    - the owner is not among them as a person (a number seen only as an employer, deductions file
+      or company is not the owner: verification of 7de834c, W20), or
+    - on a form issued to one person, it names more than one person, for example both people of a
+      couple's file, or a third person and the partner as spouse (W19, W20; the judge's
+      `second_person` holds the same documents from automatic filing, under its own switch; automatic
+      filing keeps calling this without `strict`)."""
     local = evidence(db, analysis, proposal)
     external = external_evidence(db, analysis)
-    if (local and owner not in local) or (external and owner not in external):
-        return list(dict.fromkeys(local + external))
+    one = single_owner(analysis, proposal)
+    for found, is_external in ((local, False), (external, True)):
+        if not found:
+            continue
+        if not strict:
+            if owner not in found:
+                return list(dict.fromkeys(local + external))
+            continue
+        people = person_numbers(analysis, found, external=is_external)
+        if owner not in people or (one and len(people) > 1):
+            return list(dict.fromkeys(local + external))
     return []
 
 

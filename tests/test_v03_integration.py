@@ -98,7 +98,9 @@ def test_summary_counts_the_real_rows(wet):
     assert {'code': 'processing_failed', 'count': 1} in s['by_decision']
     checks = {c['code'] for c in s['judge']['by_check']}
     assert checks <= set(judge.CHECK_CODES) and 'owner_check_digit' in checks
-    assert s['judge']['pass'] + s['judge']['hold'] == 3      # the failed run has no verdict
+    # The failed run has no verdict; W16: a verdict counts only where a filing was proposed
+    # (filed, or stopped by a judge hold), so the document held for another reason is left out.
+    assert s['judge']['pass'] + s['judge']['hold'] == 2
     # A check that did not apply (ok None, e.g. no declared page count) is not a failure.
     latest = {}
     for run in all_runs(app):

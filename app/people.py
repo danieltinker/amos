@@ -9,22 +9,46 @@ An ID number belongs to one person only: one client's own number or one client's
 from sqlalchemy import or_, select
 
 from .analysis.facts import id_check_digit_valid
-from .db import Client
+from .db import Case, Client, Requirement
 
-ROLE_TEXT = {'client': 'כבעל/ת תיק', 'partner': 'כבן/בת זוג'}
+ROLE_TEXT = {'client': 'כבעל/ת תיק', 'partner': 'כבן/בת זוג', 'line': 'על שורות ברשימת החומרים'}
 
 
 def holder(db, number, exclude_client_id=None):
-    """(client, 'client' | 'partner') that already holds `number`, or None."""
+    """(client, 'client' | 'partner' | 'line') whose file already uses `number`, or None.
+
+    'line': lines in that client's cases are owned by the number (made the old way, when staff
+    typed another person's ID with a reason). One number must never resolve to two files (W21)."""
     if not number:
         return None
     query = select(Client).where(or_(Client.identifier == number, Client.partner_identifier == number))
     if exclude_client_id:
         query = query.where(Client.id != exclude_client_id)
     client = db.scalars(query.limit(1)).first()
-    if client is None:
-        return None
-    return client, 'client' if client.identifier == number else 'partner'
+    if client is not None:
+        return client, 'client' if client.identifier == number else 'partner'
+    lines = select(Case.client_id).join(Requirement, Requirement.case_id == Case.id).where(
+        Requirement.owner_identifier == number)
+    if exclude_client_id:
+        lines = lines.where(Case.client_id != exclude_client_id)
+    client_id = db.scalar(lines.limit(1))
+    return (db.get(Client, client_id), 'line') if client_id else None
+
+
+def lines_of(db, client_id, number) -> list[tuple[int, str]]:
+    """[(year, kind)] of the lines in this client's cases owned by `number`."""
+    rows = db.execute(select(Case.year, Requirement.kind).join(Requirement, Requirement.case_id == Case.id)
+                      .where(Case.client_id == client_id, Requirement.owner_identifier == number)
+                      .order_by(Case.year, Requirement.kind))
+    return [(year, kind) for year, kind in rows]
+
+
+def in_use_message(lines) -> str:
+    from .contracts import KINDS
+    years = ', '.join(str(y) for y in sorted({y for y, _ in lines}))
+    kinds = ', '.join(sorted({KINDS.get(k, k) for _, k in lines}))
+    return (f'על שם בן/בת הזוג יש בתיק {len(lines)} שורות ברשימת החומרים (שנים: {years}; {kinds}). '
+            'כדי להסיר או להחליף את בן/בת הזוג, קודם הסירו את השורות האלה או העבירו את המסמכים שבהן.')
 
 
 def clash_message(client, role) -> str:

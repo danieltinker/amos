@@ -450,7 +450,7 @@ def seed_measurements(app, c):
             local={'kind': '106', 'year': 2025, 'owner_found': True}, route_allowed=True, route_reason='allowed',
             reader_outcome='ok', reader_model='model-x', tokens_in=1200, tokens_out=80, judge_verdict='hold',
             judge_checks=[{'code': 'owner_in_scope', 'ok': False, 'detail_code': 'none'}],
-            decision_code='sender_not_authorised')
+            decision_code='judge_owner')
     add_run(app, failed, attempt=1, started_at=now - 2, finished_at=None, channel='email',
             local={}, route_reason=None, error_stage='analyze', error_type='TimeoutError',
             decision_code='processing_failed')

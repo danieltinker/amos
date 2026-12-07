@@ -189,7 +189,7 @@ MIN_REASON = 5
 def check_identity(db, doc, req, override_reason, actor):
     """Filing or approving under a line whose owner the document does not name needs an explicit,
     audited override (principle A: labelled or not, typed or scanned). No evidence, no block."""
-    people = identity_against(db, doc.analysis, req.owner_identifier, doc.proposal)
+    people = identity_against(db, doc.analysis, req.owner_identifier, doc.proposal, strict=True)
     if not people:
         return
     if not override_reason or len(override_reason.strip()) < MIN_REASON:

@@ -374,7 +374,60 @@ def _place(db, client_id, facts, owner, reasons):
     return out | {'action': 'assign'}
 
 
+BOTH_PEOPLE = 'במסמך מופיעים מספרי הזהות של שני בני הזוג בתיק; צריך לבחור על שם מי המסמך'
+CONFLICT = 'במסמך מופיעה ת״ז של אדם נוסף; צריך לבחור על שם מי המסמך'
+
+
 def build_suggestion(db, doc, facts: Facts, sender_client_ids=()) -> dict:
+    """The suggestion (see `_build_suggestion`), never a one-click to a person the document's own
+    evidence speaks against (verification of 7de834c, W19 and W20).
+
+    - Only numbers that appear as a person count for naming a client: a number seen only as an
+      employer, deductions file or company never makes that person the owner (a partner exactly as a
+      client).
+    - When both people of a couple's file are named, the suggestion asks which of the two
+      (`both_people`, `owners`), with no line and no owner.
+    - When the pre-filled owner fails the identity check (another person named too, or the reader
+      names someone else), the line and the owner are left out; a click needs the recorded reason.
+    """
+    from dataclasses import replace
+    from .identity import identity_against, person_numbers
+    people = person_numbers(doc.analysis, facts.identifiers)
+    if people != list(facts.identifiers):
+        facts = replace(facts, identifiers=people,
+                        valid_identifiers=[v for v in facts.valid_identifiers if v in people])
+    out = _build_suggestion(db, doc, facts, sender_client_ids)
+    couple = _both_people(db, people)
+    if couple is not None:
+        client, owners = couple
+        reasons = [BOTH_PEOPLE] + [r for r in _fact_reasons(facts) if r]
+        placed = {'action': 'choose_client', 'client_id': client.id, 'case_id': None, 'requirement_id': None}
+        case = _case_for_year(db, client.id, facts.year)
+        if case:
+            placed['case_id'] = case.id
+        out = _suggestion(placed, 'low', facts, None, reasons, candidates=[client.id], hints=out.get('hints'))
+        out |= {'both_people': True, 'owners': owners, 'identity_conflict': True}
+        return out
+    owner = out.get('owner_identifier')
+    if owner and out.get('client_id') and identity_against(db, doc.analysis, owner, doc.proposal, strict=True):
+        out = {**out, 'action': 'choose_client', 'requirement_id': None, 'owner_identifier': None,
+               'identity_conflict': True, 'confidence': 'low',
+               'reasons': [CONFLICT] + list(out.get('reasons') or [])}
+        out.pop('existing', None)
+    return out
+
+
+def _both_people(db, numbers):
+    """(client, [client number, partner number]) when both people of one couple's file are named."""
+    if not numbers:
+        return None
+    for client in db.scalars(select(Client).where(Client.partner_identifier.in_(numbers),
+                                                  Client.identifier.in_(numbers))):
+        return client, [client.identifier, client.partner_identifier]
+    return None
+
+
+def _build_suggestion(db, doc, facts: Facts, sender_client_ids=()) -> dict:
     """A one-click filing suggestion for staff, or {} when nothing useful is known.
 
     Staff may see every client, so the suggestion always tells the truth about the document,

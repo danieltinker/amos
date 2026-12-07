@@ -97,6 +97,11 @@ def _ranked(counter, key='code'):
     return [{key: k, 'count': v} for k, v in sorted(counter.items(), key=lambda item: (-item[1], str(item[0])))]
 
 
+def _judged(run) -> bool:
+    from .judge import HOLD_CODES
+    return bool(run.filed) or run.decision_code in set(HOLD_CODES.values()) | {'model_disagrees'}
+
+
 def _partner_documents(corrections) -> int:
     return len({row.document_id for row in corrections if getattr(row, 'partner_suspected', False)})
 
@@ -193,7 +198,9 @@ def summary(db, low=None, high=None) -> dict:
     by_decision = Counter((r.decision_code or 'none') for r in latest.values())
     by_error = Counter((r.error_stage or 'unknown', r.error_type or 'unknown') for r in runs if _failed(r))
     called = [r for r in runs if _reader_called(r)]
-    verdicts = Counter(r.judge_verdict for r in latest.values() if r.judge_verdict)
+    # W16: a verdict counts only where a filing was proposed: it was filed (with a hold recorded
+    # when enforcement was off) or stopped by a judge hold. A flyer's sealed `hold` is not a hold.
+    verdicts = Counter(r.judge_verdict for r in latest.values() if r.judge_verdict and _judged(r))
     failed_checks = Counter()
     for run in latest.values():
         for check in _checks(run):
@@ -354,6 +361,15 @@ def _suppress_row(row, counts, rates=(), dicts=()):
     return out
 
 
+def _hide_tokens(row, keys, calls):
+    out = dict(row)
+    few = not isinstance(calls.get(row.get('kind'), 0), int) or calls.get(row.get('kind'), 0) < 3
+    for key in keys:
+        if isinstance(out.get(key), int):
+            out[key] = SMALL if few else int(round(out[key], -3))
+    return out
+
+
 def suppress_small_cells(report: dict) -> dict:
     """The report as it may leave the server: every per-kind count below 3 written as "<3".
     Totals, per-check and per-category counts (not tied to a kind) stay exact."""
@@ -374,7 +390,15 @@ def suppress_small_cells(report: dict) -> dict:
         _suppress_row(x, ('sufficient_calls', 'confirmed', 'caught_difference', 'no_answer',
                           'staff_wrong_after_confirm', 'needed_calls', 'unknown_calls'), ('miss_rate_upper_bound',))
         for x in r['fallback_readiness']['by_kind']]}
-    r['small_cells'] = 'per-kind counts below 3 are written as "<3"; rates of such rows are left out'
+    # W18: a per-kind token total can reveal one call; shown only from 3 calls, rounded to 1,000.
+    calls = {x['kind']: x.get('calls', 0) for x in report['reader']['by_kind']}
+    hide = lambda rows, keys: [_hide_tokens(x, keys, calls) for x in rows]  # noqa: E731
+    r['reader'] = {**r['reader'], 'by_kind': hide(r['reader']['by_kind'], ('tokens',))}
+    r['rules_to_write'] = hide(r['rules_to_write'], ('reader_tokens',))
+    r['fallback_readiness'] = {**r['fallback_readiness'], 'by_kind': hide(
+        r['fallback_readiness']['by_kind'], ('sufficient_tokens', 'confirmed_tokens'))}
+    r['small_cells'] = ('per-kind counts below 3 are written as "<3"; rates of such rows are left out; '
+                        'per-kind token totals are shown only from 3 reader calls, rounded to 1,000')
     return r
 
 

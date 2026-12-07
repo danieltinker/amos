@@ -174,6 +174,12 @@ def _check_partner(db, client, changes, strict) -> bool:
         if key in changes:
             changes[key] = changes[key].strip() or None
     number = changes.get('partner_identifier')
+    old = client.partner_identifier
+    if 'partner_identifier' in changes and old and number != old:
+        # W21: lines in the old partner's name stay theirs; nothing is re-attributed silently.
+        lines = people.lines_of(db, client.id, old)
+        if lines:
+            raise error(409, 'partner_in_use', people.in_use_message(lines))
     if number:
         problem = people.partner_number_problem(number, strict)
         if problem:

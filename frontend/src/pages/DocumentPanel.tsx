@@ -500,6 +500,16 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
         </SelectField>
       </div>
 
+      {suggestion?.both_people && suggestion.owners && suggestion.owners.length > 1 && (
+        <SelectField label="במסמך מופיעים שני בני הזוג. על שם מי המסמך?" value={owner} onChange={e => setOwner(e.target.value)} required>
+          <option value="" disabled>בחירה</option>
+          {suggestion.owners.map(number => (
+            <option key={number} value={number}>
+              {number === client?.partner_identifier ? `בן/בת הזוג (${number})` : `${client ? shortName(client.name) : 'הלקוח'} (${number})`}
+            </option>
+          ))}
+        </SelectField>
+      )}
       <details className="disclosure" open={ownerDiffers || undefined}>
         <summary><Icon name="chevron" size={16} />עוד פרטים: על שם מי המסמך ומי הוציא אותו</summary>
         <div className="field-grid">

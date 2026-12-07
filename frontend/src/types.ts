@@ -365,6 +365,9 @@ export interface Suggestion {
   candidates?: ClientRef[];
   /** Weaker signals: who sent it, what staff marked, who owns a line, a name in the text. */
   hints?: { client: ClientRef; reason: 'sender' | 'staff_hint' | 'line_owner' | 'name_in_text' | string }[];
+  /** Both people of a couple's file are named: the person chooses which of the two (W19). */
+  both_people?: boolean;
+  owners?: string[];
   /** The document already on the line, when `action == 'slot_taken'`. */
   existing?: { document_id: string; filename: string; status: DocumentStatus; created_at: number } | null;
 }
