@@ -109,7 +109,7 @@ def _digits(value) -> str | None:
 
 # Why a row of a client list is not imported (`rejected: [{row, reason_code}]`).
 REJECT_CODES = ('missing_id', 'invalid_id', 'invalid_check_digit', 'missing_name', 'formula', 'name_too_long',
-                'duplicate_id', 'invalid_partner_id', 'partner_clash')
+                'duplicate_id', 'invalid_partner_id', 'partner_clash', 'partner_has_lines')
 # Rows that are imported but that staff should look at (`warnings: [{row, code}]`).
 # `check_digit_unverified`: a 9-digit ID that fails the check digit, accepted only in the test
 # environment, whose synthetic clients have such IDs on purpose. In staging that row is rejected
@@ -377,9 +377,19 @@ def _clashes_with_office(db, rows, rejected_rows):
             clash = clash or holder(db, row['partner_identifier'], exclude_client_id=own.id if own else None)
         if clash:
             rejected_rows.append({'row': offset, 'reason_code': 'partner_clash'})
+        elif own is not None and _replaces_partner_with_lines(db, own, row):
+            # W23: the same rule as editing the client: a partner who has lines is not replaced.
+            rejected_rows.append({'row': offset, 'reason_code': 'partner_has_lines'})
         else:
             kept.append(row)
     return kept
+
+
+def _replaces_partner_with_lines(db, client, row) -> bool:
+    from .people import lines_of
+    new = row.get('partner_identifier')
+    old = client.partner_identifier
+    return bool(new and old and new != old and lines_of(db, client.id, old))
 
 
 def preview(db, data, filename, year, sheet=None, strict=True, id_column=None):
@@ -442,6 +452,8 @@ def apply(db, batch, actor):
         raise HTTPException(409, 'רשימת הלקוחות השתנתה; נדרש ייבוא מקדים מחדש')
     for row in batch.rows:
         client = db.scalar(select(Client).where(Client.identifier == row['identifier']))
+        if client is not None and _replaces_partner_with_lines(db, client, row):
+            continue        # lines appeared since the preview: nothing about this client changes
         file_number = row.get('file_number') or None
         if not client:
             client = Client(identifier=row['identifier'], name=row['name'], phone=row.get('phone') or '',

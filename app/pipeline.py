@@ -358,6 +358,9 @@ def _evaluate(db, settings, doc, data, extractor, analyzer, external, run=None) 
         # From the local result and the database only: they may feed the gate (spec §2).
         outcome.local_checks = judge.local_checks(db, doc, local, owner, found)
         outcome.sufficient = judge.sufficient(local, owner, outcome.local_checks)
+        # W17: an owner number with no readable label is not enough on its own (the reader is asked).
+        if outcome.sufficient and judge.owner_context(local, owner).detail_code == 'unlabelled':
+            outcome.sufficient = False
     outcome.run_local = _run_local(doc, local, owner, found, outcome.owner_basis) | {'sufficient': outcome.sufficient}
     with run.stage('route'):
         outcome.route = decide_route(doc, local, settings, sufficient=outcome.sufficient)
@@ -728,7 +731,9 @@ def hinted_requirement(db, doc):
 
 def _file_into_hint(db, doc, proposal, facts, req):
     """Staff chose this line at upload. After the identity check, it is preferred."""
-    if identity_against(db, doc.analysis, req.owner_identifier, doc.proposal):
+    # W22: the upload choice is a person's choice: the same strict check as a click (both people of
+    # a couple's file, or a third person, named on a single-owner form never file this way).
+    if identity_against(db, doc.analysis, req.owner_identifier, doc.proposal, strict=True):
         return False, 'identity_conflict'
     if proposal is not None and proposal.kind and proposal.kind != req.kind:
         return False, 'not_on_list'

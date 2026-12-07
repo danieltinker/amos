@@ -210,6 +210,7 @@ const IMPORT_REJECT: Table = {
   duplicate_id: 'אותו מספר זהות מופיע ביותר משורה אחת בקובץ',
   invalid_partner_id: 'מספר הזהות של בן/בת הזוג לא תקין',
   partner_clash: 'מספר זהות שכבר רשום אצל אדם אחר (לקוח או בן/בת זוג)',
+  partner_has_lines: 'בקובץ בן/בת זוג אחר, אבל לבן/בת הזוג הנוכחי יש שורות בתיק; הלקוח לא ישתנה',
 };
 export const importRejectText = from(IMPORT_REJECT, 'השורה לא נקראה כמו שצריך');
 

@@ -409,12 +409,35 @@ def build_suggestion(db, doc, facts: Facts, sender_client_ids=()) -> dict:
         out |= {'both_people': True, 'owners': owners, 'identity_conflict': True}
         return out
     owner = out.get('owner_identifier')
+    if owner and out.get('client_id') and _unlabelled_only(doc, owner):
+        # W17: the number appears with no readable label on a form issued to one person, and no second
+        # reading arrived: it may be the employer's number. No pre-fill; the person looks.
+        out = {**out, 'action': 'choose_client', 'requirement_id': None, 'owner_identifier': None,
+               'confidence': 'low', 'reasons': [UNLABELLED] + list(out.get('reasons') or [])}
+        out.pop('existing', None)
+        return out
     if owner and out.get('client_id') and identity_against(db, doc.analysis, owner, doc.proposal, strict=True):
         out = {**out, 'action': 'choose_client', 'requirement_id': None, 'owner_identifier': None,
                'identity_conflict': True, 'confidence': 'low',
                'reasons': [CONFLICT] + list(out.get('reasons') or [])}
         out.pop('existing', None)
     return out
+
+
+UNLABELLED = 'מספר הזהות מופיע במסמך בלי כותרת שמסבירה של מי הוא (ייתכן שזה מספר המעסיק); צריך לבדוק של מי המסמך'
+
+
+def _unlabelled_only(doc, owner) -> bool:
+    """The owner's number appears only unlabelled, on a single-owner form, and the second reading the
+    gate allowed did not arrive (an outage, a pause, a failed reply). With the reader switched off
+    altogether the suggestion is as in 0.2.0: scans whose label OCR lost still get their one-click."""
+    from .identity import single_owner
+    analysis = doc.analysis or {}
+    contexts = {h.get('context') for h in analysis.get('identifiers') or [] if h.get('value') == owner}
+    if not contexts or 'person_id' in contexts or not single_owner(analysis, doc.proposal):
+        return False
+    allowed = bool((analysis.get('route') or {}).get('external'))
+    return allowed and not (analysis.get('external') or {}).get('ok')
 
 
 def _both_people(db, numbers):
