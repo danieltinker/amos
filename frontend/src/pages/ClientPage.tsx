@@ -212,7 +212,7 @@ function RequirementRow({ requirement, caseData, onOpenDocument, onUpload, onCha
         <span className="grow">
           <b>{requirement.label}</b>
           <span className="muted small">
-            {[requirement.issuer, owner ? `של ת״ז ${owner}` : '', requirement.reason].filter(Boolean).join(' · ')}
+            {[requirement.issuer, owner ? (owner === caseData.client?.partner_identifier ? `של בן/בת הזוג${caseData.client?.partner_name ? ` (${caseData.client.partner_name})` : ''}` : `של ת״ז ${owner}`) : '', requirement.reason].filter(Boolean).join(' · ')}
           </span>
         </span>
         <Status tone={status.tone} label={status.label} />
@@ -331,6 +331,7 @@ function AddRequirement({ caseData, onAdded }: { caseData: CaseData; onAdded: ()
   const [issuer, setIssuer] = useState('');
   const { busy, error, run } = useAction();
   const identifier = caseData.client?.identifier ?? '';
+  const partner = caseData.client?.partner_identifier ?? '';
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -365,6 +366,12 @@ function AddRequirement({ caseData, onAdded }: { caseData: CaseData; onAdded: ()
         </SelectField>
         <TextField label="מי הוציא את המסמך (לא חובה)" hint="כשיש כמה מעסיקים או בנקים" value={issuer} onChange={e => setIssuer(e.target.value)} />
       </div>
+      {partner && (
+        <SelectField label="על שם מי המסמך" value={owner === partner ? 'partner' : 'client'} onChange={e => setOwner(e.target.value === 'partner' ? partner : '')}>
+          <option value="client">{caseData.client?.name ?? 'הלקוח'}</option>
+          <option value="partner">{`בן/בת הזוג${caseData.client?.partner_name ? ` (${caseData.client.partner_name})` : ''}`}</option>
+        </SelectField>
+      )}
       <details className="disclosure">
         <summary><Icon name="chevron" size={16} />המסמך על שם מישהו אחר במשפחה?</summary>
         <TextField label="ת״ז של מי שהמסמך על שמו" value={owner} placeholder={identifier} onChange={e => setOwner(e.target.value.replace(/\D/g, '').slice(0, 9))} inputMode="numeric" dir="ltr" />
@@ -455,6 +462,9 @@ function DetailsCard({ client, onSaved }: { client: ClientRecord; onSaved: () =>
           <EditDetails client={client} onDone={async saved => { setEditing(false); if (saved) await onSaved(); }} />
         ) : (
           <dl className="details">
+            <dt>בן/בת זוג</dt><dd>{client.partner_identifier || client.partner_name
+              ? <>{client.partner_name || 'ללא שם'}{client.partner_identifier && <> · <span className="ltr">{client.partner_identifier}</span></>}</>
+              : 'לא הוזן'}</dd>
             <dt>טלפון</dt><dd><span className="ltr">{client.phone ? formatPhone(client.phone) : 'לא הוזן'}</span></dd>
             <dt>מייל</dt><dd><span className="ltr">{client.email || 'לא הוזן'}</span></dd>
             <dt>עיסוק</dt><dd>{client.occupation || 'לא הוזן'}</dd>
@@ -468,7 +478,7 @@ function DetailsCard({ client, onSaved }: { client: ClientRecord; onSaved: () =>
 }
 
 function EditDetails({ client, onDone }: { client: ClientRecord; onDone: (saved: boolean) => Promise<void> }) {
-  const [form, setForm] = useState({ ...client });
+  const [form, setForm] = useState({ ...client, partner_identifier: client.partner_identifier ?? '', partner_name: client.partner_name ?? '' });
   const { busy, error, run } = useAction();
   const notify = useToast();
 
@@ -484,6 +494,8 @@ function EditDetails({ client, onDone }: { client: ClientRecord; onDone: (saved:
         sector: form.sector,
         entity_type: form.entity_type,
         license: form.license,
+        partner_identifier: form.partner_identifier ?? '',
+        partner_name: (form.partner_name ?? '').trim(),
       }),
     );
     if (saved) {
@@ -498,6 +510,14 @@ function EditDetails({ client, onDone }: { client: ClientRecord; onDone: (saved:
       <TextField label="טלפון" type="tel" dir="ltr" value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} />
       <TextField label="מייל" type="email" dir="ltr" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} />
       <TextField label="עיסוק" value={form.occupation} onChange={e => setForm({ ...form, occupation: e.target.value })} />
+      <fieldset className="stack">
+        <legend>בן/בת זוג (לא חובה)</legend>
+        <p className="muted small">כשבתיק יש שני בני זוג: מסמכים עם מספר הזהות של בן/בת הזוג ישויכו לתיק הזה, על שם בן/בת הזוג.</p>
+        <TextField label="שם בן/בת הזוג" value={form.partner_name ?? ''} onChange={e => setForm({ ...form, partner_name: e.target.value })} />
+        <TextField label="ת״ז בן/בת הזוג" dir="ltr" inputMode="numeric" value={form.partner_identifier ?? ''}
+          hint="9 ספרות. אפשר להשאיר ריק."
+          onChange={e => setForm({ ...form, partner_identifier: e.target.value.replace(/\D/g, '').slice(0, 9) })} />
+      </fieldset>
       <SelectField label="סוג הפעילות" value={form.sector} onChange={e => setForm({ ...form, sector: e.target.value as Sector })}>
         {SECTORS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </SelectField>

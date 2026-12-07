@@ -19,7 +19,7 @@ SYSTEM_ACTORS = {'worker', 'auto', 'connector', 'system'}
 CLIENT_DOCUMENT_FIELDS = ['id', 'case_id', 'filename', 'mime', 'pages', 'source', 'status',
                           'requirement_id', 'version', 'created_at', 'explanation']
 CLIENT_PUBLIC_FIELDS = ['id', 'name', 'identifier', 'entity_type', 'sector', 'occupation', 'phone',
-                        'email', 'license', 'version']
+                        'email', 'license', 'version', 'partner_identifier', 'partner_name']
 
 
 from ..triage import DISMISSED_EXPLANATION as PORTAL_DISMISSED
@@ -129,7 +129,11 @@ def case_data(db,c,client_view=False,viewer=None):
 def client_brief(client):
     if not client:
         return None
-    return {'id': client.id, 'name': client.name, 'identifier': client.identifier}
+    out = {'id': client.id, 'name': client.name, 'identifier': client.identifier}
+    if client.partner_identifier:
+        # Staff only (suggestions, inbox): a couple's file accepts the partner's lines too.
+        out['partner_identifier'] = client.partner_identifier
+    return out
 
 
 def requirement_brief(r):

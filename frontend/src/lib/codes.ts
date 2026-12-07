@@ -208,6 +208,8 @@ const IMPORT_REJECT: Table = {
   formula: 'בתא יש נוסחה במקום ערך',
   name_too_long: 'השם ארוך מדי',
   duplicate_id: 'אותו מספר זהות מופיע ביותר משורה אחת בקובץ',
+  invalid_partner_id: 'מספר הזהות של בן/בת הזוג לא תקין',
+  partner_clash: 'מספר זהות שכבר רשום אצל אדם אחר (לקוח או בן/בת זוג)',
 };
 export const importRejectText = from(IMPORT_REJECT, 'השורה לא נקראה כמו שצריך');
 

@@ -21,8 +21,9 @@ def known_people(db, numbers) -> set[str]:
     if not numbers:
         return set()
     clients = db.scalars(select(Client.identifier).where(Client.identifier.in_(numbers)))
+    partners = db.scalars(select(Client.partner_identifier).where(Client.partner_identifier.in_(numbers)))
     owners = db.scalars(select(Requirement.owner_identifier).where(Requirement.owner_identifier.in_(numbers)))
-    return set(clients) | set(owners)
+    return set(clients) | set(partners) | set(owners)
 
 
 def evidence(db, analysis, proposal=None) -> list[str]:

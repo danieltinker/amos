@@ -205,8 +205,8 @@ def check_identity(db, doc, req, override_reason, actor):
 
 def _check_other_owner(db, doc, case, client, req, req_created, payload, actor):
     """Principle B: a NEW line for someone other than the case's client needs a reason."""
-    if not req_created or req.owner_identifier == client.identifier:
-        return
+    if not req_created or req.owner_identifier in (client.identifier, client.partner_identifier):
+        return      # the client's own line, or the partner's on a couple's file
     reason = (payload.other_owner_reason or '').strip()
     if len(reason) < MIN_REASON:
         db.rollback()
@@ -239,6 +239,8 @@ def assign(db, document_id, payload, actor):
     if doc.version != payload.version:
         fail(409, 'conflict', 'עובדת אחרת עדכנה את המסמך; רעננו')
     before = corrections.snapshot(db, doc)
+    # Judged before any new line exists: a line created now for that number makes it "known".
+    suspected = corrections.partner_suspected(db, doc, client)
     case, case_created = _find_case(db, client, payload.year, payload.create_case)
     move = _check_move(db, doc, case, payload, actor)
     owner = payload.owner_identifier or client.identifier
@@ -301,7 +303,8 @@ def assign(db, document_id, payload, actor):
     if moved:
         _drop_upload_hints(doc)
     corrections.record(db, doc, before, 'move' if moved else 'assign', actor, kind=payload.kind,
-                       year=payload.year, owner=owner, requirement_id=req.id)
+                       year=payload.year, owner=owner, requirement_id=req.id,
+                       partner_suspected=suspected)
     audit(db, actor, 'document_assigned', doc.id, case_id=case.id, requirement_id=req.id,
           kind=payload.kind, year=payload.year, created_case=case_created, created_requirement=req_created,
           replaced=replaced.id if replaced is not None else None)

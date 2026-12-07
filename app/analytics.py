@@ -97,6 +97,10 @@ def _ranked(counter, key='code'):
     return [{key: k, 'count': v} for k, v in sorted(counter.items(), key=lambda item: (-item[1], str(item[0])))]
 
 
+def _partner_documents(corrections) -> int:
+    return len({row.document_id for row in corrections if getattr(row, 'partner_suspected', False)})
+
+
 def _per_document(corrections):
     """document id -> (worst category, the kind staff chose last)."""
     grouped = defaultdict(list)
@@ -222,6 +226,7 @@ def summary(db, low=None, high=None) -> dict:
                   'by_check': [{'code': code, 'failed': n} for code, n in
                                sorted(failed_checks.items(), key=lambda item: (-item[1], item[0]))]},
         'corrections': {'total': len(corrections), 'documents': len(per_doc),
+                        'partner_suspected': _partner_documents(corrections),
                         'by_category': _ranked(Counter(cat for cat, _ in per_doc.values()), 'category'),
                         'by_kind': [{'kind': k, 'total': v[0], 'wrong': v[1]}
                                     for k, v in sorted(by_kind.items(), key=lambda item: (-item[1][1], item[0]))]},
@@ -268,7 +273,7 @@ CSV_COLUMNS = ['record', 'document_id', 'at', 'attempt', 'channel', 'route_allow
                'reader_outcome', 'reader_model', 'tokens_in', 'tokens_out', 'judge_verdict', 'failed_checks',
                'decision_code', 'filed', 'error_stage', 'error_type', 'duration_ms', 'local_kind',
                'action', 'prior', 'category', 'kind_equal', 'year_equal', 'owner_equal', 'line_equal',
-               'kind_local', 'kind_reader', 'kind_staff', 'wrong_stages']
+               'kind_local', 'kind_reader', 'kind_staff', 'wrong_stages', 'partner_suspected']
 
 
 def _cell(value):
@@ -301,7 +306,7 @@ def export_csv(db) -> str:
                'prior': c.prior, 'category': c.category, 'kind_equal': c.kind_equal, 'year_equal': c.year_equal,
                'owner_equal': c.owner_equal, 'line_equal': c.line_equal, 'kind_local': c.kind_local,
                'kind_reader': c.kind_reader, 'kind_staff': c.kind_staff,
-               'wrong_stages': ' '.join(c.wrong_stages or [])}
+               'wrong_stages': ' '.join(c.wrong_stages or []), 'partner_suspected': c.partner_suspected}
         writer.writerow([_cell(row.get(col)) for col in CSV_COLUMNS])
     return out.getvalue()
 
@@ -522,6 +527,9 @@ def learning_report_exact(db) -> dict:
         'per_kind': per_kind,
         'per_check': per_check,
         'corrections_by_category': {c: sum(1 for cat, _ in per_doc.values() if cat == c) for c in CATEGORIES},
+        # Filed by staff under a client with no partner entered, the document's person ID unknown:
+        # probably a partner not yet entered on a couple's file (documents).
+        'partner_not_entered': _partner_documents(corrections),
         'kind_confusion': [{'local': a, 'reader': b, 'staff': c, 'count': n}
                            for (a, b, c), n in sorted(confusion.items(), key=lambda item: (-item[1], item[0]))],
         'wrong_stage_by_category': {cat: dict(sorted(c.items())) for cat, c in sorted(stages.items())},
@@ -628,6 +636,7 @@ def report_markdown(report: dict) -> str:
     lines += ['', '## Corrections by category (worst per document)', '']
     for category, n in report['corrections_by_category'].items():
         lines.append(f'- {category}: {n}')
+    lines += ['', f"Probably a partner not yet entered on the client's file: {report.get('partner_not_entered', 0)} documents."]
     lines += ['', '## Which stage was wrong', '']
     for category, stages in report['wrong_stage_by_category'].items():
         lines.append(f"- {category}: " + ', '.join(f'{s} {n}' for s, n in stages.items()))

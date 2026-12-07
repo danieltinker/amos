@@ -20,7 +20,7 @@ function RowList({ title, rows, note }: { title: string; rows: ImportRow[]; note
         {note && <p className="muted small">{note}</p>}
         {rows.length ? (
           <ul className="import-rows">
-            {rows.slice(0, 50).map(row => <li key={row.identifier}><b>{shortName(row.name)}</b> <span className="muted ltr">{row.identifier}</span>{row.staff_renamed && <span className="muted small"> · יחליף שם שהצוות שינה ידנית ({row.current_name})</span>}</li>)}
+            {rows.slice(0, 50).map(row => <li key={row.identifier}><b>{shortName(row.name)}</b> <span className="muted ltr">{row.identifier}</span>{row.staff_renamed && <span className="muted small"> · יחליף שם שהצוות שינה ידנית ({row.current_name})</span>}{row.partner_identifier && <span className="muted small"> · בן/בת זוג: {row.partner_name ? `${shortName(row.partner_name)} ` : ''}<span className="ltr">{row.partner_identifier}</span></span>}</li>)}
             {rows.length > 50 && <li className="muted">ועוד {rows.length - 50}</li>}
           </ul>
         ) : <p className="muted">אין.</p>}

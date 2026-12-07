@@ -5,7 +5,7 @@ these. Nothing here sends bytes anywhere.
 """
 from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from .analysis.types import normalize
 from .contracts import KINDS
@@ -59,14 +59,17 @@ def scope_for(db, doc) -> Scope:
 
 
 def known_identifiers(db, case_ids, identifiers) -> set[str]:
-    """Identifiers that are a requirement owner or the client of a case in scope."""
+    """Identifiers that are a requirement owner, the client, or the client's partner, of a case
+    in scope. A partner's number resolves to the couple's file; its lines are the partner's own."""
     if not case_ids or not identifiers:
         return set()
     owners = db.scalars(select(Requirement.owner_identifier).where(
         Requirement.case_id.in_(case_ids), Requirement.owner_identifier.in_(identifiers)))
     clients = db.scalars(select(Client.identifier).join(Case, Case.client_id == Client.id).where(
         Case.id.in_(case_ids), Client.identifier.in_(identifiers)))
-    return set(owners) | set(clients)
+    partners = db.scalars(select(Client.partner_identifier).join(Case, Case.client_id == Client.id).where(
+        Case.id.in_(case_ids), Client.partner_identifier.in_(identifiers)))
+    return set(owners) | set(clients) | set(partners)
 
 
 def resolve_owner(db, scope: Scope, identifiers) -> tuple[str | None, list[str]]:
@@ -180,8 +183,21 @@ def identifier_clients(db, identifiers) -> dict[str, str]:
     These are the only `candidates` (V11)."""
     if not identifiers:
         return {}
-    return {client.id: client.identifier
-            for client in db.scalars(select(Client).where(Client.identifier.in_(identifiers)))}
+    found = {client.id: client.identifier
+             for client in db.scalars(select(Client).where(Client.identifier.in_(identifiers)))}
+    # A partner's number names the couple's file, with the partner as the line owner. When both
+    # people's numbers are in the document, the registered client's number is kept.
+    for client in db.scalars(select(Client).where(Client.partner_identifier.in_(identifiers))):
+        found.setdefault(client.id, client.partner_identifier)
+    return found
+
+
+def partner_clients(db, identifiers) -> dict[str, str]:
+    """client_id -> partner number, for the clients whose partner's number is in the document."""
+    if not identifiers:
+        return {}
+    return {client.id: client.partner_identifier
+            for client in db.scalars(select(Client).where(Client.partner_identifier.in_(identifiers)))}
 
 
 def line_owner_clients(db, identifiers, kind, year) -> dict[str, str]:
@@ -392,7 +408,10 @@ def build_suggestion(db, doc, facts: Facts, sender_client_ids=()) -> dict:
 
     if len(named) == 1:
         client_id, owner = named[0], by_identifier[named[0]]
-        reasons.append(f'ת״ז {owner} מופיעה במסמך')
+        if partner_clients(db, [owner]).get(client_id) == owner:
+            reasons.append(f'ת״ז {owner} של בן/בת הזוג בתיק מופיעה במסמך')
+        else:
+            reasons.append(f'ת״ז {owner} מופיעה במסמך')
         reasons += [r for r in (kind_reason, year_reason) if r]
         placed = _place(db, client_id, facts, owner, reasons)
         confidence = 'high' if facts.kind and facts.year else 'medium'
@@ -405,7 +424,7 @@ def build_suggestion(db, doc, facts: Facts, sender_client_ids=()) -> dict:
         return _suggestion(placed, 'medium', facts, None, reasons, candidates=named, hints=hint_list)
 
     unknown_ids = [i for i in facts.valid_identifiers if not db.scalar(
-        select(Client.id).where(Client.identifier == i))]
+        select(Client.id).where(or_(Client.identifier == i, Client.partner_identifier == i)))]
     line_owners = {h['client_id'] for h in hint_list if h['reason'] == 'line_owner'}
     if unknown_ids and not line_owners:
         reasons.append(f'ת״ז {unknown_ids[0]} מופיעה במסמך ואינה ברשימת הלקוחות')

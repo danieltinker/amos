@@ -68,6 +68,11 @@ FILE_NUMBER_HEADERS = {_header(h) for h in FILE_NUMBER_HEADERS}
 NAME_HEADERS = {_header(h) for h in NAME_HEADERS}
 PHONE_HEADERS = {_header(h) for h in PHONE_HEADERS}
 EMAIL_HEADERS = {_header(h) for h in EMAIL_HEADERS}
+# A couple's file: optional partner columns ("ת.ז בן/בת זוג" and a name).
+_PARTNER = ('בן זוג', 'בת זוג', 'בן/בת זוג', 'בן או בת זוג', 'בן־זוג', 'בת־זוג')
+PARTNER_ID_HEADERS = {_header(f'{id_word} {who}') for id_word in ('ת.ז', 'ת.ז.', 'ת"ז', 'תז', 'תעודת זהות', 'מספר זהות')
+                      for who in _PARTNER}
+PARTNER_NAME_HEADERS = {_header(f'שם {who}') for who in _PARTNER}
 MAX_EMPTY_RUN = 1000      # this many empty rows in a row: the rest of the sheet is formatting only
 
 
@@ -104,7 +109,7 @@ def _digits(value) -> str | None:
 
 # Why a row of a client list is not imported (`rejected: [{row, reason_code}]`).
 REJECT_CODES = ('missing_id', 'invalid_id', 'invalid_check_digit', 'missing_name', 'formula', 'name_too_long',
-                'duplicate_id')
+                'duplicate_id', 'invalid_partner_id', 'partner_clash')
 # Rows that are imported but that staff should look at (`warnings: [{row, code}]`).
 # `check_digit_unverified`: a 9-digit ID that fails the check digit, accepted only in the test
 # environment, whose synthetic clients have such IDs on purpose. In staging that row is rejected
@@ -215,6 +220,10 @@ def _columns(headers, body):
             found['email'] = index
         elif text in FILE_NUMBER_HEADERS and 'file_number' not in found:
             found['file_number'] = index
+        elif text in PARTNER_ID_HEADERS and 'partner_identifier' not in found:
+            found['partner_identifier'] = index
+        elif text in PARTNER_NAME_HEADERS and 'partner_name' not in found:
+            found['partner_name'] = index
     case_number = next((i for i, t in enumerate(texts) if t == CASE_NUMBER), None)
     if case_number is not None:
         if 'identifier' not in found and _mostly_valid_ids(body, case_number):
@@ -268,7 +277,7 @@ def _find_header(table, id_column=None):
     return None, None
 
 
-def parse(table, strict=True, id_column=None):
+def _parse(table, strict=True, id_column=None):
     """(good rows, rejected [{row, reason_code}], warnings [{row, code}]) from a table whose header is
     somewhere near the top. `strict` (staging) rejects a 9-digit ID with a wrong check digit; otherwise
     (test) it is imported with a warning."""
@@ -283,6 +292,7 @@ def parse(table, strict=True, id_column=None):
 
     if len(table) - position - 1 > MAX_ROWS:
         _fail('row_count', 'בקובץ יותר מ־10,000 שורות של לקוחות. חלקו אותו לכמה קבצים')
+    with_partner = 'partner_identifier' in columns or 'partner_name' in columns
     candidates, rejected = [], []
     for offset, values in table[position + 1:]:
         identifier, problem = normalize_id(cell(values, 'identifier'))
@@ -297,26 +307,79 @@ def parse(table, strict=True, id_column=None):
             problem = 'formula'
         if problem is None and len(name) > 120:
             problem = 'name_too_long'
+        partner = partner_name = None
+        if problem is None and with_partner:
+            partner, partner_name, problem = _partner(cell(values, 'partner_identifier'),
+                                                      _text(cell(values, 'partner_name')), identifier, strict)
         if problem:
             rejected.append({'row': offset, 'reason_code': problem})
             continue
-        candidates.append((offset, {'identifier': identifier, 'name': name, 'file_number': file_number,
-                                    'phone': _text(cell(values, 'phone'))[:30],
-                                    'email': _text(cell(values, 'email'))[:160]}))
+        row = {'identifier': identifier, 'name': name, 'file_number': file_number,
+               'phone': _text(cell(values, 'phone'))[:30], 'email': _text(cell(values, 'email'))[:160]}
+        if with_partner:
+            row |= {'partner_identifier': partner, 'partner_name': partner_name}
+        candidates.append((offset, row))
     counts = {}
     for _, row in candidates:
         counts[row['identifier']] = counts.get(row['identifier'], 0) + 1
+    partners = {}
+    for _, row in candidates:
+        if row.get('partner_identifier'):
+            partners[row['partner_identifier']] = partners.get(row['partner_identifier'], 0) + 1
     rows = []
     for offset, row in candidates:
+        number = row.get('partner_identifier')
         if counts[row['identifier']] > 1:
             rejected.append({'row': offset, 'reason_code': 'duplicate_id'})
+        elif number and (number in counts or partners[number] > 1):
+            # One number is one person: another row's client, or two rows' partner.
+            rejected.append({'row': offset, 'reason_code': 'partner_clash'})
         else:
-            rows.append(row)
+            rows.append((offset, row))
     rejected.sort(key=lambda r: r['row'])
-    kept = {id(row) for row in rows}
+    kept = {id(row) for _, row in rows}
     warnings = [{'row': offset, 'code': 'check_digit_unverified'} for offset, row in candidates
                 if id(row) in kept and not id_check_digit_valid(row['identifier'])]
     return rows, rejected, warnings
+
+
+def parse(table, strict=True, id_column=None):
+    """(good rows, rejected [{row, reason_code}], warnings [{row, code}]); see `_parse`."""
+    rows, rejected, warnings = _parse(table, strict, id_column)
+    return [row for _, row in rows], rejected, warnings
+
+
+def _partner(value, name, identifier, strict):
+    """(partner number or None, partner name or None, problem or None) for one row."""
+    if value is None or not _text(value):
+        return None, (name[:120] or None), None
+    number, problem = normalize_id(value)
+    if problem or (strict and not id_check_digit_valid(number)):
+        return None, None, 'invalid_partner_id'
+    if number == identifier:
+        return None, None, 'partner_clash'
+    if name.startswith(FORMULA):
+        return None, None, 'formula'
+    return number, (name[:120] or None), None
+
+
+def _clashes_with_office(db, rows, rejected_rows):
+    """Drop rows whose numbers another client already holds in the other role."""
+    from .people import holder
+    kept = []
+    for offset, row in rows:
+        own = db.scalar(select(Client).where(Client.identifier == row['identifier']))
+        clash = None
+        held = holder(db, row['identifier'], exclude_client_id=own.id if own else None)
+        if held:
+            clash = held
+        if row.get('partner_identifier'):
+            clash = clash or holder(db, row['partner_identifier'], exclude_client_id=own.id if own else None)
+        if clash:
+            rejected_rows.append({'row': offset, 'reason_code': 'partner_clash'})
+        else:
+            kept.append(row)
+    return kept
 
 
 def preview(db, data, filename, year, sheet=None, strict=True, id_column=None):
@@ -325,7 +388,9 @@ def preview(db, data, filename, year, sheet=None, strict=True, id_column=None):
     table, chosen, names = _read_table(data, filename, year, sheet)
     if not table:
         _fail('row_count', 'הקובץ ריק')
-    rows, rejected, warnings = parse(table, strict, id_column)
+    numbered, rejected, warnings = _parse(table, strict, id_column)
+    rows = _clashes_with_office(db, numbered, rejected)
+    rejected.sort(key=lambda r: r['row'])
     if not rows:
         raise HTTPException(422, {'code': 'no_valid_rows', 'rejected': rejected[:500],
                                   'message': 'לא נמצאה בקובץ אף שורה תקינה לייבוא'})
@@ -334,7 +399,9 @@ def preview(db, data, filename, year, sheet=None, strict=True, id_column=None):
 
     def changed(row):
         client = old[row['identifier']]
-        return client.name != row['name'] or (row['file_number'] and row['file_number'] != client.file_number)
+        return (client.name != row['name'] or (row['file_number'] and row['file_number'] != client.file_number)
+                or (row.get('partner_identifier') and row['partner_identifier'] != client.partner_identifier)
+                or (row.get('partner_name') and row['partner_name'] != client.partner_name))
 
     renamed_by_staff = _renamed_by_staff(db)
 
@@ -378,7 +445,9 @@ def apply(db, batch, actor):
         file_number = row.get('file_number') or None
         if not client:
             client = Client(identifier=row['identifier'], name=row['name'], phone=row.get('phone') or '',
-                            email=row.get('email') or '', file_number=file_number)
+                            email=row.get('email') or '', file_number=file_number,
+                            partner_identifier=row.get('partner_identifier') or None,
+                            partner_name=row.get('partner_name') or None)
             db.add(client)
             db.flush()
         else:
@@ -389,6 +458,11 @@ def apply(db, batch, actor):
             if file_number and client.file_number != file_number:
                 client.file_number = file_number
                 touched = True
+            # A file without partner columns, or an empty cell, never removes a partner.
+            for key in ('partner_identifier', 'partner_name'):
+                if row.get(key) and getattr(client, key) != row[key]:
+                    setattr(client, key, row[key])
+                    touched = True
             if touched:
                 client.version += 1
         if not db.scalar(select(Case).where(Case.client_id == client.id, Case.year == batch.year)):

@@ -201,6 +201,9 @@ export interface ClientRecord {
   license: string;
   version: number;
   sector_label?: string;
+  /** A couple's file: the second person's ID number and name (both optional). */
+  partner_identifier?: string | null;
+  partner_name?: string | null;
 }
 
 export interface ProfitSuggestion {
@@ -285,6 +288,8 @@ export interface ImportRow {
   name: string;
   phone?: string;
   email?: string;
+  partner_identifier?: string | null;
+  partner_name?: string | null;
   /** In `changed`: the name the client has now. */
   current_name?: string;
   /** In `changed`: a staff member edited this name by hand, and applying replaces it. */
@@ -337,6 +342,8 @@ export interface ClientRef {
   id: string;
   name: string;
   identifier: string;
+  /** Present only on a couple's file. */
+  partner_identifier?: string | null;
 }
 
 export interface Suggestion {
@@ -590,6 +597,9 @@ export interface ClientPatch {
   phone?: string;
   email?: string;
   license?: string;
+  /** '' removes the partner. */
+  partner_identifier?: string;
+  partner_name?: string;
 }
 
 export interface NewCaseRequest {

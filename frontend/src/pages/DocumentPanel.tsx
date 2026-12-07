@@ -371,7 +371,8 @@ function AssignForm({ detail, autoFocusClient, moving, onDone, onCancelMove }: A
 
   const arrival = detail.arrival_client ?? null;
   const movingFromPortal = Boolean(arrival && client && arrival.id !== client.id && detail.source === 'portal');
-  const otherOwner = Boolean(client && owner && owner !== client.identifier && target.requirements.length === 0);
+  // The partner on a couple's file is not "someone else": lines in the partner's name need no reason.
+  const otherOwner = Boolean(client && owner && owner !== client.identifier && owner !== client.partner_identifier && target.requirements.length === 0);
 
   async function assign(extra: typeof reasons = reasons) {
     if (!client) return;
