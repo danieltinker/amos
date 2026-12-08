@@ -124,7 +124,8 @@ def latest_run_id(db, document_id):
                      .order_by(PipelineRun.started_at.desc(), PipelineRun.attempt.desc()).limit(1))
 
 
-def record(db, doc, snap: Snapshot, action, actor, *, kind=None, year=None, owner=None, requirement_id=None):
+def record(db, doc, snap: Snapshot, action, actor, *, kind=None, year=None, owner=None, requirement_id=None,
+           partner_suspected=False):
     """Add one correction row (the caller commits). `kind`, `year`, `owner` and `requirement_id`
     are what the person chose; all None for an action that chooses nothing (unassign, dismiss)."""
     proposed = snap.proposed
@@ -141,12 +142,27 @@ def record(db, doc, snap: Snapshot, action, actor, *, kind=None, year=None, owne
                      kind_local=snap.kind_local, kind_reader=snap.kind_reader,
                      kind_staff=kind if chooses else None,
                      wrong_stages=_wrong_stages(snap, category, equal, kind if chooses else None,
-                                                year if chooses else None))
+                                                year if chooses else None),
+                     partner_suspected=bool(partner_suspected))
     db.add(row)
     # Freeze the system's proposal so later actions compare with it, not with a person's choice.
     if not isinstance((doc.analysis or {}).get('system_proposal'), dict):
         doc.analysis = {**(doc.analysis or {}), 'system_proposal': dict(proposed)}
     return row
+
+
+def partner_suspected(db, doc, client) -> bool:
+    """Staff filed this under a client with no partner entered, and the document's person ID
+    (labelled, valid check digit) belongs to nobody known: probably the partner, not yet entered."""
+    from .identity import known_people
+    if client is None or client.partner_identifier:
+        return False
+    hits = (doc.analysis or {}).get('identifiers') or []
+    people = {h.get('value') for h in hits if h.get('context') == 'person_id' and h.get('checksum_valid')
+              and h.get('value')}
+    if not people:
+        return False
+    return bool(people - known_people(db, people))
 
 
 def worst(categories) -> str:

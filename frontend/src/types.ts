@@ -201,6 +201,9 @@ export interface ClientRecord {
   license: string;
   version: number;
   sector_label?: string;
+  /** A couple's file: the second person's ID number and name (both optional). */
+  partner_identifier?: string | null;
+  partner_name?: string | null;
 }
 
 export interface ProfitSuggestion {
@@ -285,6 +288,8 @@ export interface ImportRow {
   name: string;
   phone?: string;
   email?: string;
+  partner_identifier?: string | null;
+  partner_name?: string | null;
   /** In `changed`: the name the client has now. */
   current_name?: string;
   /** In `changed`: a staff member edited this name by hand, and applying replaces it. */
@@ -337,6 +342,8 @@ export interface ClientRef {
   id: string;
   name: string;
   identifier: string;
+  /** Present only on a couple's file. */
+  partner_identifier?: string | null;
 }
 
 export interface Suggestion {
@@ -358,6 +365,9 @@ export interface Suggestion {
   candidates?: ClientRef[];
   /** Weaker signals: who sent it, what staff marked, who owns a line, a name in the text. */
   hints?: { client: ClientRef; reason: 'sender' | 'staff_hint' | 'line_owner' | 'name_in_text' | string }[];
+  /** Both people of a couple's file are named: the person chooses which of the two (W19). */
+  both_people?: boolean;
+  owners?: string[];
   /** The document already on the line, when `action == 'slot_taken'`. */
   existing?: { document_id: string; filename: string; status: DocumentStatus; created_at: number } | null;
 }
@@ -590,6 +600,9 @@ export interface ClientPatch {
   phone?: string;
   email?: string;
   license?: string;
+  /** '' removes the partner. */
+  partner_identifier?: string;
+  partner_name?: string;
 }
 
 export interface NewCaseRequest {

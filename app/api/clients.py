@@ -6,12 +6,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
+from .. import people
 from ..contacts import contacts_for_client, grant_enrolled_contacts, grant_open_cases
 from ..contracts import SECTORS, KINDS, NewClient
 from ..db import Case, Client, Contact, Requirement, audit
 from ..security import staff
 from ..senders import find_contact, normalize_email, normalize_phone
-from .deps import auth, error, factory_of, require_staff
+from .deps import auth, error, factory_of, require_staff, settings_of
 from .serializers import CLIENT_PUBLIC_FIELDS, case_data, contact_data
 
 router = APIRouter()
@@ -28,6 +29,9 @@ class ClientPatch(BaseModel):
     email: str | None = Field(default=None, max_length=160)
     license: str | None = Field(default=None, max_length=120)
     needs_capital: bool | None = None
+    # A couple's file: the partner's ID number and name; an empty string removes them.
+    partner_identifier: str | None = Field(default=None, pattern=r'^(\d{9})?$')
+    partner_name: str | None = Field(default=None, max_length=120)
 
 
 class NewCase(BaseModel):
@@ -67,6 +71,8 @@ def add_client(payload:NewClient,request:Request):
         a=auth(request,db);staff(a)
         if any(k not in KINDS for k in payload.requirements): raise HTTPException(422,'סוג חומר לא מוכר')
         if db.scalar(select(Client).where(Client.identifier==payload.identifier)): raise HTTPException(409,'מזהה לקוח כבר קיים')
+        clash=people.holder(db,payload.identifier)
+        if clash: raise error(409,'identity_in_use',people.clash_message(*clash))
         c=Client(**payload.model_dump(exclude={'year','requirements','enroll_contact'}));db.add(c);db.flush()
         case=Case(client_id=c.id,year=payload.year);db.add(case);db.flush()
         for k in set(payload.requirements): db.add(Requirement(case_id=case.id,kind=k,label=KINDS[k],owner_identifier=c.identifier))
@@ -89,7 +95,7 @@ def client_row(db, client, year=None):
     if year:
         query = query.where(Case.year == year)
     out = {k: getattr(client, k) for k in ['id', 'name', 'identifier', 'phone', 'email', 'occupation',
-                                           'sector', 'entity_type', 'version']}
+                                           'sector', 'entity_type', 'version', 'partner_identifier', 'partner_name']}
     out['sector_label'] = SECTORS.get(client.sector, SECTORS['other'])
     out['cases'] = [_case_summary(db, case) for case in db.scalars(query)]
     return out
@@ -143,14 +149,48 @@ def patch_client(client_id: str, payload: ClientPatch, request: Request):
         require_staff(a)
         client = _load_client(db, client_id)
         changes = {k: v for k, v in payload.model_dump(exclude={'version'}).items() if v is not None}
-        changed = db.execute(update(Client).where(Client.id == client.id, Client.version == payload.version)
-                             .values(**changes, version=Client.version + 1))
+        partner_changed = _check_partner(db, client, changes, strict=not settings_of(request).is_test)
+        try:
+            changed = db.execute(update(Client).where(Client.id == client.id, Client.version == payload.version)
+                                 .values(**changes, version=Client.version + 1))
+        except IntegrityError:
+            db.rollback()
+            raise error(409, 'identity_in_use', 'מספר הזהות הזה כבר רשום אצל לקוח אחר. מספר זהות יכול להופיע רק פעם אחת.')
         if not changed.rowcount:
             raise error(409, 'conflict', 'פרטי הלקוח עודכנו בינתיים; רעננו')
         audit(db, a.actor_id, 'client_updated', client.id, fields=sorted(changes))
+        if partner_changed:
+            # The partner's number is not written into the audit; the client page shows it.
+            audit(db, a.actor_id, 'client_partner_updated', client.id,
+                  partner_set=bool(changes.get('partner_identifier', client.partner_identifier)))
         db.commit()
         db.refresh(client)
         return {k: getattr(client, k) for k in CLIENT_PUBLIC_FIELDS + ['needs_capital']}
+
+
+def _check_partner(db, client, changes, strict) -> bool:
+    """Validate a partner change in place ('' clears a field). True when the partner changed."""
+    for key in ('partner_identifier', 'partner_name'):
+        if key in changes:
+            changes[key] = changes[key].strip() or None
+    number = changes.get('partner_identifier')
+    old = client.partner_identifier
+    if 'partner_identifier' in changes and old and number != old:
+        # W21: lines in the old partner's name stay theirs; nothing is re-attributed silently.
+        lines = people.lines_of(db, client.id, old)
+        if lines:
+            raise error(409, 'partner_in_use', people.in_use_message(lines))
+    if number:
+        problem = people.partner_number_problem(number, strict)
+        if problem:
+            raise error(422, 'invalid_partner_id', problem)
+        if number == client.identifier:
+            raise error(409, 'identity_in_use', 'זה מספר הזהות של הלקוח עצמו. לבן/בת הזוג יש מספר זהות משלו.')
+        clash = people.holder(db, number, exclude_client_id=client.id)
+        if clash:
+            raise error(409, 'identity_in_use', people.clash_message(*clash))
+    return any(key in changes and changes[key] != getattr(client, key)
+               for key in ('partner_identifier', 'partner_name'))
 
 
 def _requirements_from_year(db, client, year):

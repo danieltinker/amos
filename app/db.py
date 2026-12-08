@@ -17,6 +17,7 @@ class Base(DeclarativeBase):
 
 class Client(Base):
     __tablename__ = 'clients'
+    __table_args__ = (UniqueConstraint('partner_identifier', name='uq_clients_partner_identifier'),)
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
     name: Mapped[str] = mapped_column(String)
     identifier: Mapped[str] = mapped_column(String, unique=True)
@@ -30,6 +31,10 @@ class Client(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     # v0.3 (0008): the office's own file number, when the client list has one beside the ID.
     file_number: Mapped[str | None] = mapped_column(String, nullable=True)
+    # v0.3 (0009): a second person on the client's file (a couple's file): the partner's ID number
+    # and name, both optional. A number belongs to one client or one partner only (app/people.py).
+    partner_identifier: Mapped[str | None] = mapped_column(String, nullable=True)
+    partner_name: Mapped[str | None] = mapped_column(String, nullable=True)
 
 class Case(Base):
     __tablename__ = 'cases'
@@ -255,6 +260,9 @@ class Correction(Base):
     kind_staff: Mapped[str | None] = mapped_column(String, nullable=True)
     # Which stages got it wrong: local, reader, owner, filing (codes).
     wrong_stages: Mapped[list] = mapped_column(JSON, default=list)
+    # v0.3 (0009): staff filed it under a client with no partner entered, and the document's person
+    # ID belongs to nobody known: probably the partner, not yet entered on the client's file.
+    partner_suspected: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class StaffNote(Base):
